@@ -1,0 +1,33 @@
+<div class="sect1">
+<h2 id="_preface">Preface</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>Cashu is an open Chaumian ecash protocol built for Bitcoin and the Lightning Network. It enables fast, private, bearer digital cash with minimal wallet infrastructure—yet understanding how a Mint and Wallet work requires grasping both the underlying mathematics and the exact protocol rules that keep funds safe.</p>
+</div>
+<div class="sect2">
+<h3 id="_how_this_book_is_structured">How This Book Is Structured</h3>
+<div class="paragraph">
+<p>Every chapter combines three pillars:</p>
+</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p><strong>Cryptographic &amp; Protocol Intuition:</strong> Build every mathematical primitive from scratch—finite fields, elliptic curve points (<code>G</code>, <code>k · G</code>), hash-to-curve (<code>Y</code>), blind signatures (<code>B_</code>, <code>C_</code>, <code>C</code>), DLEQ proofs, Schnorr signatures, pairings, and Taproot-style commitments—using small, checkable examples before touching production byte formats.</p>
+</li>
+<li>
+<p><strong>Minimal Proof-of-Concept Code:</strong> Across the book, we build two stripped-down, runnable reference implementations in <code>code/</code>: a minimal <strong>Rust Mint</strong> (paralleling <code>cashubtc/cdk</code>) and a minimal <strong>TypeScript Wallet</strong> (paralleling <code>cashubtc/cashu-ts</code>). Each chapter adds one working capability until the pair can mint, swap, recover, lock, and melt real ecash.</p>
+</li>
+<li>
+<p><strong>Primary-Source Verification:</strong> Every equation, HTTP route, error code, and edge case is grounded directly in <code>cashubtc/nuts</code>, <code>cashubtc/cdk</code>, <code>cashubtc/cashu-ts</code>, and their GitHub issue and pull-request history.</p>
+</li>
+</ol>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_audience_prerequisites_and_roadmap">Audience, Prerequisites, and Roadmap</h3>
+<div class="paragraph">
+<p>This book is written for curious readers and engineers alike. Conceptual readers can follow every protocol and cryptographic section—and skim the code listings—without prior Rust or TypeScript experience; developers running the <code>code/</code> milestones need Rust (<code>cargo</code>), Node.js 22+, and TypeScript (<code>tsc</code>). Chapters 1–2 cover the ecash model and coin lifecycle; Chapters 3–4 build the <code>secp256k1</code> blind-signature cryptography; Chapters 5–11 implement the deployed protocol (keysets, swaps, minting/melting, recovery, spending conditions, payment requests, and auth); and Chapters 12–14 explore draft v3 upgrades (BLS12-381 and Nutroot) and production security.</p>
+</div>
+</div>
+</div>
+</div>

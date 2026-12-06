@@ -1,0 +1,553 @@
+[[ch03_cryptographic_foundations]]
+== Cryptographic Foundations
+
+In <<ch01_intro>>, we checked blind-signature cancellation using ordinary integers (`G = 10`, `k = 7`, `K = 70`), and immediately saw why ordinary integers are insecure: anyone can divide `K / G = 7` to steal Bob's private key. In <<ch02_how_cashu_works>>, we treated `B_`, `C_`, and `C` as placeholder hex strings.
+
+This chapter builds finite fields, modular inverses, elliptic-curve point arithmetic, compressed point encoding, and Cashu's `hash_to_curve` function from scratch—using a tiny prime curve in prose so you can verify every step by hand, and implementing real 256-bit `secp256k1` primitives in both Rust and TypeScript.
+
+=== Finite Fields: Clock Arithmetic (`mod p`)
+
+Elliptic-curve cryptography operates inside a **finite field** `F_p` (shorthand for "the finite field of size ``p``")—the integers `{0, 1, 2, …, p - 1}` where `p` is a prime number, and every addition, subtraction, or multiplication wraps around `p` like hours on a clock. We write `a ≡ b (mod p)` (read "congruent to") to mean `a` and `b` land on the same clock position.
+
+On a 43-hour clock (`p = 43`):
+
+* `30 + 20 = 50 ≡ 7 (mod 43)` (subtract 43 once).
+* `10 - 15 = -5 ≡ 38 (mod 43)` (add 43 to wrap back into `0..42`).
+* `12 × 9 = 108 ≡ 22 (mod 43)` (since `108 = 2 × 43 + 22`).
+
+Why must `p` be **prime**? On a composite 12-hour clock, no whole multiple of `2` ever lands on `1` (multiples of `2` only hit even hours), so you cannot divide by `2`. On a **prime** clock, every non-zero number `a` has a unique **modular multiplicative inverse** `a^(-1) mod p`—not a fraction, just the partner number that multiplies with `a` to land back on `1`:
+
+[source]
+----
+24 × 9 = 216 = (5 × 43) + 1 ≡ 1 (mod 43)
+----
+
+Therefore `24^(-1) ≡ 9 (mod 43)`. To divide any number `b` by `24` modulo `43`, multiply `b × 9 (mod 43)`. In code, **Fermat's Little Theorem** (`a^(p - 1) ≡ 1 (mod p)` for `a ≠ 0 mod p`, so `a × a^(p - 2) ≡ 1`) computes the modular inverse for any prime `p` in one formula: `a^(-1) ≡ a^(p - 2) (mod p)` (`a ≠ 0 mod p`). Check it on a 5-hour clock (`p = 5`): `2^(5 - 2) = 2³ = 8 ≡ 3 (mod 5)`, and indeed `2 × 3 = 6 ≡ 1 (mod 5)`.
+
+=== Elliptic Curves Over a Finite Field
+
+Bitcoin and deployed Cashu (`NUT-00`) use the **`secp256k1`** curve, defined by the equation:
+
+[source]
+----
+y² ≡ x³ + 7 (mod p)
+----
+
+A point `(x, y)` lies on the curve if plugging `x` and `y` into both sides gives the same remainder modulo `p`. Before jumping to ``secp256k1``'s 256-bit prime `p`, let us use the **exact same equation** on our tiny prime `p = 43`:
+
+[source]
+----
+y² ≡ x³ + 7 (mod 43)
+----
+
+Check whether `G = (2, 12)` lies on this curve:
+
+* Left side: `12² = 144 = (3 × 43) + 15 ≡ 15 (mod 43)`.
+* Right side: `2³ + 7 = 8 + 7 = 15 ≡ 15 (mod 43)`.
+
+Both sides equal `15`, so `G = (2, 12)` is a valid curve point. Testing all `x` from `0` to `42` yields exactly 30 valid `(x, y)` pairs. Together with one special zero point called the **point at infinity** (`O`), this small curve contains 31 points in total—we say the curve has **group order `n = 31`**.
+
+Notice there are two different primes at work: `p = 43` is the clock size for coordinates `(x, y)`, while `n = 31` is the total number of points (the loop length before repeated additions wrap back to `O`). Because `n = 31` is prime (just like `secp256k1`), repeatedly adding any point except `O` to itself eventually visits every point on the curve.
+
+==== Point Negation, Addition, and Doubling
+
+Over real numbers, elliptic-curve addition has a geometric **chord-and-tangent rule**: draw a straight line through two points `P` and `Q` (or the tangent line touching `P` when doubling `P + P`), find the third point `R'` where the line hits the curve, and reflect it vertically across the x-axis to get `R = P + Q`. A vertical line through `P` and its vertical mirror `-P` never hits the curve a third time—which is why we define the **point at infinity `O`** as the group's zero element:
+
+image::images/ch03-chord-and-tangent.svg[Elliptic-Curve Point Addition and Negation,width=100%]
+
+Over a finite field `F_p`, the curve becomes a scatter of discrete dots, yet the exact same algebraic slope (`λ`, read "lambda") and reflection formulas still produce a valid curve point. Below, `·` denotes repeated point addition (distinct from ordinary multiplication `×`):
+
+* **Identity (`O`):** `P + O = P`.
+* **Negation (`-P`):** Replace `y` with `(p - y) mod p`: `-(x, y) = (x, (p - y) mod p)`, so `P + (-P) = O`. For example, `-G = (2, 43 - 12) = (2, 31)`.
+* **Adding two distinct points** `P = (x1, y1)` and `Q = (x2, y2)` (`x1 ≠ x2`):
++
+[%unbreakable]
+[source]
+----
+λ  = (y2 - y1) × (x2 - x1)^(-1) mod p
+x3 = (λ² - x1 - x2) mod p
+y3 = (λ × (x1 - x3) - y1) mod p
+----
+* **Doubling a point** (`P + P = 2 · P`, using the tangent slope from calculus, for `y1 ≠ 0`; if `y1 = 0`, doubling yields `O`):
++
+[%unbreakable]
+[source]
+----
+λ  = (3 × x1²) × (2 × y1)^(-1) mod p
+x3 = (λ² - 2 × x1) mod p
+y3 = (λ × (x1 - x3) - y1) mod p
+----
+
+Let us double `G = (2, 12)` on `y² ≡ x³ + 7 (mod 43)` by hand:
+
+1. Compute the slope `λ`: `3 × 2² = 12` and `2 × 12 = 24`. Since `+24^(-1) ≡ 9 (mod 43)+`, we get `λ = 12 × 9 = 108 ≡ 22 (mod 43)`.
+2. Compute `x3`: `22² - 2 × 2 = 484 - 4 = 480`. Since `11 × 43 = 473`, `x3 = 480 - 473 = 7`.
+3. Compute `y3`: `22 × (2 - 7) - 12 = -110 - 12 = -122`. Adding `3 × 43 = 129` gives `y3 = 7`.
+
+So `2 · G = (7, 7)`. Quick check: `7² = 49 ≡ 6 (mod 43)` and `7³ + 7 = 350 = (8 × 43) + 6 ≡ 6 (mod 43)`.
+
+=== Scalar Multiplication (`k · G`) and One-Way Hardness
+
+Scalar multiplication `k · G` adds `k` copies of `G` starting from the identity `O`. Rather than adding `G` one step at a time, we use **double-and-add**—writing `k` in binary, doubling the running point at every bit, and adding it to the accumulator only when that bit is `1`. Watch `k = 13` (binary `1101`, echoing <<ch02_how_cashu_works>>'s 13-sat split) on our `p = 43` curve:
+
+image::images/ch03-double-and-add.svg[Double-and-Add Scalar Multiplication for 13 * G,width=100%]
+
+Because the group order is `n = 31`, scalars wrap modulo `31` while coordinates wrap modulo `43`: `31 · G = O` and `32 · G = (2, 12) = 1 · G`.
+
+On our tiny `n = 31` curve, an attacker can list all 31 multiples of `G` and read off `k` immediately. Security comes from scaling `n` to 256 bits (`n ≈ 1.16 × 10^77`). On `secp256k1`, computing `K = k · G` with right-to-left double-and-add takes up to 512 group operations (at most 256 doublings and 256 additions across 256 loop iterations), whereas reversing `K` back to `k`—the **Elliptic Curve Discrete Logarithm Problem (ECDLP)**—requires roughly `2^128` group operations with the best known classical algorithm (Pollard's rho), which is computationally infeasible.
+
+[%unbreakable]
+[NOTE]
+====
+**Two distinct moduli on `secp256k1`:** `NUT-00` adopts the `secp256k1` parameters from the SEC2 v2 elliptic-curve standard (coordinates `(x, y)` live modulo `p`; scalars `k`, `r` live modulo `n` with `+1 <= scalar < n+`):
+
+[source]
+----
+p = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F
+    (= 2^256 - 2^32 - 977, field prime for coordinates)
+n = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
+    (prime group order for scalars)
+----
+====
+
+=== SEC1 Point Compression (`02` and `03` Prefixes)
+
+A raw `secp256k1` point `(x, y)` has two 32-byte coordinates (64 bytes, or 65 bytes with a `0x04` prefix byte). `NUT-00` serializes curve points using the SEC1 elliptic-curve encoding standard as **compressed public keys**—just **33 bytes** (66 hex characters).
+
+Because `y² ≡ x³ + 7 (mod p)` has exactly two solutions for any valid `x`, every root `y` is paired with `p - y`.footnote:[Neither our `n = 31` small curve nor `secp256k1` has any `(x, y)` point with `y = 0`, because a point with `y = 0` would be its own negative (order 2), which cannot occur in a group of odd prime order.] Since `p` is odd, one of `y` and `p - y` is always **even** and the other is always **odd**. Writing `||` for **byte concatenation** (gluing bytes end-to-end, not logical OR), a single prefix byte plus big-endian `x` (most-significant byte first) identifies the point uniquely:
+
+* `0x02 || x` (32-byte big-endian `x`) when `y` is even.
+* `0x03 || x` (32-byte big-endian `x`) when `y` is odd.
+
+To decompress a 33-byte point on `secp256k1`, we first check that `x < p` (rejecting non-canonical coordinates), compute `rhs = (x³ + 7) mod p`, and recover its square root. Because ``secp256k1``'s prime satisfies `p ≡ 3 (mod 4)`, the `p ≡ 3 (mod 4)` square-root formula (following from Euler's criterion) computes a candidate root in one exponentiation: `y = rhs^((p + 1) / 4) mod p`. We then verify `y² ≡ rhs (mod p)` (rejecting off-curve `x` values) and flip `y` to `p - y` if its even/odd parity disagrees with the `0x02`/`0x03` prefix byte. On our small `p = 43` curve (which also satisfies `43 ≡ 3 (mod 4)`), `G = (2, 12)` has an even `y` and compresses to `(0x02, 2)`, while `2 · G = (7, 7)` has an odd `y` and compresses to `(0x03, 7)`.
+
+=== Hashing to the Curve (`hash_to_curve`)
+
+In <<ch01_intro>>, we noted that Alice starts with a random secret string `x` (following `NUT-00`, `x` here is the secret, not a curve x-coordinate) and converts it into a curve point `Y = hash_to_curve(x)`. Why can't Alice just turn her secret `x` into a scalar `a` (for example, by hashing `x` into a number) and set `Y = a · G`?
+
+Because Bob's public key `K = k · G` is already public! If Alice knows a scalar `a` such that `Y = a · G`, she can **forge a valid Mint signature on that secret without ever contacting Bob**:
+
+[%unbreakable]
+[source]
+----
+C = a · K = a · (k · G) = k · (a · G) = k · Y
+----
+
+Cashu's blind signatures therefore require a point `Y` with **no known discrete logarithm `a` relative to `G`**—so forging `k · Y` directly from `(G, K, Y)` for a fixed `Y` requires solving the Computational Diffie-Hellman (CDH) problem (and, because Bob signs arbitrary blinded points interactively, full BDHKE unforgeability rests on the stronger One-More Diffie-Hellman assumption).
+
+`NUT-00` maps arbitrary secret bytes `x` onto `secp256k1` using a deterministic **try-and-increment** `hash_to_curve` algorithm:
+
+1. Compute `msg_hash = SHA256(DOMAIN_SEPARATOR || x)`, where `DOMAIN_SEPARATOR` is the fixed 28-byte ASCII string `Secp256k1_HashToCurve_Cashu_` (preventing cross-protocol hash reuse).
+2. Starting at `counter = 0`, encode `counter` as a 4-byte (`uint32`) **little-endian** integer (`3` is `03 00 00 00`), compute `candidate_x = SHA256(msg_hash || LE32(counter))`, prepend `0x02` (selecting the even-`y` root), and test whether `0x02 || candidate_x` decompresses to a valid `secp256k1` point (`candidate_x < p` and `candidate_x³ + 7` is a square mod `p`). Return `Y` on the first hit; otherwise increment `counter` and repeat.
+
+image::images/ch03-hash-to-curve.svg[NUT-00 hash_to_curve Try-and-Increment Pipeline,width=100%]
+
+Roughly half of all candidate `x` values make `x³ + 7` a square modulo `p`, so the loop succeeds in about two tries on average. Although `NUT-00` leaves the upper bound unstated, `cdk`, `cashu-ts`, and `nutshell` all cap the loop at `2^16 = 65,536` attempts (under uniform SHA-256 outputs, the chance of exhausting all tries is roughly `1 in 2^65536`—effectively zero).
+
+Here are the three official `NUT-00` test vectors (`tests/00-tests.md`):footnote:[The `Counter` column is independently verified; `tests/00-tests.md` only comments that vector 3 takes multiple iterations, though vector 2 also hits on `counter = 3`.]
+
+[%unbreakable]
+[cols="2,1,3", options="header"]
+|===
+| 32-Byte Input x (hex) | Counter | Output Point Y (compressed hex)
+
+| `0000…0000` (32 zero bytes)
+| `0`
+| `024cce997d3b518f739663b757deaec95bcd9473c30a14ac2fd04023a739d1a725`
+
+| `0000…0001`
+| `3`
+| `022e7158e11c9506f1aa4248bf531298daa7febd6194f003edcd9b93ade6253acf`
+
+| `0000…0002`
+| `3`
+| `026cdbe15362df59cd1dd3c9c11de8aedac2106eca69236ecd9fbe117af897be4f`
+|===
+
+=== Putting It Together: Hand-Checkable BDHKE Preview
+
+As a bridge to <<ch04_blind_signatures>>, watch <<ch01_intro>>'s blind signature run on our `p = 43` small curve (`G = (2, 12)`, Bob's private key `k = 7`, public key `K = 7 · G = (25, 18)`):
+
+1. Pick a sample curve point `Y = (12, 12)` on this tiny curve (chosen directly for hand arithmetic rather than from `hash_to_curve`) and Alice's random blinding scalar `r = 3`. (On this 31-point teaching curve, every point's discrete log is trivially known—`Y = 5 · G`—which is why real Cashu uses 256-bit `secp256k1`.)
+2. **Blind:** `B_ = Y + 3 · G = (12, 12) + (35, 21) = (32, 40)` (where `3 · G = 2 · G + G = (35, 21)`).
+3. **Sign:** Bob computes `C_ = 7 · B_ = 7 · (32, 40) = (29, 12)`.
+4. **Unblind:** Alice computes `r · K = 3 · (25, 18) = (42, 36)`, negates it to `-(42, 36) = (42, 7)`, and adds: `C = (29, 12) + (42, 7) = (21, 18)` (since `7 · (Y + 3 · G) - 3 · (7 · G) = 7 · Y`).
+5. **Verify:** Bob computes `7 · Y = 7 · (12, 12) = (21, 18) == C`.
+
+=== Contributor Map: Where `secp256k1` & `hash_to_curve` Live
+
+To inspect or contribute to curve parsing and `hash_to_curve` in the upstream repositories, start here:
+
+[cols="24,31,45", options="header"]
+|===
+| Repository | Design Highlights | First Files to Open
+
+| `cashubtc/cdk` (Rust)
+| Uses `XOnlyPublicKey::from_slice` + `Parity::Even`; `from_hex` enforces 66-char compressed SEC1; `Proof::y()` hashes UTF-8 `Secret::as_bytes()`.
+| `crates/cashu/src/dhke.rs` +
+`crates/cashu/src/nuts/nut01/public_key.rs` +
+`crates/cashu/src/nuts/nut00/mod.rs` +
+`crates/cashu/src/secret.rs`
+
+| `cashubtc/cashu-ts` (TypeScript)
+| Explicit `DataView` LE32 counter; `hashToCurveHex` rejects lone UTF-16 surrogates.
+| `src/crypto/curve_secp.ts` +
+`src/crypto/curves.ts` +
+`test/crypto/core.test.ts`
+
+| `cashubtc/nutshell` (Python)
+| Wraps `coincurve.PublicKey` with `+`/`-`/`*` operators; `b_dhke.py` hashes UTF-8 secrets and caps attempts at `2^16`.
+| `cashu/core/crypto/b_dhke.py` +
+`cashu/core/crypto/secp.py` +
+`tests/test_crypto.py`
+|===
+
+=== Minimal PoC Milestone: Real `secp256k1` & `hash_to_curve`
+
+We now add real 256-bit `secp256k1` point validation and `NUT-00` `hash_to_curve` to both halves of our book-extracted PoC—never shipping a toy curve in code. In Rust, we build directly on the `secp256k1` and `sha2` crates (mirroring `cashubtc/cdk`). In TypeScript, we implement the exact 256-bit `secp256k1` field, point addition, double-and-add scalar multiplication, SEC1 compression/decompression, a minimal self-contained SHA-256 helper, and `hashToCurve` from scratch using native `BigInt`—with zero third-party or Node-only dependencies so it runs identically in Node and browsers!
+
+==== Rust `secp256k1` Primitives (`code/rust-mint-poc/src/curve.rs`)
+
+First, export `pub mod curve;` from `src/lib.rs`:
+
+[%unbreakable]
+[source,rust,file="rust-mint-poc/src/lib.rs",mode="append"]
+----
+pub mod curve;
+----
+
+Next, implement `hash_to_curve`, UTF-8 `hash_secret_to_curve`, and strict 33-byte (`02`/`03`) compressed SEC1 parsing in `src/curve.rs`:
+
+[source,rust,file="rust-mint-poc/src/curve.rs"]
+----
+use secp256k1::{Parity, PublicKey, Secp256k1, SecretKey, XOnlyPublicKey};
+use sha2::{Digest, Sha256};
+
+pub const DOMAIN_SEPARATOR: &[u8] = b"Secp256k1_HashToCurve_Cashu_";
+pub const MAX_HASH_TO_CURVE_ATTEMPTS: u32 = 1 << 16;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CurveError {
+    InvalidHex,
+    InvalidCompressedPoint,
+    InvalidScalar,
+    NoValidPoint,
+}
+
+/// NUT-00 hash_to_curve over raw message bytes (LE32 counter, even y).
+pub fn hash_to_curve(message: &[u8]) -> Result<PublicKey, CurveError> {
+    let mut msg_hasher = Sha256::new();
+    msg_hasher.update(DOMAIN_SEPARATOR);
+    msg_hasher.update(message);
+    let msg_hash = msg_hasher.finalize();
+
+    for counter in 0..MAX_HASH_TO_CURVE_ATTEMPTS {
+        let mut h = Sha256::new();
+        h.update(msg_hash);
+        h.update(counter.to_le_bytes());
+        let candidate = h.finalize();
+        if let Ok(xonly) = XOnlyPublicKey::from_slice(&candidate) {
+            return Ok(PublicKey::from_x_only_public_key(
+                xonly,
+                Parity::Even,
+            ));
+        }
+    }
+    Err(CurveError::NoValidPoint)
+}
+
+/// Hash a NUT-00 Proof.secret string using its UTF-8 bytes.
+pub fn hash_secret_to_curve(secret: &str) -> Result<PublicKey, CurveError> {
+    hash_to_curve(secret.as_bytes())
+}
+
+/// Parse a strict 33-byte (66 hex char) compressed SEC1 secp256k1 point.
+pub fn parse_compressed_pubkey(
+    hex_str: &str,
+) -> Result<PublicKey, CurveError> {
+    if hex_str.len() != 66 {
+        return Err(CurveError::InvalidCompressedPoint);
+    }
+    let bytes = hex::decode(hex_str).map_err(|_| CurveError::InvalidHex)?;
+    if bytes[0] != 0x02 && bytes[0] != 0x03 {
+        return Err(CurveError::InvalidCompressedPoint);
+    }
+    PublicKey::from_slice(&bytes)
+        .map_err(|_| CurveError::InvalidCompressedPoint)
+}
+
+pub fn serialize_compressed(pk: &PublicKey) -> String {
+    hex::encode(pk.serialize())
+}
+
+/// Derive a compressed secp256k1 public key hex from a 32-byte scalar hex.
+pub fn public_key_from_scalar_hex(
+    scalar_hex: &str,
+) -> Result<String, CurveError> {
+    let bytes =
+        hex::decode(scalar_hex).map_err(|_| CurveError::InvalidHex)?;
+    let sk = SecretKey::from_slice(&bytes)
+        .map_err(|_| CurveError::InvalidScalar)?;
+    let secp = Secp256k1::new();
+    Ok(serialize_compressed(&PublicKey::from_secret_key(&secp, &sk)))
+}
+----
+
+==== TypeScript 256-Bit `secp256k1` From Scratch (`code/ts-wallet-poc/src/curve.ts`)
+
+In TypeScript, we implement the exact formulas from earlier in this chapter—modular exponentiation, Fermat inverse, point addition/doubling, double-and-add scalar multiplication, SEC1 decompression via `rhs^((p + 1) / 4) mod p`, a minimal FIPS 180-4 SHA-256 helper, and `NUT-00` `hashToCurve`—directly on 256-bit `secp256k1` with zero external or Node-only dependencies (note: this educational `BigInt` implementation is variable-time; production native code should use an audited constant-time library such as `libsecp256k1`, and production JavaScript should use an audited library such as `@noble/curves`, bearing in mind that JS JIT/GC runtimes cannot guarantee strict hardware-level constant time):
+
+[source,typescript,file="ts-wallet-poc/src/curve.ts"]
+----
+export const SECP256K1_P =
+  0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2fn;
+export const SECP256K1_N =
+  0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+export const SECP256K1_G = {
+  x: 0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798n,
+  y: 0x483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8n,
+} as const;
+
+export const DOMAIN_SEPARATOR = "Secp256k1_HashToCurve_Cashu_";
+const DOMAIN_SEPARATOR_BYTES = new TextEncoder().encode(DOMAIN_SEPARATOR);
+export const MAX_HASH_TO_CURVE_ATTEMPTS = 1 << 16;
+
+export interface Point {
+  readonly x: bigint;
+  readonly y: bigint;
+}
+
+export function modP(a: bigint): bigint {
+  const r = a % SECP256K1_P;
+  return r >= 0n ? r : r + SECP256K1_P;
+}
+
+export function modPow(base: bigint, exp: bigint, m: bigint): bigint {
+  let result = 1n;
+  let b = ((base % m) + m) % m;
+  let e = exp;
+  while (e > 0n) {
+    if ((e & 1n) === 1n) result = (result * b) % m;
+    b = (b * b) % m;
+    e >>= 1n;
+  }
+  return result;
+}
+
+export function modInv(a: bigint): bigint {
+  const v = modP(a);
+  if (v === 0n) throw new RangeError("Zero has no modular inverse");
+  return modPow(v, SECP256K1_P - 2n, SECP256K1_P);
+}
+
+export function pointNegate(pt: Point | null): Point | null {
+  if (pt === null) return null;
+  return { x: pt.x, y: modP(-pt.y) };
+}
+
+export function pointAdd(a: Point | null, b: Point | null): Point | null {
+  if (a === null) return b;
+  if (b === null) return a;
+  if (a.x === b.x && modP(a.y + b.y) === 0n) return null;
+  const lambda =
+    a.x === b.x && a.y === b.y
+      ? modP(3n * a.x * a.x * modInv(2n * a.y))
+      : modP((b.y - a.y) * modInv(b.x - a.x));
+  const x3 = modP(lambda * lambda - a.x - b.x);
+  const y3 = modP(lambda * (a.x - x3) - a.y);
+  return { x: x3, y: y3 };
+}
+
+export function scalarMul(k: bigint, pt: Point | null): Point | null {
+  if (k < 0n) throw new RangeError("Scalar k must be non-negative");
+  let acc: Point | null = null;
+  let base: Point | null = pt;
+  let rem = k % SECP256K1_N;
+  while (rem > 0n) {
+    if ((rem & 1n) === 1n) acc = pointAdd(acc, base);
+    base = pointAdd(base, base);
+    rem >>= 1n;
+  }
+  return acc;
+}
+
+export function compressPoint(pt: Point): string {
+  const prefix = (pt.y & 1n) === 0n ? "02" : "03";
+  return prefix + pt.x.toString(16).padStart(64, "0");
+}
+
+export function decompressPoint(hexStr: string): Point {
+  if (!/^(02|03)[0-9a-fA-F]{64}$/.test(hexStr)) {
+    throw new Error("Expected 33-byte compressed SEC1 hex point");
+  }
+  const wantOdd = hexStr.startsWith("03");
+  const x = BigInt("0x" + hexStr.slice(2));
+  if (x >= SECP256K1_P) {
+    throw new Error("Point x-coordinate out of field range");
+  }
+  const rhs = modP(modPow(x, 3n, SECP256K1_P) + 7n);
+  let y = modPow(rhs, (SECP256K1_P + 1n) >> 2n, SECP256K1_P);
+  if (modP(y * y) !== rhs) {
+    throw new Error("Point is not on secp256k1");
+  }
+  if (((y & 1n) === 1n) !== wantOdd) {
+    y = SECP256K1_P - y;
+  }
+  return { x, y };
+}
+
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
+  0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+  0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
+  0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
+  0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+  0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+  0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
+  0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+  0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+export function sha256(...chunks: Uint8Array[]): Uint8Array {
+  let len = 0;
+  for (const c of chunks) len += c.length;
+  const padded = new Uint8Array(Math.ceil((len + 9) / 64) * 64);
+  let off = 0;
+  for (const c of chunks) {
+    padded.set(c, off);
+    off += c.length;
+  }
+  padded[len] = 0x80;
+  const dv = new DataView(padded.buffer);
+  dv.setUint32(padded.length - 8, Math.floor(len / 0x20000000), false);
+  dv.setUint32(padded.length - 4, (len << 3) >>> 0, false);
+
+  let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+  let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+  const w = new Uint32Array(64);
+  const rotr = (v: number, n: number) => (v >>> n) | (v << (32 - n));
+
+  for (let i = 0; i < padded.length; i += 64) {
+    for (let j = 0; j < 16; j++) w[j] = dv.getUint32(i + j * 4, false);
+    for (let j = 16; j < 64; j++) {
+      const w15 = w[j - 15]!;
+      const w2 = w[j - 2]!;
+      const s0 = rotr(w15, 7) ^ rotr(w15, 18) ^ (w15 >>> 3);
+      const s1 = rotr(w2, 17) ^ rotr(w2, 19) ^ (w2 >>> 10);
+      w[j] = (w[j - 16]! + s0 + w[j - 7]! + s1) >>> 0;
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+    for (let j = 0; j < 64; j++) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (h + S1 + ch + SHA256_K[j]! + w[j]!) >>> 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + t1) >>> 0;
+      d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+  }
+  const out = new Uint8Array(32);
+  const ov = new DataView(out.buffer);
+  const state = [h0, h1, h2, h3, h4, h5, h6, h7];
+  state.forEach((v, idx) => ov.setUint32(idx * 4, v, false));
+  return out;
+}
+
+export function bytesToHex(bytes: Uint8Array): string {
+  let out = "";
+  for (const b of bytes) out += b.toString(16).padStart(2, "0");
+  return out;
+}
+
+export function hashToCurve(message: Uint8Array): Point {
+  const msgHash = sha256(DOMAIN_SEPARATOR_BYTES, message);
+  const counterBuf = new Uint8Array(4);
+  const view = new DataView(counterBuf.buffer);
+  for (let counter = 0; counter < MAX_HASH_TO_CURVE_ATTEMPTS; counter++) {
+    view.setUint32(0, counter, true);
+    const digest = sha256(msgHash, counterBuf);
+    const hex = "02" + bytesToHex(digest);
+    try {
+      return decompressPoint(hex);
+    } catch {
+      // Candidate x is not on curve; try next counter.
+    }
+  }
+  throw new Error("No valid point found");
+}
+
+function hasLoneSurrogate(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+      i++;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function hashSecretToCurve(secret: string): Point {
+  if (hasLoneSurrogate(secret)) {
+    throw new Error("Secret contains invalid lone UTF-16 surrogate");
+  }
+  return hashToCurve(new TextEncoder().encode(secret));
+}
+----
+
+Re-export the new curve primitives from `ts-wallet-poc/src/index.ts`:
+
+[source,typescript,file="ts-wallet-poc/src/index.ts",mode="append"]
+----
+export {
+  SECP256K1_P,
+  SECP256K1_N,
+  SECP256K1_G,
+  DOMAIN_SEPARATOR,
+  type Point,
+  modP,
+  modPow,
+  modInv,
+  pointNegate,
+  pointAdd,
+  scalarMul,
+  compressPoint,
+  decompressPoint,
+  sha256,
+  bytesToHex,
+  hashToCurve,
+  hashSecretToCurve,
+} from "./curve.js";
+----
+
+=== Real-World Cryptographic Footguns
+
+Production Cashu libraries have hit four subtle traps around these exact primitives:
+
+* **UTF-8 ASCII bytes vs. hex-decoded bytes (the most common cross-implementation trap):** The `tests/00-tests.md` test vectors feed 32 raw hex-decoded bytes into `hash_to_curve`. In production, however, the recommended format for a plain `Proof.secret` is a 64-character hex string, and `cdk` (`secret.as_bytes()`), `cashu-ts` (`new TextEncoder().encode(secret)`), and `nutshell` (`secret.encode("utf-8")`) all hash the **64 UTF-8 ASCII bytes** of that string—not the 32 decoded bytes! For example, the two-character text `"00"` is one byte (`0x00`) when hex-decoded, but two ASCII bytes (`0x30 0x30`) as UTF-8 text.footnote:[`cashubtc/nuts#452`.] Always hash the UTF-8 bytes of `Proof.secret`.
+* **Little-endian `hash_to_curve` counter:** `NUT-00` mandates a 4-byte little-endian counter. Always serialize explicitly (`to_le_bytes()` in Rust, `DataView.setUint32(0, counter, true)` in JavaScript) rather than relying on host byte order.footnote:[`cashubtc/cashu-ts#1123`.]
+* **Lenient UTF-8 / lone UTF-16 surrogates:** JavaScript's `TextDecoder` and `TextEncoder` silently replace malformed byte sequences or lone UTF-16 surrogates with `U+FFFD`, which can make two distinct malformed inputs hash to identical `Y` points.footnote:[`cashubtc/cashu-ts#1097`.] Reject lone surrogates before hashing (`hashSecretToCurve` above).
+* **Uncompressed, off-curve, and infinity points:** For ``NUT-00``'s `secp256k1` wire format, enforce strict 33-byte (`02`/`03`) compressed SEC1 encoding (later v3 BLS12-381 extensions use 48-byte points; <<ch12_v3_bls_and_transcripts>>), check `x < p` and `y² ≡ x³ + 7 (mod p)`, and reject the point at infinity (`O`) wherever a real public key, blinded message, or signature is expected.footnote:[`cashubtc/cashu-ts#781`.]
+
+=== Hands-On Exercises
+
+1. **Compute `6 · G` by hand:** On `y² ≡ x³ + 7 (mod 43)` using `2 · G = (7, 7)` and `4 · G = (21, 18)`, apply the distinct-point addition formula to compute `6 · G = (2 · G) + (4 · G)`. (Hint: `14^(-1) ≡ 40 (mod 43)` since `14 × 40 = 560 = 13 × 43 + 1`.) Confirm you reach `(29, 31)`.
+2. **Test point negation and infinity:** Verify by hand that `(7, 7) + (7, 36) = O` on `p = 43`, and compress both points to confirm one gets prefix `0x03` and the other `0x02`.
+3. **Verify the UTF-8 vs. hex trap on `secp256k1`:** Pass the 64-character ASCII string `"00".repeat(32)` into `hashSecretToCurve` (UTF-8 bytes) versus passing `new Uint8Array(32)` (32 zero bytes) into `hashToCurve`. Confirm they produce completely different compressed points `Y`.
+
+include::snippets/quiz-ch03.adoc[]
+
+=== What Comes Next
+
+You now have working 256-bit `secp256k1` primitives in both Rust (`libsecp256k1`) and TypeScript (pure educational `BigInt` matching every `NUT-00` `hash_to_curve` vector): finite fields, modular inverses, point addition and scalar multiplication, strict 33-byte SEC1 compression, and `NUT-00` `hash_to_curve`. In <<ch04_blind_signatures>>, we put these exact primitives to work implementing full BDHKE blinding, signing, unblinding, verification, and `NUT-12` DLEQ proofs across our Rust Mint and TypeScript Wallet.

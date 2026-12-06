@@ -7,6 +7,9 @@ describe('routes', () => {
     expect(resolve('/debug', '')).toEqual({ id: 'debug' })
     expect(resolve('/recover', '')).toEqual({ id: 'recover' })
     expect(resolve('/token', '')).toEqual({ id: 'token' })
+    expect(resolve('/book', '')).toEqual({ id: 'book' })
+    expect(resolve('/book/ch04', '')).toEqual({ id: 'book' })
+    expect(resolve('/book/ch04/', '#dleq')).toEqual({ id: 'book', redirect: '/book/ch04#dleq' })
   })
 
   test('/ opens Swap', () => {

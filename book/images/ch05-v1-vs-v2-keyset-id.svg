@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 430" width="640" height="430">
+  <rect x="0" y="0" width="640" height="430" fill="#FFFFFF"/>
+  <text x="16" y="22" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="13" font-weight="bold" fill="#111111">Keyset ID Derivation: V1 (00, Deprecated) vs. V2 (01, Current)</text>
+  <text x="16" y="38" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" fill="#4A4A4A">V2 binds denominations, unit, non-zero input fee, and expiry into a full 33-byte cryptographic commitment</text>
+  <rect x="16" y="50" width="296" height="272" rx="4" fill="#FFFFFF"/>
+  <rect x="16" y="50" width="296" height="40" rx="4" fill="#E5E5E5"/>
+  <rect x="16" y="70" width="296" height="20" fill="#E5E5E5"/>
+  <line x1="16" y1="90" x2="312" y2="90" stroke="#1A1A1A" stroke-width="0.9"/>
+  <rect x="16" y="50" width="296" height="272" rx="4" fill="none" stroke="#1A1A1A" stroke-width="1.5"/>
+  <rect x="328" y="50" width="296" height="272" rx="4" fill="#FFFFFF"/>
+  <rect x="328" y="50" width="296" height="40" rx="4" fill="#FEF3C7"/>
+  <rect x="328" y="70" width="296" height="20" fill="#FEF3C7"/>
+  <line x1="328" y1="90" x2="624" y2="90" stroke="#B45309" stroke-width="0.9"/>
+  <rect x="328" y="50" width="296" height="272" rx="4" fill="none" stroke="#B45309" stroke-width="1.5"/>
+  <text x="28" y="67" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#111111">Keyset ID V1 -- Deprecated</text>
+  <text x="28" y="82" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">Prefix 00 (8 bytes / 16 hex)</text>
+  <text x="340" y="67" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#B45309">Keyset ID V2 -- Current</text>
+  <text x="340" y="82" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">Prefix 01 (33 bytes / 66 hex)</text>
+  <circle cx="36" cy="113" r="8" fill="#111111"/>
+  <text x="36" y="116.6" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#FFFFFF" text-anchor="middle">1</text>
+  <text x="50" y="107" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#111111">Sort by numeric amount,</text>
+  <text x="50" y="120" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#111111">concat raw 33-byte pubkeys:</text>
+  <rect x="28" y="128" width="272" height="24" rx="3" fill="#FAFAFA" stroke="#CCCCCC" stroke-width="1"/>
+  <text x="164" y="144" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#1A1A1A" text-anchor="middle">bytes(K_1) || bytes(K_2) || bytes(K_4) || ...</text>
+  <circle cx="36" cy="177" r="8" fill="#111111"/>
+  <text x="36" y="180.6" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#FFFFFF" text-anchor="middle">2</text>
+  <text x="50" y="171" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#111111">Hash &amp; truncate to 7 bytes</text>
+  <text x="50" y="184" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#111111">(14 hex chars):</text>
+  <rect x="28" y="192" width="272" height="24" rx="3" fill="#FAFAFA" stroke="#CCCCCC" stroke-width="1"/>
+  <text x="164" y="208" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#1A1A1A" text-anchor="middle">"00" || hex(SHA256(preimage)[0..7])</text>
+  <text x="28" y="237" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#991B1B">Unbound fields (not in hash):</text>
+  <circle cx="30" cy="249.6" r="1.6" fill="#991B1B"/>
+  <text x="37" y="253" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#991B1B">Denomination labels, unit,</text>
+  <text x="37" y="266" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#991B1B">input_fee_ppk, final_expiry</text>
+  <circle cx="30" cy="279.6" r="1.6" fill="#991B1B"/>
+  <text x="37" y="283" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#991B1B">Only 56 bits of hash entropy</text>
+  <text x="37" y="296" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#991B1B">(weak collision resistance)</text>
+  <text x="28" y="312" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#4A4A4A">Example:</text>
+  <text x="73.46" y="312" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#4A4A4A">00456a94ab4e1c46</text>
+  <circle cx="348" cy="113" r="8" fill="#111111"/>
+  <text x="348" y="116.6" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#FFFFFF" text-anchor="middle">1</text>
+  <text x="362" y="107" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#111111">Canonical UTF-8 preimage</text>
+  <text x="362" y="120" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#111111">(sorted by amount):</text>
+  <rect x="340" y="128" width="272" height="50" rx="3" fill="#FAFAFA" stroke="#CCCCCC" stroke-width="1"/>
+  <text x="348" y="144" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#1A1A1A">1:03a4...38bc,2:03fd...52de,4:0264...8303</text>
+  <text x="348" y="157" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#B45309">|unit:sat|input_fee_ppk:100</text>
+  <text x="348" y="170" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#B45309">|final_expiry:2059210353</text>
+  <circle cx="348" cy="203" r="8" fill="#111111"/>
+  <text x="348" y="206.6" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#FFFFFF" text-anchor="middle">2</text>
+  <text x="362" y="197" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#111111">Full 32-byte SHA-256 digest</text>
+  <text x="362" y="210" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#111111">+ version byte:</text>
+  <rect x="340" y="218" width="272" height="24" rx="3" fill="#FAFAFA" stroke="#CCCCCC" stroke-width="1"/>
+  <text x="476" y="234" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#B45309" text-anchor="middle">"01" || hex(SHA256(utf8_preimage))</text>
+  <circle cx="342" cy="259.6" r="1.6" fill="#B45309"/>
+  <text x="349" y="263" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#1A1A1A">Omit</text>
+  <text x="374.95" y="263" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#1A1A1A">|input_fee_ppk</text>
+  <text x="464.83" y="263" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#1A1A1A">if absent, null, or 0</text>
+  <circle cx="342" cy="275.6" r="1.6" fill="#B45309"/>
+  <text x="349" y="279" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#1A1A1A">Omit</text>
+  <text x="374.95" y="279" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#1A1A1A">|final_expiry</text>
+  <text x="458.81" y="279" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#1A1A1A">if absent, null, or 0;</text>
+  <text x="349" y="292" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#1A1A1A">lowercase unit</text>
+  <text x="340" y="312" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#4A4A4A">015ba18a8adcd02e715a58358eb618da...06ccf76a</text>
+  <rect x="16" y="334" width="608" height="80" rx="4" fill="#F5F5F5" stroke="#CCCCCC" stroke-width="1"/>
+  <rect x="16" y="334" width="4" height="80" fill="#111111"/>
+  <text x="32" y="352" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#111111">Compact Token Alias: Short Keyset ID (s_id = first 8 bytes / 16 hex chars)</text>
+  <text x="32" y="373" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">Full V2 ID:</text>
+  <rect x="86.82" y="361" width="108.32" height="18" rx="2" fill="#FEF3C7" stroke="#B45309" stroke-width="1.2"/>
+  <text x="92.82" y="373.5" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" font-weight="bold" fill="#B45309">015ba18a8adcd02e</text>
+  <text x="200.14" y="373.5" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#1A1A1A">715a58358eb618da4a4b3791151a4bee5e968bb88406ccf76a</text>
+  <text x="32" y="392" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">Wallets resolve s_id -&gt; full ID locally (rejecting ambiguous prefix collisions).</text>
+  <text x="32" y="405" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">Mint HTTP endpoints always require the full ID.</text>
+</svg>

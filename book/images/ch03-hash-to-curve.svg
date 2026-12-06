@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 248" width="640" height="248">
+  <defs>
+    <marker id="arr-k" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#1A1A1A"/>
+    </marker>
+    <marker id="arr-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#B45309"/>
+    </marker>
+    <marker id="arr-r" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#991B1B"/>
+    </marker>
+  </defs>
+
+  <!-- Title -->
+  <text x="16" y="22" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="13" font-weight="bold" fill="#111111">NUT-00 hash_to_curve: Deterministic Try-and-Increment Pipeline</text>
+  <text x="16" y="38" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" fill="#4A4A4A">Maps secret bytes x onto secp256k1 with no known discrete log; succeeds in ~2 tries on average (cap 65,536).</text>
+
+  <!-- Step 1: Domain-separated SHA-256 -->
+  <rect x="16" y="58" width="166" height="68" rx="6" fill="#FAFAFA" stroke="#1A1A1A" stroke-width="1.4"/>
+  <text x="99" y="77" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#111111" text-anchor="middle">1. Domain-Separated Hash</text>
+  <text x="99" y="95" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#333333" text-anchor="middle">SHA256(DOMAIN || x)</text>
+  <text x="99" y="113" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#2563EB" text-anchor="middle">-&gt; msg_hash (32B)</text>
+
+  <line x1="182" y1="92" x2="204" y2="92" stroke="#1A1A1A" stroke-width="1.5" marker-end="url(#arr-k)"/>
+
+  <!-- Step 2: Candidate x with LE32 counter -->
+  <rect x="206" y="58" width="194" height="68" rx="6" fill="#FEF3C7" stroke="#B45309" stroke-width="1.6"/>
+  <text x="303" y="77" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#92400E" text-anchor="middle">2. Candidate x (counter = 0..)</text>
+  <text x="303" y="95" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#111111" text-anchor="middle">SHA256(msg_hash || LE32(c))</text>
+  <text x="303" y="113" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#92400E" text-anchor="middle">0x02 || candidate_x (33B)</text>
+
+  <line x1="400" y1="92" x2="422" y2="92" stroke="#1A1A1A" stroke-width="1.5" marker-end="url(#arr-k)"/>
+
+  <!-- Step 3: Curve validation -->
+  <rect x="424" y="58" width="200" height="68" rx="6" fill="#111111"/>
+  <text x="524" y="77" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#FFFFFF" text-anchor="middle">3. Valid secp256k1 Point?</text>
+  <text x="524" y="95" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#FEF08A" text-anchor="middle">x &lt; p and x^3+7 square mod p</text>
+  <text x="524" y="113" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#FFFFFF" text-anchor="middle">YES -&gt; Return Y (even y)</text>
+
+  <!-- Retry loop arrow (NO -> counter++) -->
+  <path d="M 524 126 L 524 152 L 303 152 L 303 129" fill="none" stroke="#991B1B" stroke-width="1.6" stroke-dasharray="4,3" marker-end="url(#arr-r)"/>
+  <rect x="360" y="141" width="114" height="20" rx="3" fill="#FFFFFF"/>
+  <text x="417" y="155" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#991B1B" text-anchor="middle">NO: counter++</text>
+
+  <!-- Concrete Vector 2 trace banner -->
+  <rect x="16" y="176" width="608" height="60" rx="6" fill="#FAFAFA" stroke="#D4D4D4" stroke-width="1"/>
+  <text x="28" y="195" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#111111">Concrete Trace (NUT-00 Vector 2: 32 raw bytes 00..01)</text>
+  <text x="28" y="212" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#262626">c = 0 (miss)  -&gt;  c = 1 (miss)  -&gt;  c = 2 (miss)  -&gt;  c = 3 (03 00 00 00 LE32) HIT!</text>
+  <text x="28" y="227" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#92400E">Y = 022e7158e11c9506f1aa4248bf531298daa7febd6194f003edcd9b93ade6253acf</text>
+</svg>

@@ -1,0 +1,43 @@
+=== Review Questions
+
+Check your intuition before moving on (answers appear in <<appd_answer_key,Appendix D>>).
+
+[%unbreakable]
+--
+*1. Why does NUT-22 mandate NUT-12 DLEQ proofs when minting Blind Authentication Tokens (BATs), yet require wallets to strip dleq before sending a Blind-auth header?*
+
+* <<ans-ch11-q1-A,A. DLEQ encrypts the CAT inside the BAT during minting, and stripping dleq keeps the HTTP header length safely below 1,024 bytes.>>
+* <<ans-ch11-q1-B,B. DLEQ proves the Mint signed with its published key at issuance, while stripping dleq stops linking redemption back via e, s, and r.>>
+* <<ans-ch11-q1-C,C. DLEQ lets the Mint verify BATs without holding private key k, while stripping dleq stops an HTTP proxy from replaying the BAT elsewhere.>>
+* <<ans-ch11-q1-D,D. DLEQ proves the user's OIDC access token has not expired, while stripping dleq avoids base64url failures on nested JSON objects.>>
+--
+
+[%unbreakable]
+--
+*2. Why do NUT-21 and NUT-22 forbid compiling Mint-supplied protected_endpoints path strings as regular expressions, and what wildcard syntax is permitted?*
+
+* <<ans-ch11-q2-A,A. Regexes cannot match HTTP query strings reliably, so NUT-21 permits glob wildcards (* and ?) anywhere inside a path segment.>>
+* <<ans-ch11-q2-B,B. Unbounded regexes risk backtracking, so NUT-21 permits only short anchored patterns under 64 characters without nested quantifiers.>>
+* <<ans-ch11-q2-C,C. Regex matching is case-insensitive by default, so NUT-21 permits only a leading * wildcard for matching Mint subdomains.>>
+* <<ans-ch11-q2-D,D. Untrusted regexes risk ReDoS CPU stalls in wallets, so only exact path matches or a single trailing * prefix are allowed.>>
+--
+
+[%unbreakable]
+--
+*3. In a remote mTLS Signatory deployment, why must verify_proofs live inside the Signatory boundary, and what threat does a remote Signatory NOT stop on its own?*
+
+* <<ans-ch11-q3-A,A. Checking C == k*Y needs private key k on secp256k1, and a compromised Mint holding its mTLS cert can still call blind_sign online.>>
+* <<ans-ch11-q3-B,B. Checking P2PK witnesses needs the Signatory's clock, and a remote Signatory cannot stop offline seed theft if the Mint DB leaks.>>
+* <<ans-ch11-q3-C,C. Checking double-spends needs private key k, and a remote Signatory cannot produce NUT-12 DLEQ proofs across an mTLS gRPC channel.>>
+* <<ans-ch11-q3-D,D. Checking OIDC JWT signatures needs private key k, and a remote Signatory cannot rotate keysets without restarting the HTTP Mint.>>
+--
+
+[%unbreakable]
+--
+*4. A Mint crashes during a BOLT11 melt after persisting PaymentAttempted. On restart, check_outgoing_payment returns Unknown. What must startup recovery do, and why?*
+
+* <<ans-ch11-q4-A,A. Wait one lease interval and then compensate to UNSPENT, assuming an unconfirmed payment was never routed over Lightning.>>
+* <<ans-ch11-q4-B,B. Mark the inputs SPENT and the quote PAID immediately, since persisting PaymentAttempted proves the Lightning payment succeeded.>>
+* <<ans-ch11-q4-C,C. Fail closed and leave inputs PENDING, because refunding while an HTLC may settle risks paying the invoice and refunding ecash.>>
+* <<ans-ch11-q4-D,D. Delete the MeltSaga row and trigger a NUT-09 restore, because PaymentAttempted means the Lightning pay RPC was never dispatched.>>
+--

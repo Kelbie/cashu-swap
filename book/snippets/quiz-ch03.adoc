@@ -1,0 +1,43 @@
+=== Review Questions
+
+Check your intuition before moving on (answers appear in <<appd_answer_key,Appendix D>>).
+
+[%unbreakable]
+--
+*1. Why can't Alice turn her secret x into a scalar a and set Y = a * G instead of using NUT-00 hash_to_curve(x)?*
+
+* <<ans-ch03-q1-A,A. Scalar multiplication a * G produces an uncompressed 65-byte point that Cashu tokens reject.>>
+* <<ans-ch03-q1-B,B. Knowing a lets Alice forge a valid signature C = a * K = k * Y without ever contacting Bob.>>
+* <<ans-ch03-q1-C,C. Points generated as a * G cannot be negated when Alice later tries to unblind Bob's C_.>>
+* <<ans-ch03-q1-D,D. Bob's Mint cannot verify C == k * Y unless Y has an even y-coordinate from hash_to_curve.>>
+--
+
+[%unbreakable]
+--
+*2. On secp256k1, two different prime numbers govern the math: field prime p and group order n. Which modulus applies to a Mint private key k or blinding scalar r?*
+
+* <<ans-ch03-q2-A,A. Field prime p, because private keys are multiplied directly against curve coordinates (x, y).>>
+* <<ans-ch03-q2-B,B. Either p or n works interchangeably because both primes have identical 256-bit lengths.>>
+* <<ans-ch03-q2-C,C. Group order n, because repeated additions of G wrap back to O after n steps.>>
+* <<ans-ch03-q2-D,D. The smaller 32-bit hash_to_curve counter modulus so scalars stay compatible with LE32.>>
+--
+
+[%unbreakable]
+--
+*3. A wallet builds a plain NUT-00 Proof.secret as the 64-character hex string "a3f0...91c2" (generated from 32 random bytes). What exact bytes must both wallet and Mint feed into hash_to_curve?*
+
+* <<ans-ch03-q3-A,A. The 64 UTF-8 ASCII bytes of the secret string itself, not the 32 hex-decoded bytes.>>
+* <<ans-ch03-q3-B,B. The 32 raw hex-decoded bytes, matching how the three tests/00-tests.md vectors are written.>>
+* <<ans-ch03-q3-C,C. Either encoding works as long as the wallet prepends a 0x02 prefix before hashing.>>
+* <<ans-ch03-q3-D,D. The 32-byte SHA-256 digest of the secret with no NUT-00 domain separator prefix.>>
+--
+
+[%unbreakable]
+--
+*4. Why does a 33-byte SEC1 compressed secp256k1 point only need a single 0x02 or 0x03 prefix byte alongside the 32-byte x-coordinate?*
+
+* <<ans-ch03-q4-A,A. Every valid x-coordinate has one positive root y, and 0x02/0x03 flags whether x is compressed.>>
+* <<ans-ch03-q4-B,B. 0x02 means the point came from hash_to_curve, while 0x03 means it is a Mint public key K.>>
+* <<ans-ch03-q4-C,C. The 32-byte x-coordinate already stores y in its lowest bit, so the prefix is just padding.>>
+* <<ans-ch03-q4-D,D. For any valid x, y^2 = x^3 + 7 (mod p) has one even and one odd root, which 0x02/0x03 selects.>>
+--

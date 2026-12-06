@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 448" width="640" height="448">
+  <defs>
+    <marker id="arr-k" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#1A1A1A"/>
+    </marker>
+    <marker id="arr-a" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#B45309"/>
+    </marker>
+    <marker id="arr-g" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#4A4A4A"/>
+    </marker>
+  </defs>
+
+  <!-- Title (ASCII-safe dash, zero missing glyphs in Prawn-SVG) -->
+  <text x="16" y="22" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="13" font-weight="bold" fill="#111111">The Four-Stage Lifecycle of 13 Sats (Mint, Send, Swap, Melt)</text>
+  <text x="16" y="38" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" fill="#4A4A4A">Zero input fees; Bob advertises power-of-two keys, so 13 sats splits into [1, 4, 8].</text>
+
+  <!-- Stage background bands -->
+  <rect x="16" y="90" width="608" height="128" fill="#FAFAFA"/>
+  <rect x="16" y="218" width="608" height="42" fill="#FFFFFF"/>
+  <rect x="16" y="260" width="608" height="68" fill="#FAFAFA"/>
+  <rect x="16" y="328" width="608" height="108" fill="#FFFFFF"/>
+
+  <!-- Lifelines (drawn first; wider spacing so labels fit cleanly between lifelines) -->
+  <line x1="120" y1="82" x2="120" y2="434" stroke="#CCCCCC" stroke-width="1.2" stroke-dasharray="4,3"/>
+  <line x1="340" y1="82" x2="340" y2="434" stroke="#CCCCCC" stroke-width="1.2" stroke-dasharray="4,3"/>
+  <line x1="560" y1="82" x2="560" y2="434" stroke="#CCCCCC" stroke-width="1.2" stroke-dasharray="4,3"/>
+
+  <!-- Actor Headers -->
+  <rect x="56" y="48" width="128" height="34" rx="4" fill="#FFFFFF" stroke="#1A1A1A" stroke-width="1.5"/>
+  <text x="120" y="69" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#111111" text-anchor="middle">Alice (Sender)</text>
+
+  <rect x="276" y="48" width="128" height="34" rx="4" fill="#111111"/>
+  <text x="340" y="69" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#FFFFFF" text-anchor="middle">Bob (Mint)</text>
+
+  <rect x="496" y="48" width="128" height="34" rx="4" fill="#FFFFFF" stroke="#1A1A1A" stroke-width="1.5"/>
+  <text x="560" y="69" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#111111" text-anchor="middle">Carol (Receiver)</text>
+
+  <!-- Stage 1: Mint (NUT-04) -->
+  <text x="22" y="106" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#111111">1. Mint</text>
+  <text x="22" y="119" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#4A4A4A">NUT-04</text>
+
+  <line x1="120" y1="112" x2="334" y2="112" stroke="#1A1A1A" stroke-width="1.4" marker-end="url(#arr-k)"/>
+  <text x="230" y="106" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#111111" text-anchor="middle">POST /v1/mint/quote/bolt11 (13)</text>
+
+  <line x1="340" y1="136" x2="126" y2="136" stroke="#1A1A1A" stroke-width="1.4" marker-end="url(#arr-k)"/>
+  <text x="230" y="130" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#111111" text-anchor="middle">quote + 13-sat LN invoice</text>
+
+  <line x1="120" y1="160" x2="334" y2="160" stroke="#4A4A4A" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#arr-g)"/>
+  <text x="230" y="154" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="9.5" fill="#4A4A4A" text-anchor="middle">Pays LN invoice (amount_paid = 13)</text>
+
+  <line x1="120" y1="184" x2="334" y2="184" stroke="#1A1A1A" stroke-width="1.4" marker-end="url(#arr-k)"/>
+  <text x="230" y="178" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#111111" text-anchor="middle">POST /v1/mint/bolt11 ([1,4,8])</text>
+
+  <line x1="340" y1="208" x2="126" y2="208" stroke="#1A1A1A" stroke-width="1.4" marker-end="url(#arr-k)"/>
+  <text x="230" y="202" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#111111" text-anchor="middle">signatures (C_); Alice unblinds</text>
+
+  <!-- Stage 2: Send (NUT-00) -->
+  <text x="22" y="235" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#111111">2. Send</text>
+  <text x="22" y="248" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#4A4A4A">NUT-00</text>
+
+  <line x1="120" y1="244" x2="554" y2="244" stroke="#B45309" stroke-width="1.8" marker-end="url(#arr-a)"/>
+  <rect x="210" y="223" width="260" height="17" rx="2" fill="#FFFFFF"/>
+  <text x="340" y="235" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" font-weight="bold" fill="#92400E" text-anchor="middle">cashuB token [1,4,8] (offline, unsettled)</text>
+
+  <!-- Stage 3: Swap (NUT-03) -->
+  <text x="22" y="278" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#111111">3. Swap</text>
+  <text x="22" y="291" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#4A4A4A">NUT-03</text>
+
+  <line x1="560" y1="286" x2="346" y2="286" stroke="#1A1A1A" stroke-width="1.4" marker-end="url(#arr-k)"/>
+  <text x="450" y="280" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#111111" text-anchor="middle">POST /v1/swap (in &amp; fresh out)</text>
+
+  <line x1="340" y1="314" x2="554" y2="314" stroke="#B45309" stroke-width="1.6" marker-end="url(#arr-a)"/>
+  <text x="450" y="308" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#92400E" text-anchor="middle">signatures; Carol unblinds &amp; settles</text>
+
+  <!-- Stage 4: Melt (NUT-05) -->
+  <text x="22" y="346" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#111111">4. Melt</text>
+  <text x="22" y="359" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#4A4A4A">NUT-05</text>
+
+  <line x1="560" y1="352" x2="346" y2="352" stroke="#1A1A1A" stroke-width="1.4" marker-end="url(#arr-k)"/>
+  <text x="450" y="346" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#111111" text-anchor="middle">POST /v1/melt/quote/bolt11 (11)</text>
+
+  <line x1="340" y1="376" x2="554" y2="376" stroke="#1A1A1A" stroke-width="1.4" marker-end="url(#arr-k)"/>
+  <text x="450" y="370" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#111111" text-anchor="middle">quote: 11 + fee_reserve: 2 = 13</text>
+
+  <line x1="560" y1="400" x2="346" y2="400" stroke="#1A1A1A" stroke-width="1.4" marker-end="url(#arr-k)"/>
+  <text x="450" y="394" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#111111" text-anchor="middle">POST /v1/melt/bolt11 ([1,4,8])</text>
+
+  <line x1="340" y1="424" x2="554" y2="424" stroke="#1A1A1A" stroke-width="1.4" marker-end="url(#arr-k)"/>
+  <text x="450" y="418" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#111111" text-anchor="middle">After LN pay: HTTP state "PAID"</text>
+</svg>

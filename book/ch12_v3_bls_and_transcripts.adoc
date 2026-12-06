@@ -1,0 +1,875 @@
+[[ch12_v3_bls_and_transcripts]]
+== Keysets v3: BLS12-381 Pairings and Whole-Transaction Transcripts
+
+In <<ch11_authentication_and_ops>>, we ran into two structural limits of `secp256k1` BDHKE: without an accompanying `NUT-12` DLEQ proof, only the Mint's private key can verify a proof's signature, and wallets need DLEQ proofs at issuance to confirm the Mint signed with its published key.
+
+Cashu's proposed **Keysets v3** architecture removes both limits by switching Mint signatures from `secp256k1` BDHKE to **BLS12-381 bilinear pairings**, and pairs that upgrade with **canonical binary TLV transaction transcripts** that bind every input and output cleanly.
+
+[NOTE%unbreakable]
+.Draft Proposal & Repository Status
+====
+Keysets v3 is an **open specification proposal** (`cashubtc/nuts#443`, pinned here to `cb1190a`; the separate `POST /v1/transaction` endpoint is draft `cashubtc/nuts#445`, stacked on `#443`)—it is *not* yet merged into `cashubtc/nuts` `main`.
+As of this writing, **`cashu-ts`** (`origin/main` `49a0acdd`) has Keysets v3, BLS12-381, and TLV transcripts merged on `main` (while new keysets still default to v2), whereas **`cdk`** (`origin/nutroot-v3`) and **`nutshell`** (`origin/feature/bls12-381-v3-keyset`) implement v3 on unmerged feature branches and **`coco`** `master` does not yet support v3 (explicitly filtering/rejecting v3 keysets and proofs).
+Treat exact wire layouts as subject to change until `#443` merges.
+====
+
+=== Multiplicative Blinding and Bilinear Pairings
+
+In `secp256k1` BDHKE (<<ch04_blind_signatures>>), Alice blinded her point *additively* (`+B_ = Y + r * G+`) and unblinded by subtracting `+r * K+`.
+Why couldn't Carol verify `+C == k * Y+` using only the Mint's public key `+K = k * G+`?
+Because checking whether `C` and `K` share the same secret scalar relative to `Y` and `G` is the Decisional Diffie-Hellman problem—on `secp256k1`, no efficient operation lets a third party compare those two relationships without a separate DLEQ proof.
+
+A **bilinear pairing** `e(P, Q)` solves that problem.
+Think of it as a two-sided mathematical comparator that takes one point `P` from a compact elliptic-curve group **G1**, one point `Q` from a larger companion group **G2** (with agreed generator `g2`), and produces a comparable fingerprint in a target group **G_T**.
+Cashu puts high-volume objects (coins and signatures) in the smaller, faster **G1** (48 bytes) and rarely transmitted Mint public keys in **G2** (96 bytes).
+
+The pairing has one defining superpower—you can slide a secret scalar multiplier `a` from one side to the other without ever knowing `a`:
+
+[source%unbreakable,text]
+----
+e(a * P, Q)  ==  e(P, a * Q)  ==  e(P, Q)^a
+----
+
+That identity replaces additive blinding with **multiplicative blinding** and makes every Mint signature **publicly verifiable** using only the Mint's public key `+K = a * g2+` (<<fig_ch12_bls_blinding>>):
+
+[[fig_ch12_bls_blinding]]
+.BLS12-381 multiplicative blinding and public pairing verification
+image::images/ch12-bls-multiplicative-blinding.svg[BLS12-381 multiplicative blinding and pairing verification,width=100%]
+
+1. **Blind (Alice):** Pick a random scalar `r` in `[1, BLS_FR_ORDER)`, compute `Y = hash_to_curve_G1(x)`, and multiply: `+B_ = r * Y+`.
+2. **Sign (Bob):** Validate `B_` is in the prime-order `G1` subgroup and multiply by the Mint's secret denomination scalar `a`: `+C_ = a * B_ = a * r * Y+`.
+3. **Unblind (Alice):** Multiply by the modular inverse `+r^-1 mod BLS_FR_ORDER+` (the scalar that cancels `r`): `+C = r^-1 * C_ = r^-1 * a * r * Y = a * Y+`. Notice Alice does not even need `K` to unblind.
+4. **Verify (Anyone):** Check `e(C, g2) == e(Y, K)` (equivalently `+e(-C, g2) * e(Y, K) == 1+`). Because `+C = a * Y+` and `+K = a * g2+`, both sides equal `+e(Y, g2)^a+`—proving Bob signed `Y` with the exact private key behind `K`, with **zero DLEQ proof required**.
+
+Even though Alice does not need `K` to unblind, she runs this pairing check against the pinned `K` to catch key-tagging.
+Public verification lets Mint signature checks move outside the private-key `Signatory` boundary from <<ch11_authentication_and_ops>>, though the Mint still needs its spent-`Y` database to stop double-spends, and spending a v3 proof still requires its BIP-340 spend-authorization witness (below and in <<ch13_v3_nutroot_and_blinding>>).
+
+=== Real BLS12-381 Parameters and Defenses
+
+Keysets v3 runs this protocol on the pairing-friendly **BLS12-381** curve (`00.md` in `nuts#443`):
+
+* **Groups and wire sizes:** `Y`, `B_`, `C_`, and `C` live in **G1** (compressed to **48 bytes**, or 96 lowercase hex characters). Mint public keys `+K = a * g2+` live in **G2** (compressed to **96 bytes**, or 192 lowercase hex characters). JSON hex encodings in v3 are lowercase with no `0x` prefix (`00.md`), and strict verifiers reject uppercase hex.
+* **Hash-to-curve (`hash_to_curve_G1`):** Uses the RFC 9380 random-oracle suite `BLS12381G1_XMD:SHA-256_SSWU_RO_` with Cashu's domain separation tag `CASHU_BLS12_381_G1_XMD:SHA-256_SSWU_RO_` (ASCII, no trailing null).
+* **v3 Secret encoding:** In v3, `Proof.secret` is a 33-byte compressed `secp256k1` public key (66 lowercase hex characters, explained in <<ch13_v3_nutroot_and_blinding>>). `hash_to_curve_G1` `MUST` hash the **decoded 33 raw bytes**—hashing the 66 ASCII hex characters produces a completely different point `Y` and fails verification.
+* **No DLEQ on v3:** Because `e(C, g2) == e(Y, K)` already verifies the signature under `K`, senders `MUST NOT` include `dleq` on v3 blind signatures or proofs, and receivers `SHOULD` treat any v3 `BlindSignature` or `Proof` carrying `dleq` as malformed.
+
+[WARNING%unbreakable]
+.Mandatory BLS12-381 Defenses and Production Hardening
+====
+1. **Canonical coordinate, on-curve, and subgroup validation (spec `MUST`):** Unlike `secp256k1`, BLS12-381 has extra cofactor components ("side pockets") outside the prime-order subgroup. Implementations `MUST` reject uncompressed encodings, non-canonical field coordinates `>= p` (some libraries such as `@noble/curves` silently reduce coordinates `mod p` unless the caller clears the top 3 flag bits and checks `< p` first), off-curve points, the identity point `O`, and points outside the prime-order subgroup for every `B_`, `C_`, `C`, and `K`. Signing a crafted small-subgroup `B_` leaks bits of `a`.
+2. **Rejection-sampled scalars (spec `MUST`, never `mod BLS_FR_ORDER`):** Imagine mapping a 10-sided die (`0..9`) onto `0..3` using `roll mod 4`: results `0` and `1` each have **3** winning faces while `2` and `3` have only **2**. The same bias hits BLS12-381 because the scalar field's order `BLS_FR_ORDER` is roughly `+0.4528 * 2^256+`: since `+2^256 = 2 * BLS_FR_ORDER + rho+`, reducing a 32-byte hash modulo `BLS_FR_ORDER` makes values in `[0, rho)` (`~21%` of the field) `1.5x` as likely. Wallets and Mints therefore use **rejection sampling**—discard any candidate `0` or `>= BLS_FR_ORDER` and draw again (~`2.2` draws on average) until it lands uniformly in `[1, BLS_FR_ORDER)`.
+3. **Denial-of-Service (DoS) point-work limits (operational hardening):** Subgroup validation on BLS12-381 is far more expensive than decoding a `secp256k1` point. Production Mints should cap how many curve points a single HTTP request can force the Mint to validate.
+====
+
+=== Batch Verification with Fiat-Shamir Weights
+
+Verifying dozens of proofs one by one requires dozens of expensive pairings.
+Keysets v3 supports optional **batch verification**, collapsing an entire token or swap into one multi-pairing (batch-verifying separate signatures rather than aggregating them into one signature).
+
+Naive addition—checking `e(C_1 + C_2, g2) == e(Y_1 + Y_2, K)`—is unsafe because an attacker can submit two invalid signatures whose errors cancel (`C_1 + Delta` and `C_2 - Delta`).
+Multiplying each signature by an unpredictable public weight prevents cancellation.
+The **Fiat-Shamir** transform derives deterministic weights `w_i` by hashing the entire ordered batch so an attacker cannot learn `w_i` before committing to every signature (`u32_BE` is a 4-byte big-endian integer, `i` is the zero-based proof index, and `+ctr = 0, 1, 2, ...+` is the rejection-sampling counter):
+
+[source%unbreakable,text]
+----
+transcript = "Cashu_BLS_Batch_v1"
+             || concat_i(C_i(48B) || K_i(96B) || u32_BE(len(x_i)) || x_i)
+challenge  = SHA256(transcript)
+w_i        = first SHA256(challenge || u32_BE(i) || u32_BE(ctr)) in [1, Fr)
+check:       e(sum_i w_i * C_i, g2) == prod_k e(sum_{i in k} w_i * Y_i, K_k)
+----
+
+Here `x_i` is the exact byte input fed to `hash_to_curve_G1` (the decoded 33 raw bytes for a v3 point secret), and `w_i` is rejection-sampled in `[1, Fr)`.
+On the right-hand side, the verifier groups proofs that share the same denomination key `K_k`, combines each group's weighted `Y_i` points, pairs each group with `K_k`, and multiplies the results (`prod_k`).
+If a weighted sum ever equals the identity point `O`, it contributes the neutral factor `1` and must be skipped before calling pairing APIs that reject identity inputs.
+
+=== Keyset v3 IDs (`0x02`) and `NUT&#8209;13` v3 Derivation
+
+Keyset versions are zero-indexed on the wire: `0x00` is v1, `0x01` is v2, and **`0x02` is v3**—so every v3 keyset ID starts with `"02"`, not `"03"`.
+Because text delimiters like `|` in v2 keyset IDs risk ambiguity, draft `NUT-02` replaces them with a **length-framed binary preimage** where `len32(x) = u32_BE(len(x)) || x` (<<fig_ch12_keyset_id>>):
+
+[[fig_ch12_keyset_id]]
+.NUT-02 Keyset v3 (0x02) length-framed binary preimage
+image::images/ch12-v3-keyset-id-preimage.svg[NUT-02 Keyset v3 length-framed binary preimage,width=100%]
+
+Three rules govern the preimage:
+
+* **Numeric amount sorting:** Amounts `MUST` be sorted numerically ascending (`1, 2, 4, 8, 16`), never lexicographically (`"16"` before `"2"`).
+* **Minimal big-endian integers and strict units:** `minimal_be(n)` encodes `n` in the fewest big-endian bytes with no leading zeros (`0` encodes as empty bytes, so `input_fee_ppk = 0` appears as `00 00 00 00`). The `unit` string `MUST` match `[a-z0-9_-]+`.
+* **`final_expiry` is intentionally omitted:** Unlike v2 keyset IDs (<<ch05_keysets_and_mints>>), v3 omits `final_expiry` from the preimage. Operators can set or extend expiry dates without rotating the keyset ID, at the trade-off that wallets must re-fetch keyset metadata to observe expiry updates.
+
+Draft `NUT-13` (`13.md` in `nuts#443`) also updates deterministic recovery for v3 using `HMAC-SHA256` keyed with the 64-byte BIP-39 seed and incrementing `attempt` until the digest passes rejection sampling (`u64_BE` is an 8-byte big-endian counter, and `suffix` is empty unless noted):
+
+[source%unbreakable,text]
+----
+message_v3 = "Cashu_KDF_HMAC_SHA256"
+             || u32_BE(len(scope)) || scope
+             || u64_BE(counter)
+             || type_byte || u32_BE(attempt) || suffix
+----
+
+`13.md` defines five derivation slots: four **keyset-scoped** slots (`scope` = 33-byte v3 keyset ID)—`0x00` internal `secp256k1` private key, `0x01` BLS blinding factor `r` (rejection-sampled in `[1, BLS_FR_ORDER)`), `0x02` NUMS offset, and `0x03` self-owned spending-script leaf key (`suffix = u32_BE(leaf_index)`, <<ch13_v3_nutroot_and_blinding>>)—plus one **mint-scoped** slot `0x04` (`scope` = 33-byte `NUT-06` mint identity key on a separate quote counter) for `0x12` mint-quote lock keys.
+
+=== Canonical TLV Transaction Transcripts
+
+In <<ch09_spending_conditions>>, `NUT-11` `SIG_ALL` bound a swap or melt together by gluing text fields—and only when a proof opted into `SIG_ALL`.
+In draft v3, **every v3 input—even a plain bearer coin—requires a BIP-340 Schnorr witness** signed over a per-input digest derived from one **canonical binary TLV transaction transcript** (<<fig_ch12_tlv_transcript>>).
+
+Each **TLV record** is a 1-byte `type`, a 2-byte big-endian `length` (`0..=65535`), and `length` bytes of `value` (so `amount = 4` under tag `01` encodes as `01 00 01 04`).
+**Containers** are outer TLV records holding inner field TLVs in strictly ascending tag order; top-level containers are sorted stably by ascending container type (preserving request order within each type).
+
+[[fig_ch12_tlv_transcript]]
+.Canonical binary TLV transaction transcript and per-input digest construction
+image::images/ch12-tlv-transaction-transcript.svg[Canonical binary TLV transaction transcript and per-input digest,width=100%]
+
+The high nibble of each container type identifies its section (`0x1_` inputs, `0x2_` outputs, `0xF_` containers outside transactions such as authorized requests):
+
+[cols="1,2,4",options="header"]
+|===
+| Type | Container | Canonical Fields (strictly ascending tags)
+| `0x11` | Proof input | `01` amount, `02` keyset ID (raw bytes for any even-length hex ID; UTF-8 bytes otherwise), `03` `Y` (48 B v3 / 33 B pre-v3), `04` `C` (48 B / 33 B)
+| `0x12` | Mint quote input | `01` amount requested in this draw, `02` quote ID (UTF-8), `03` 33-byte lock key, `04` `amount_issued` (always present, even if `0`)
+| `0x21` | Blinded output | `01` amount, `02` keyset ID (same encoding as `0x11`), `03` `SHA256(B_)` (hash of compressed `B_`)
+| `0x22` | Melt quote output | `01` amount (`quote.amount + fee_reserve`), `02` quote ID (UTF-8), `03` `fee_index` (present whenever `fee_options` is offered on the quote, including `03 00 00` for index `0`; omitted when no `fee_options` exist)
+| `0xF1` | Authorized request | `01` uppercase ASCII HTTP method, `02` endpoint path relative to the mint URL plus query string as sent (e.g., `/v1/swap`), `03` `SHA256(body)` over the decoded body after removing HTTP content-coding (binds a v3 `NUT-22` BAT; forbidden inside transactions)
+|===
+
+Including `03 fee_index` in `0x22` is critical when a melt quote offers multiple `fee_options` with identical `fee_reserve` values (for example, `fee_index = 0` for 1-block target vs. `fee_index = 1` for 6-block target, both reserving `3` sats): committing `03 00 00` vs. `03 00 01 01` guarantees distinct transcript bytes (and distinct SHA-256 digests under collision resistance).
+
+Three validity rules apply to every transaction transcript:
+
+* **No raw secrets:** Proof inputs commit `Y = hash_to_curve_G1(secret)` (or `hash_to_curve` for pre-v3) rather than the raw secret string, and blinded outputs commit `SHA256(B_)`.
+* **Non-empty sides:** Every transaction requires at least one input container (`0x11`/`0x12`) and at least one output container (`0x21`/`0x22`).
+* **No duplicates:** `nuts#443` `00.md` forbids duplicate proof `Y` values and duplicate mint quote IDs; stricter implementations (including CDK's `origin/nutroot-v3` branch and our PoC below) also reject duplicate output `B_` values and duplicate melt quote IDs.
+
+==== Per-Input Digests (`Cashu_TransactionInput`)
+
+Once the canonical TLV byte stream is assembled, wallet and Mint derive a unique per-input digest using a **BIP-340 tagged hash** `tagged_hash(tag, msg) = SHA256(SHA256(tag) || SHA256(tag) || msg)`:
+
+[source%unbreakable,text]
+----
+transaction_digest = SHA256(transcript)
+input_id           = SHA256(full container record: type || len || body)
+input_digest       = tagged_hash("Cashu_TransactionInput",
+                                 transaction_digest || input_id)
+----
+
+(Similarly, a `0xF1` request-bound v3 BAT signs `tagged_hash("Cashu_AuthorizedRequest", SHA256(request_transcript))`.)
+
+Mixing `input_id` into `input_digest` stops a signature produced for Input 0 from being replayed onto Input 1 when both inputs share a signer key (such as a co-signer key in a multi-party package), while `transaction_digest` locks every committed output and quote.
+Before signing, an offline signer must receive and parse the full transcript, verify the intended input container is present, inspect the outputs and quote terms, and derive `input_digest` locally.
+Mixed-generation swaps and melts remain valid during migration (each input follows its own generation's rules), except legacy `NUT-11` `SIG_ALL` inputs cannot mix with v3 inputs.
+
+
+=== Contributor Map: Keysets v3, BLS12-381, and TLV Transcripts
+
+Use the map below to navigate Keysets v3 across the four repositories (noting which repos have v3 on their default branch vs. unmerged feature branches):
+
+[[tbl_ch12_contributor_map]]
+.Where to find Keysets v3, BLS12-381, and TLV transcripts across Cashu repositories
+[%unbreakable,cols="2,5", options="header"]
+|===
+| Concept | Draft & Reference Implementations
+
+| BLS12-381 & batch verify
+| *`cashu-ts` (`main` / `origin/main`):* `src/crypto/curve_bls.ts`, `src/crypto/curves.ts` +
+*`cdk`:* `crates/cashu/src/nuts/nut02.rs` (`main` is v1/v2 only; BLS lives on unmerged `origin/nutroot-v3`) +
+*`nutshell`:* `cashu/mint/keysets.py` (`main` is v1/v2 only; BLS lives on unmerged `origin/feature/bls12-381-v3-keyset`) +
+*`coco`:* `packages/core/tokens/TokenDecoding.ts` (imports `isBlsKeyset` to filter/reject v3 on `master`; no v3 support yet)
+
+| `NUT-02` v3 (`0x02`) IDs & `NUT-13` v3
+| *`cashu-ts` (`main` / `origin/main`):* `src/utils/core.ts`, `src/crypto/NUT13.ts` +
+*`cdk` / `nutshell`:* unmerged `origin/nutroot-v3` and `origin/feature/bls12-381-v3-keyset` branches
+
+| Canonical TLV transcripts & vectors
+| *`cashu-ts` (`main` / `origin/main`):* `src/crypto/transcript.ts`, `test/vectors/nutroot-v3.json` +
+*`cdk` / `nutshell`:* unmerged `origin/nutroot-v3` and `origin/feature/bls12-381-v3-keyset` branches
+|===
+
+=== Minimal Proof of Concept: Real v3 Keyset IDs & Canonical TLV Transcripts
+
+Both PoCs are standalone library modules implementing real `0x02` Keyset IDs and canonical TLV encoders (`0x11`, `0x12`, `0x21`, `0x22` with `03 fee_index`, and `0xF1`) with zero external dependencies in TypeScript (reusing the pure-TS `sha256` from `./curve.js`) and only the existing `sha2` and `hex` crates in Rust—without pulling in a 381-bit pairing library.
+Both are pinned byte-for-byte against `nutroot-v3.json` (`sat`/`auth` `0x02` keyset IDs, the 301-byte swap transcript, the `0x12` mint vector, and both equal-reserve `melt_fee_options` vectors) and the official `NUT-22` `tests/22-tests.md` `0xF1` vectors.
+
+==== Rust Mint: v3 Keyset IDs & TLV Transcripts
+
+.rust-mint-poc/src/v3_transcript.rs
+[source,rust,file="rust-mint-poc/src/v3_transcript.rs"]
+----
+use std::collections::{BTreeMap, HashSet};
+
+use sha2::{Digest, Sha256};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum V3Error {
+    InvalidUnit(String),
+    InvalidHex(String),
+    InvalidMethod(String),
+    InvalidLength { expected: usize, got: usize },
+    EmptySection(&'static str),
+    EmptyField(&'static str),
+    DuplicateEntry(&'static str),
+    TlvTooLarge(usize),
+    MalformedTranscript,
+    ContainerNotInTranscript,
+}
+
+/// Minimal big-endian integer encoding (0 -> empty slice, no leading zeros).
+pub fn minimal_be(value: u64) -> Vec<u8> {
+    if value == 0 {
+        return Vec::new();
+    }
+    let bytes = value.to_be_bytes();
+    let first_nz = bytes.iter().position(|&b| b != 0).unwrap_or(8);
+    bytes[first_nz..].to_vec()
+}
+
+fn push_len32(buf: &mut Vec<u8>, data: &[u8]) {
+    buf.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    buf.extend_from_slice(data);
+}
+
+/// Strict lowercase hex decoder (rejects uppercase A-F and odd lengths).
+pub fn decode_lowercase_hex(s: &str) -> Result<Vec<u8>, V3Error> {
+    if s.len() % 2 != 0
+        || !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(V3Error::InvalidHex(s.to_string()));
+    }
+    hex::decode(s).map_err(|_| V3Error::InvalidHex(s.to_string()))
+}
+
+pub fn tagged_hash(tag: &str, msg: &[u8]) -> [u8; 32] {
+    let tag_hash = Sha256::digest(tag.as_bytes());
+    let mut h = Sha256::new();
+    h.update(tag_hash);
+    h.update(tag_hash);
+    h.update(msg);
+    h.finalize().into()
+}
+
+/// Draft NUT-02 Keyset v3 (`0x02`) ID: `len32` preimage, no `final_expiry`.
+pub fn derive_keyset_id_v3(
+    keys: &BTreeMap<u64, String>,
+    unit: &str,
+    input_fee_ppk: u64,
+) -> Result<String, V3Error> {
+    if unit.is_empty()
+        || !unit
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
+    {
+        return Err(V3Error::InvalidUnit(unit.to_string()));
+    }
+    let mut keys_bytes = Vec::new();
+    for (&amount, pk_hex) in keys {
+        let pk_bytes = decode_lowercase_hex(pk_hex)?;
+        if pk_bytes.len() != 96 {
+            return Err(V3Error::InvalidLength {
+                expected: 96,
+                got: pk_bytes.len(),
+            });
+        }
+        push_len32(&mut keys_bytes, &minimal_be(amount));
+        push_len32(&mut keys_bytes, &pk_bytes);
+    }
+    let mut preimage = Vec::new();
+    push_len32(&mut preimage, &keys_bytes);
+    push_len32(&mut preimage, unit.as_bytes());
+    push_len32(&mut preimage, &minimal_be(input_fee_ppk));
+    Ok(format!("02{}", hex::encode(Sha256::digest(&preimage)))) // <1>
+}
+
+pub fn tlv_record(tag: u8, value: &[u8]) -> Result<Vec<u8>, V3Error> {
+    if value.len() > u16::MAX as usize {
+        return Err(V3Error::TlvTooLarge(value.len()));
+    }
+    let mut out = Vec::with_capacity(3 + value.len());
+    out.push(tag);
+    out.extend_from_slice(&(value.len() as u16).to_be_bytes());
+    out.extend_from_slice(value);
+    Ok(out)
+}
+
+fn encode_keyset_id_bytes(id: &str) -> Result<Vec<u8>, V3Error> {
+    if id.is_empty() {
+        return Err(V3Error::InvalidHex("empty keyset_id".into()));
+    }
+    if id.len() % 2 == 0 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return hex::decode(id).map_err(|_| V3Error::InvalidHex(id.into()));
+    }
+    Ok(id.as_bytes().to_vec())
+}
+
+fn expected_point_len(keyset_id: &str) -> usize {
+    let is_v3_len = keyset_id.len() == 16 || keyset_id.len() == 66;
+    if keyset_id.starts_with("02") && is_v3_len {
+        48
+    } else {
+        33
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ProofInput {
+    pub amount: u64,
+    pub keyset_id: String,
+    pub y_hex: String,
+    pub c_hex: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct MintQuoteInput {
+    pub amount: u64,
+    pub quote_id: String,
+    pub pubkey_hex: String,
+    pub amount_issued: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct BlindedOutput {
+    pub amount: u64,
+    pub keyset_id: String,
+    pub b_hex: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct MeltQuoteOutput {
+    pub amount: u64,
+    pub quote_id: String,
+    pub fee_index: Option<u64>,
+}
+
+pub fn encode_proof_input(inp: &ProofInput) -> Result<Vec<u8>, V3Error> {
+    let ks = encode_keyset_id_bytes(&inp.keyset_id)?;
+    let exp = expected_point_len(&inp.keyset_id);
+    let y = decode_lowercase_hex(&inp.y_hex)?;
+    let c = decode_lowercase_hex(&inp.c_hex)?;
+    if y.len() != exp {
+        return Err(V3Error::InvalidLength { expected: exp, got: y.len() });
+    }
+    if c.len() != exp {
+        return Err(V3Error::InvalidLength { expected: exp, got: c.len() });
+    }
+    let mut body = Vec::new();
+    body.extend_from_slice(&tlv_record(0x01, &minimal_be(inp.amount))?);
+    body.extend_from_slice(&tlv_record(0x02, &ks)?);
+    body.extend_from_slice(&tlv_record(0x03, &y)?);
+    body.extend_from_slice(&tlv_record(0x04, &c)?);
+    tlv_record(0x11, &body)
+}
+
+pub fn encode_mint_quote_input(inp: &MintQuoteInput) -> Result<Vec<u8>, V3Error> {
+    if inp.quote_id.is_empty() {
+        return Err(V3Error::EmptyField("quote_id"));
+    }
+    let pk = decode_lowercase_hex(&inp.pubkey_hex)?;
+    if pk.len() != 33 {
+        return Err(V3Error::InvalidLength { expected: 33, got: pk.len() });
+    }
+    let mut body = Vec::new();
+    body.extend_from_slice(&tlv_record(0x01, &minimal_be(inp.amount))?);
+    body.extend_from_slice(&tlv_record(0x02, inp.quote_id.as_bytes())?);
+    body.extend_from_slice(&tlv_record(0x03, &pk)?);
+    body.extend_from_slice(&tlv_record(0x04, &minimal_be(inp.amount_issued))?);
+    tlv_record(0x12, &body)
+}
+
+pub fn encode_blinded_output(out: &BlindedOutput) -> Result<Vec<u8>, V3Error> {
+    let ks = encode_keyset_id_bytes(&out.keyset_id)?;
+    let exp = expected_point_len(&out.keyset_id);
+    let b = decode_lowercase_hex(&out.b_hex)?;
+    if b.len() != exp {
+        return Err(V3Error::InvalidLength { expected: exp, got: b.len() });
+    }
+    let b_hash = Sha256::digest(&b); // <2>
+    let mut body = Vec::new();
+    body.extend_from_slice(&tlv_record(0x01, &minimal_be(out.amount))?);
+    body.extend_from_slice(&tlv_record(0x02, &ks)?);
+    body.extend_from_slice(&tlv_record(0x03, &b_hash)?);
+    tlv_record(0x21, &body)
+}
+
+pub fn encode_melt_quote_output(out: &MeltQuoteOutput) -> Result<Vec<u8>, V3Error> {
+    if out.quote_id.is_empty() {
+        return Err(V3Error::EmptyField("quote_id"));
+    }
+    let mut body = Vec::new();
+    body.extend_from_slice(&tlv_record(0x01, &minimal_be(out.amount))?);
+    body.extend_from_slice(&tlv_record(0x02, out.quote_id.as_bytes())?);
+    if let Some(idx) = out.fee_index {
+        body.extend_from_slice(&tlv_record(0x03, &minimal_be(idx))?); // <3>
+    }
+    tlv_record(0x22, &body)
+}
+
+#[derive(Debug, Clone)]
+pub struct BuiltTranscript {
+    pub bytes: Vec<u8>,
+    pub digest: [u8; 32],
+    pub input_containers: Vec<Vec<u8>>,
+}
+
+/// Assemble a canonical TLV transaction transcript (`0x11`, `0x12`, `0x21`, `0x22`).
+pub fn build_transaction_transcript(
+    proof_inputs: &[ProofInput],
+    mint_inputs: &[MintQuoteInput],
+    blinded_outputs: &[BlindedOutput],
+    melt_outputs: &[MeltQuoteOutput],
+) -> Result<BuiltTranscript, V3Error> {
+    if proof_inputs.is_empty() && mint_inputs.is_empty() {
+        return Err(V3Error::EmptySection("inputs"));
+    }
+    if blinded_outputs.is_empty() && melt_outputs.is_empty() {
+        return Err(V3Error::EmptySection("outputs"));
+    }
+    let mut bytes = Vec::new();
+    let mut input_containers = Vec::new();
+
+    let mut seen_y = HashSet::new();
+    for p in proof_inputs {
+        if !seen_y.insert(p.y_hex.as_str()) {
+            return Err(V3Error::DuplicateEntry("proof Y"));
+        }
+        let rec = encode_proof_input(p)?;
+        bytes.extend_from_slice(&rec);
+        input_containers.push(rec);
+    }
+    let mut seen_mint = HashSet::new();
+    for m in mint_inputs {
+        if !seen_mint.insert(m.quote_id.as_str()) {
+            return Err(V3Error::DuplicateEntry("mint quote_id"));
+        }
+        let rec = encode_mint_quote_input(m)?;
+        bytes.extend_from_slice(&rec);
+        input_containers.push(rec);
+    }
+    let mut seen_b = HashSet::new();
+    for o in blinded_outputs {
+        if !seen_b.insert(o.b_hex.as_str()) {
+            return Err(V3Error::DuplicateEntry("blinded output B_"));
+        }
+        bytes.extend_from_slice(&encode_blinded_output(o)?);
+    }
+    let mut seen_melt = HashSet::new();
+    for q in melt_outputs {
+        if !seen_melt.insert(q.quote_id.as_str()) {
+            return Err(V3Error::DuplicateEntry("melt quote_id"));
+        }
+        bytes.extend_from_slice(&encode_melt_quote_output(q)?);
+    }
+    let digest: [u8; 32] = Sha256::digest(&bytes).into();
+    Ok(BuiltTranscript {
+        bytes,
+        digest,
+        input_containers,
+    })
+}
+
+/// Parse top-level TLV containers and verify `input_container` belongs to a
+/// caller-validated canonical `transcript`.
+pub fn compute_input_digest(
+    transcript: &[u8],
+    input_container: &[u8],
+) -> Result<([u8; 32], [u8; 32]), V3Error> {
+    let mut off = 0usize;
+    let mut found = false;
+    while off < transcript.len() {
+        if off + 3 > transcript.len() {
+            return Err(V3Error::MalformedTranscript);
+        }
+        let tag = transcript[off];
+        let len_bytes = [transcript[off + 1], transcript[off + 2]];
+        let len = u16::from_be_bytes(len_bytes) as usize;
+        let end = off + 3 + len;
+        if end > transcript.len() {
+            return Err(V3Error::MalformedTranscript);
+        }
+        if (tag == 0x11 || tag == 0x12) && &transcript[off..end] == input_container {
+            found = true;
+        }
+        off = end;
+    }
+    if !found {
+        return Err(V3Error::ContainerNotInTranscript);
+    }
+    let tx_digest: [u8; 32] = Sha256::digest(transcript).into();
+    let input_id: [u8; 32] = Sha256::digest(input_container).into();
+    let mut msg = [0u8; 64];
+    msg[..32].copy_from_slice(&tx_digest);
+    msg[32..].copy_from_slice(&input_id);
+    Ok((input_id, tagged_hash("Cashu_TransactionInput", &msg)))
+}
+
+/// Build a `0xF1` authorized-request digest for request-bound v3 BATs.
+pub fn build_authorized_request_digest(
+    method: &str,
+    path_and_query: &str,
+    body: &[u8],
+) -> Result<([u8; 32], Vec<u8>), V3Error> {
+    if method.is_empty() || !method.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return Err(V3Error::InvalidMethod(method.to_string()));
+    }
+    let upper = method.to_ascii_uppercase();
+    let mut inner = Vec::new();
+    inner.extend_from_slice(&tlv_record(0x01, upper.as_bytes())?);
+    inner.extend_from_slice(&tlv_record(0x02, path_and_query.as_bytes())?);
+    inner.extend_from_slice(&tlv_record(0x03, &Sha256::digest(body))?);
+    let rec = tlv_record(0xF1, &inner)?;
+    let req_hash = Sha256::digest(&rec);
+    Ok((tagged_hash("Cashu_AuthorizedRequest", &req_hash), rec))
+}
+----
+<1> `derive_keyset_id_v3` prefixes `"02"` (`0x02` = v3), sorts amounts numerically via `BTreeMap`, and omits `final_expiry`.
+<2> Blinded outputs commit `SHA256(B_)` (32 bytes) rather than raw `B_`.
+<3> `0x22` includes tag `03` (`fee_index`) whenever `fee_options` is present—encoding `fee_index = 0` as `03 00 00`.
+
+.rust-mint-poc/src/lib.rs (appended Ch 12 v3 transcript module)
+[source,rust,file="rust-mint-poc/src/lib.rs",mode="append"]
+----
+
+pub mod v3_transcript;
+----
+
+==== TypeScript Wallet: Zero-Dep Browser-Native `v3_transcript.ts`
+
+.ts-wallet-poc/src/v3_transcript.ts
+[source,typescript,file="ts-wallet-poc/src/v3_transcript.ts"]
+----
+import { bytesToHex, sha256 } from "./curve.js";
+
+const ENC = new TextEncoder();
+
+export function minimalBe(value: bigint): Uint8Array {
+  if (value < 0n || value > 0xffffffffffffffffn) {
+    throw new RangeError(`u64 out of range: ${value}`);
+  }
+  if (value === 0n) return new Uint8Array(0);
+  const out: number[] = [];
+  let n = value;
+  while (n > 0n) {
+    out.push(Number(n & 0xffn));
+    n >>= 8n;
+  }
+  out.reverse();
+  return new Uint8Array(out);
+}
+
+function concatBytes(...parts: Uint8Array[]): Uint8Array {
+  let len = 0;
+  for (const p of parts) len += p.length;
+  const out = new Uint8Array(len);
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.length;
+  }
+  return out;
+}
+
+function len32(data: Uint8Array): Uint8Array {
+  const hdr = new Uint8Array(4);
+  new DataView(hdr.buffer).setUint32(0, data.length, false);
+  return concatBytes(hdr, data);
+}
+
+export function decodeLowercaseHex(hex: string): Uint8Array {
+  if (hex.length % 2 !== 0 || !/^[0-9a-f]*$/.test(hex)) {
+    throw new Error(`Invalid lowercase hex: ${hex}`);
+  }
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+export function taggedHash(tag: string, msg: Uint8Array): Uint8Array {
+  const th = sha256(ENC.encode(tag));
+  return sha256(th, th, msg);
+}
+
+export function deriveKeysetIdV3(
+  keys: Record<string, string>,
+  unit: string,
+  inputFeePpk = 0n
+): string {
+  if (!/^[a-z0-9_-]+$/.test(unit)) {
+    throw new Error(`Invalid v3 unit: ${unit}`);
+  }
+  const entries = Object.entries(keys).map(([amtStr, pkHex]) => {
+    if (!/^(0|[1-9][0-9]*)$/.test(amtStr)) {
+      throw new Error(`Non-canonical amount key: ${amtStr}`);
+    }
+    const amt = BigInt(amtStr);
+    const pk = decodeLowercaseHex(pkHex);
+    if (pk.length !== 96) {
+      throw new Error(`Expected 96-byte G2 pubkey, got ${pk.length}`);
+    }
+    return { amt, pk };
+  });
+  entries.sort((a, b) => (a.amt < b.amt ? -1 : a.amt > b.amt ? 1 : 0)); // <1>
+  const keyChunks = entries.flatMap(({ amt, pk }) => [
+    len32(minimalBe(amt)),
+    len32(pk),
+  ]);
+  const preimage = concatBytes(
+    len32(concatBytes(...keyChunks)),
+    len32(ENC.encode(unit)),
+    len32(minimalBe(inputFeePpk))
+  );
+  return `02${bytesToHex(sha256(preimage))}`;
+}
+
+export function tlvRecord(tag: number, value: Uint8Array): Uint8Array {
+  if (!Number.isInteger(tag) || tag < 0 || tag > 0xff) {
+    throw new RangeError(`TLV tag out of range: ${tag}`);
+  }
+  if (value.length > 0xffff) throw new Error(`TLV too large: ${value.length}`);
+  const hdr = new Uint8Array([tag, (value.length >> 8) & 0xff, value.length & 0xff]);
+  return concatBytes(hdr, value);
+}
+
+function encodeKeysetIdBytes(id: string): Uint8Array {
+  if (id.length === 0) throw new Error("Empty keyset_id");
+  if (id.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(id)) {
+    return decodeLowercaseHex(id.toLowerCase());
+  }
+  return ENC.encode(id);
+}
+
+function expectedPointLen(keysetId: string): number {
+  const isV3Len = keysetId.length === 16 || keysetId.length === 66;
+  return keysetId.startsWith("02") && isV3Len ? 48 : 33;
+}
+
+export interface V3ProofInput {
+  amount: bigint;
+  keysetId: string;
+  yHex: string;
+  cHex: string;
+}
+
+export interface V3MintQuoteInput {
+  amount: bigint;
+  quoteId: string;
+  pubkeyHex: string;
+  amountIssued: bigint;
+}
+
+export interface V3BlindedOutput {
+  amount: bigint;
+  keysetId: string;
+  bHex: string;
+}
+
+export interface V3MeltQuoteOutput {
+  amount: bigint;
+  quoteId: string;
+  feeIndex?: bigint;
+}
+
+export interface BuiltV3Transcript {
+  bytes: Uint8Array;
+  digest: Uint8Array;
+  inputContainers: Uint8Array[];
+}
+
+export function buildTransactionTranscript(tx: {
+  proofInputs?: readonly V3ProofInput[];
+  mintInputs?: readonly V3MintQuoteInput[];
+  blindedOutputs?: readonly V3BlindedOutput[];
+  meltOutputs?: readonly V3MeltQuoteOutput[];
+}): BuiltV3Transcript {
+  const proofInputs = tx.proofInputs ?? [];
+  const mintInputs = tx.mintInputs ?? [];
+  const blindedOutputs = tx.blindedOutputs ?? [];
+  const meltOutputs = tx.meltOutputs ?? [];
+  if (proofInputs.length === 0 && mintInputs.length === 0) {
+    throw new Error("Transaction requires at least one input");
+  }
+  if (blindedOutputs.length === 0 && meltOutputs.length === 0) {
+    throw new Error("Transaction requires at least one output");
+  }
+
+  const parts: Uint8Array[] = [];
+  const inputContainers: Uint8Array[] = [];
+  const seenY = new Set<string>();
+  for (const p of proofInputs) {
+    if (seenY.has(p.yHex)) throw new Error("Duplicate proof Y");
+    seenY.add(p.yHex);
+    const exp = expectedPointLen(p.keysetId);
+    const y = decodeLowercaseHex(p.yHex);
+    const c = decodeLowercaseHex(p.cHex);
+    if (y.length !== exp || c.length !== exp) {
+      throw new Error(`Expected ${exp}-byte points for keyset ${p.keysetId}`);
+    }
+    const rec = tlvRecord(
+      0x11,
+      concatBytes(
+        tlvRecord(0x01, minimalBe(p.amount)),
+        tlvRecord(0x02, encodeKeysetIdBytes(p.keysetId)),
+        tlvRecord(0x03, y),
+        tlvRecord(0x04, c)
+      )
+    );
+    parts.push(rec);
+    inputContainers.push(rec);
+  }
+  const seenMint = new Set<string>();
+  for (const m of mintInputs) {
+    if (m.quoteId.length === 0) throw new Error("Empty mint quoteId");
+    if (seenMint.has(m.quoteId)) throw new Error("Duplicate mint quote_id");
+    seenMint.add(m.quoteId);
+    const pk = decodeLowercaseHex(m.pubkeyHex);
+    if (pk.length !== 33) throw new Error("Expected 33-byte mint lock pubkey");
+    const rec = tlvRecord(
+      0x12,
+      concatBytes(
+        tlvRecord(0x01, minimalBe(m.amount)),
+        tlvRecord(0x02, ENC.encode(m.quoteId)),
+        tlvRecord(0x03, pk),
+        tlvRecord(0x04, minimalBe(m.amountIssued))
+      )
+    );
+    parts.push(rec);
+    inputContainers.push(rec);
+  }
+  const seenB = new Set<string>();
+  for (const o of blindedOutputs) {
+    if (seenB.has(o.bHex)) throw new Error("Duplicate blinded output B_");
+    seenB.add(o.bHex);
+    const exp = expectedPointLen(o.keysetId);
+    const b = decodeLowercaseHex(o.bHex);
+    if (b.length !== exp) throw new Error(`Expected ${exp}-byte B_`);
+    parts.push(
+      tlvRecord(
+        0x21,
+        concatBytes(
+          tlvRecord(0x01, minimalBe(o.amount)),
+          tlvRecord(0x02, encodeKeysetIdBytes(o.keysetId)),
+          tlvRecord(0x03, sha256(b))
+        )
+      )
+    );
+  }
+  const seenMelt = new Set<string>();
+  for (const q of meltOutputs) {
+    if (q.quoteId.length === 0) throw new Error("Empty melt quoteId");
+    if (seenMelt.has(q.quoteId)) throw new Error("Duplicate melt quote_id");
+    seenMelt.add(q.quoteId);
+    const fields = [
+      tlvRecord(0x01, minimalBe(q.amount)),
+      tlvRecord(0x02, ENC.encode(q.quoteId)),
+    ];
+    if (q.feeIndex !== undefined) {
+      fields.push(tlvRecord(0x03, minimalBe(q.feeIndex))); // <2>
+    }
+    parts.push(tlvRecord(0x22, concatBytes(...fields)));
+  }
+
+  const bytes = concatBytes(...parts);
+  return { bytes, digest: sha256(bytes), inputContainers };
+}
+
+/**
+ * Parse top-level TLV containers and verify `inputContainer` belongs to a
+ * caller-validated canonical `transcript`.
+ */
+export function computeInputDigest(
+  transcript: Uint8Array,
+  inputContainer: Uint8Array
+): { inputId: Uint8Array; inputDigest: Uint8Array } {
+  const targetHex = bytesToHex(inputContainer);
+  let off = 0;
+  let found = false;
+  while (off < transcript.length) {
+    if (off + 3 > transcript.length) throw new Error("Malformed TLV transcript");
+    const tag = transcript[off]!;
+    const len = (transcript[off + 1]! << 8) | transcript[off + 2]!;
+    const end = off + 3 + len;
+    if (end > transcript.length) throw new Error("Malformed TLV transcript");
+    const isInput = tag === 0x11 || tag === 0x12;
+    if (isInput && bytesToHex(transcript.subarray(off, end)) === targetHex) {
+      found = true;
+    }
+    off = end;
+  }
+  if (!found) {
+    throw new Error("Input container is not a member of transcript");
+  }
+  const txDigest = sha256(transcript);
+  const inputId = sha256(inputContainer);
+  const inputDigest = taggedHash(
+    "Cashu_TransactionInput",
+    concatBytes(txDigest, inputId)
+  );
+  return { inputId, inputDigest };
+}
+
+export function buildAuthorizedRequestDigest(
+  method: string,
+  pathAndQuery: string,
+  body: Uint8Array
+): { digest: Uint8Array; record: Uint8Array } {
+  if (!/^[A-Za-z]+$/.test(method)) {
+    throw new Error(`Invalid ASCII HTTP method: ${method}`);
+  }
+  const record = tlvRecord(
+    0xf1,
+    concatBytes(
+      tlvRecord(0x01, ENC.encode(method.toUpperCase())),
+      tlvRecord(0x02, ENC.encode(pathAndQuery)),
+      tlvRecord(0x03, sha256(body))
+    )
+  );
+  return {
+    digest: taggedHash("Cashu_AuthorizedRequest", sha256(record)),
+    record,
+  };
+}
+----
+<1> Numeric BigInt sorting ensures `"2"` always precedes `"16"` in the `NUT-02` v3 preimage.
+<2> Passing `feeIndex: 0n` explicitly emits `03 00 00`, matching `nuts#443` and the `melt_fee_options` vector in `nutroot-v3.json`.
+
+.ts-wallet-poc/src/index.ts (appended Ch 12 v3 transcript exports)
+[source,typescript,file="ts-wallet-poc/src/index.ts",mode="append"]
+----
+
+export {
+  type V3ProofInput,
+  type V3MintQuoteInput,
+  type V3BlindedOutput,
+  type V3MeltQuoteOutput,
+  type BuiltV3Transcript,
+  minimalBe,
+  decodeLowercaseHex,
+  taggedHash,
+  deriveKeysetIdV3,
+  tlvRecord,
+  buildTransactionTranscript,
+  computeInputDigest,
+  buildAuthorizedRequestDigest,
+} from "./v3_transcript.js";
+----
+
+[NOTE%unbreakable]
+.Production Hardening Note
+====
+Callers supply already-resolved keyset IDs and pre-computed `Y` points; production implementations must pair these serializers with a vetted BLS12-381 library (`bls12_381` in Rust or `@noble/curves` in TypeScript) performing full canonical-coordinate `< p` and prime-order subgroup validation.
+====
+
+=== Exercises
+
+1. **Multi-byte `fee_index` encoding:** Write out the exact canonical TLV bytes for tag `03` when `fee_index = 256` (remembering `minimal_be` has no leading zero bytes). How does that compare to `fee_index = 0`?
+2. **Weighted-sum identity edge case:** In batch verification, suppose a weighted sum `+sum_i w_i * C_i+` happens to equal the identity point `O`. Why is skipping that term mathematically valid, and what happens if a library passes `O` straight into `pairingBatch`?
+3. **Rejection sampling math:** Given `+BLS_FR_ORDER ≈ 0.4528 * 2^256+`, compute the expected number of 256-bit draws needed for rejection sampling and explain why naive `mod BLS_FR_ORDER` biases the lower end of the scalar field.
+4. **Trade-off of omitting `final_expiry`:** Unlike v2 (`NUT-02`), draft v3 omits `final_expiry` from the keyset ID preimage. What operational flexibility does this give a Mint operator, and what extra responsibility does it place on wallets?
+
+include::snippets/quiz-ch12.adoc[]
+
+=== Looking Ahead
+
+Every draft v3 `Proof.secret` is now a 33-byte compressed `secp256k1` public key `P`, and every v3 spend authorizes its `input_digest` with a BIP-340 Schnorr witness.
+For a plain bearer coin, `+P = x * G+` is an ordinary wallet keypair.
+In <<ch13_v3_nutroot_and_blinding>>, we hide entire trees of timelocks, multisigs, and hashlocks inside that same 33-byte key `+P = K + t * G+` using **Nutroot**, pair it with **`NUT-28` Pay-to-Blinded-Key (P2BK)**, and coordinate multi-party approvals asynchronously via **`nutspA`** signing packages.

@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 242" width="640" height="242">
+  <defs>
+    <marker id="arr-k" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#1A1A1A"/>
+    </marker>
+  </defs>
+
+  <!-- Title -->
+  <text x="16" y="22" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="13" font-weight="bold" fill="#111111">Multi-Party Signing Package (nutspA) Asynchronous Workflow</text>
+
+  <!-- Panel 1: Build (Coordinator) -->
+  <rect x="16" y="36" width="176" height="136" rx="5" fill="#F5F5F5" stroke="#CCCCCC" stroke-width="1"/>
+  <circle cx="34" cy="54" r="10" fill="#111111"/>
+  <text x="34" y="58" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#FFFFFF" text-anchor="middle">1</text>
+  <text x="50" y="58" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#111111">Build (Coordinator)</text>
+  <text x="28" y="80" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">Assemble TLV transcript</text>
+  <text x="28" y="96" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">+ spends[] (leaf, control)</text>
+  <text x="28" y="112" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#111111">Keep preimage off package</text>
+  <rect x="24" y="122" width="160" height="22" rx="2" fill="#FFFFFF" stroke="#1A1A1A" stroke-width="1.2"/>
+  <text x="104.0" y="137" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#1A1A1A" text-anchor="middle">nutspA + base64url(JSON)</text>
+  <text x="104.0" y="160" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#4A4A4A" text-anchor="middle">(unpadded, never sent to Mint)</text>
+  <line x1="193" y1="104" x2="206" y2="104" stroke="#1A1A1A" stroke-width="1.5" marker-end="url(#arr-k)"/>
+
+  <!-- Panel 2: Verify & Sign (Co-signers) -->
+  <rect x="208" y="36" width="208" height="136" rx="5" fill="#F5F5F5" stroke="#CCCCCC" stroke-width="1"/>
+  <circle cx="226" cy="54" r="10" fill="#111111"/>
+  <text x="226" y="58" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#FFFFFF" text-anchor="middle">2</text>
+  <text x="242" y="58" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#111111">Verify &amp; Sign (Co-signers)</text>
+  <text x="220" y="80" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">1. Inspect full transcript</text>
+  <text x="220" y="96" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">2. Parse leaf + check K+tG==P</text>
+  <text x="220" y="112" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">3. Match secret to input[i]</text>
+  <text x="220" y="128" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">4. Resolve P2BK slots if E set</text>
+  <rect x="216" y="140" width="192" height="22" rx="2" fill="#FFFFFF" stroke="#1A1A1A" stroke-width="1.2"/>
+  <text x="312.0" y="155" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#1A1A1A" text-anchor="middle">Sign Cashu_NutrootScript</text>
+  <line x1="417" y1="104" x2="430" y2="104" stroke="#1A1A1A" stroke-width="1.5" marker-end="url(#arr-k)"/>
+
+  <!-- Panel 3: Merge & Submit -->
+  <rect x="432" y="36" width="192" height="136" rx="5" fill="#F5F5F5" stroke="#CCCCCC" stroke-width="1"/>
+  <circle cx="450" cy="54" r="10" fill="#111111"/>
+  <text x="450" y="58" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#FFFFFF" text-anchor="middle">3</text>
+  <text x="466" y="58" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#111111">Merge &amp; Submit</text>
+  <text x="444" y="80" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">Verify transcript unchanged</text>
+  <text x="444" y="96" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">Bind sig to original input/leaf</text>
+  <text x="444" y="112" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">Check threshold &amp; sig cap</text>
+  <text x="444" y="128" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">Attach preimage if hashlock</text>
+  <rect x="440" y="140" width="176" height="22" rx="2" fill="#FEF3C7" stroke="#B45309" stroke-width="1.2"/>
+  <text x="528.0" y="155" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#1A1A1A" text-anchor="middle">POST /v1/swap, /melt, /mint</text>
+
+  <!-- Leaf binding footer -->
+  <rect x="16" y="184" width="608" height="42" rx="4" fill="#FAFAFA" stroke="#CCCCCC" stroke-width="1"/>
+  <text x="28" y="201" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#111111">Leaf binding:</text>
+  <text x="102" y="201" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#1A1A1A">script_digest = tagged_hash("Cashu_NutrootScript", input_digest || leaf_hash)</text>
+  <text x="28" y="217" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">Prevents a co-signer's signature on one leaf from being replayed onto a different leaf in the same tree</text>
+</svg>

@@ -1,0 +1,781 @@
+[[ch13_v3_nutroot_and_blinding]]
+== Nutroot and Key Blinding: Private Spending Trees
+
+In <<ch12_v3_bls_and_transcripts>>, every draft v3 `Proof.secret` became a single 33-byte `secp256k1` public key `P`.
+By contrast, <<ch09_spending_conditions>> stored spending conditions (`NUT-10`/`11`/`14`) as plaintext JSON right inside `Proof.secret`.
+Every time Alice spent a timelocked or multisig coin, the Mint saw the entire policy—every co-signer's public key, every refund key, and every locktime—even when the normal payment succeeded without a hitch.
+Worse, locking coins to Carol's static public key let the Mint link every spend that exposed that key.
+
+This chapter solves those two privacy leaks—and adds a matching multi-party coordination tool—using three interlocking designs:
+
+1. **Nutroot (a v3 `NUT-10` secret design in draft `nuts#443`):** Hides an entire tree of fallback spending conditions inside one ordinary-looking 33-byte public key `+P = K + t * G+`, keeping unused rules hidden when the normal Key Path succeeds.
+2. **Pay-to-Blinded-Key (`NUT-28` / P2BK):** Replaces static public keys with fresh one-time blinded keys, removing the direct static-key link for a Mint observing blinded keys.
+3. **Multi-Party Signing Packages (`nutspA`, draft `nuts#464`):** A portable coordination format letting co-signers review a transaction transcript and add Script-Path signatures asynchronously without ever exposing the package to the Mint.
+
+[NOTE%unbreakable]
+.Specification & Repository Status
+====
+**Merged `NUT-28` (v2 P2BK)** (`28.md` on `cashubtc/nuts` `main`, carrying `p2pk_e` on `NUT-11`/`NUT-14` proofs) is merged in the main specification and shipped on default branches of `cdk`, `nutshell`, and `cashu-ts`.
+**Nutroot** and **draft v3 `NUT-28`** (`cashubtc/nuts#443`, published head `88616fe7`—a separate v3 document sharing the `NUT-28` name) and **`nutspA`** (`cashubtc/nuts#464`, targeting `#443`) are **open proposals** not yet merged to `nuts` `main`.
+Among implementations, `cashu-ts` (`origin/main` `49a0acdd`) already merges Nutroot, v3 P2BK, and `nutspA`; `cdk` (`origin/nutroot-v3`) and `nutshell` (`origin/feature/bls12-381-v3-keyset`) keep Nutroot on unmerged feature branches; and `coco` (`master`) has neither P2BK nor Nutroot yet.
+====
+
+=== Nutroot: Hiding a Tree Inside One Public Key
+
+Imagine Alice pays Carol 8 sats with a safety net: if Carol has not claimed the coin before a refund deadline (say Friday), Alice can reclaim it from Friday onward while the coin remains unspent (Carol's normal claim path stays valid too).
+
+With Nutroot, Alice seals that fallback rule inside a tamper-proof **Merkle root** and folds that fingerprint mathematically into Carol's internal public key `K` (a 33-byte compressed `secp256k1` key, distinct from <<ch12_v3_bls_and_transcripts>>'s Mint G2 key):
+
+[source%unbreakable,text]
+----
+t      = tagged_hash("Cashu_NutrootTweak", K(33B) || merkle_root) mod n
+secret = P = K + t * G
+----
+
+Think of `t` as an offset computed directly from the hidden contract: anyone who knows `K` and the tree can compute `t`, so Carol simply adds `t` to her internal private key `k` to unlock `P` (`p' = (k + t) mod n`), while anyone without `k` cannot spend via the Key Path.
+(As usual for BIP-340 Schnorr, a signer negates `p'` if `P` has an odd `y`-coordinate.)
+
+* **Before the deadline (Key Path):** Carol signs `input_digest` with `p'`. To the Mint, the spend uses the exact same public-key and signature format as a plain bearer coin—the Mint never sees the hidden refund rule.
+* **After the deadline (Script Path):** If the coin is still unspent, Alice reveals the **serialized refund leaf**, the internal key `K`, its sibling proof path to `merkle_root`, and her signature. The Mint hashes the leaf, verifies `+K + t * G == P+`, and checks the timestamp.
+
+Notice the three ways a v3 secret `P` can be formed:
+
+* **Untweaked bearer coin (`+P = x * G+`):** A plain single-owner coin with no fallback tree and no tweak.
+* **Empty tweak (`t = tagged_hash("Cashu_NutrootTweak", K) mod n`):** For aggregated keys (MuSig2/FROST) with no script tree, draft `10.md` makes an empty tweak tied to `K` alone a **`MUST`** so every co-signer can verify nobody folded a hidden backdoor branch into `P`.
+* **Tree tweak (`t = tagged_hash("Cashu_NutrootTweak", K || merkle_root) mod n`):** Commits `1` to `8` fallback spending leaves into `P`.
+
+==== Merkle Trees: A Tournament Bracket of Rules
+
+Rather than hashing all fallback rules in one lump (which would force revealing every unused rule), Nutroot arranges `1` to `8` leaves in a **Merkle tree** (<<fig_ch13_nutroot_tree>>).
+Each serialized leaf is hashed with BIP-340 tagged SHA-256 `Cashu_NutrootLeaf`.
+Nutroot sorts those leaf hashes **once** (bytewise ascending), then pairs neighbors up the bracket using `Cashu_NutrootBranch(min || max)` (sorting each pair), promoting an unpaired last hash unchanged.
+A single leaf's root is its leaf hash, duplicate leaves are kept distinct (`[A]` and `[A, A]` have different roots), and proving any leaf belongs in an 8-leaf tree takes at most `3` sibling hashes.
+
+[[fig_ch13_nutroot_tree]]
+.Nutroot 5-leaf Merkle tree fold and Key-Path vs. Script-Path spending
+image::images/ch13-nutroot-merkle-tree.svg[Nutroot 5-leaf Merkle tree and spend paths,width=100%]
+
+To spend via odd leaf `H4`, the spender reveals the **serialized leaf** for `H4`, `K`, and the single sibling hash `B0123`—the verifier derives `H4` and recomputes `Branch(B0123, H4)`, keeping the other four rules hidden behind `B0123`.
+
+==== NUMS: Locking the Front Door (Script-Only Coins)
+
+When a coin must *always* enforce its script rules (such as a 2-of-3 escrow with no Key-Path bypass), Nutroot disables the Key Path using a **NUMS** ("Nothing Up My Sleeve") point `H = lift_x(SHA256(G_uncompressed))` derived from the **65-byte uncompressed** `secp256k1` generator `G` (`+H = 0250929b...03ac0+`, matching BIP-341), so nobody knows the private key of `H`.
+To avoid reusing raw `H` across coins, each coin picks a fresh offset scalar `u` in `[1, n-1]` (random or derived via `NUT-13` v3 type `0x02`) and sets `+K = H + u * G+`.
+
+The sender passes `K`, `tree`, `u`, and any P2BK helper key `E` inside **`spend_info`** (token metadata carried as CBOR `si` in Token V4, never sent to the Mint).
+In `spend_info`, `k` is mutually exclusive with both `E` and `u`; `K` is required when a tree is disclosed with neither `k` nor `E` (and recommended alongside `E` for third-party leaf signers—when `K` is disclosed with `E`, the receiver first checks whether slot `0` derived from `E` equals `K`, falling back to leaf-only blinding otherwise), and NUMS coins require `K`, `tree`, and `u`.
+Before accepting a coin, receivers verify `+K == H + u * G+` (for NUMS), reconstruct all 33 bytes of `P`, check that they can spend it, and verify the other parties' paths are acceptable.
+
+=== Leaf Encoding, `NUT-06` Signaling, and Witnesses
+
+Every Nutroot leaf is a canonical binary TLV sequence: `leaf_version (0x00) || leaf_type (1B) || field TLVs` (each field has a 1-byte even tag, 2-byte big-endian length, and value; at most `512` body bytes including `leaf_type` and excluding `leaf_version`).
+Mints advertise supported leaves in `NUT-06` under `"10": { "supported": true, "leaves": ["0001", "0002", "0003", "0004"] }` and treat any unknown version, unknown type, or unadvertised leaf type as **unsatisfiable** (disabling only that branch—which permanently burns a NUMS coin whose only path uses an unlisted type).
+Wallets `MUST` build *any* Nutroot lock strictly from leaf types advertised by the Mint:
+
+[cols="1,1,2,3",options="header"]
+|===
+| Type | Name | Required Fields | Spend Rule
+| `0x01` | `threshold` | `0x02` `n` (1B, `1..=keys.len()`), `0x04` `keys` (33 B each, no duplicate x-coords) | `n` valid signatures from distinct listed keys over `script_digest`.
+| `0x02` | `after` | `0x02` `n`, `0x04` `keys`, `0x06` `time` (minimal-BE Unix seconds, `+<= 2^53 - 1+`, `0` = empty) | `now >= time` plus `n` distinct valid signatures.
+| `0x03` | `hashlock` | `0x02` `n`, `0x04` `keys`, `0x08` `hash` (32 B) | 32-byte `preimage` with `SHA256(preimage) == hash`, plus `n` signatures (`n >= 1`).
+| `0x04` | `commit` | `0x08` `hash` (32 B) | Anchors an external receipt/contract hash into the tree; **unspendable** (rejected if revealed).
+|===
+
+==== Key Path vs. Script Path Witnesses
+
+A v3 witness is JSON `+{ "signatures": [...], "leaf"?, "control"?: { "K", "path" }, "preimage"? }+` (mints may reject serialized witnesses over `4,096` characters):
+
+* **Key Path (no `leaf`):** `MUST` contain exactly one 64-byte (128-hex) BIP-340 signature over `input_digest` verified against x-only `P`, and `MUST NOT` carry `control` or `preimage`.
+* **Script Path (`leaf` present):** The Mint enforces five verification checks:
+  1. `control.path` has at most `3` sibling hashes; recomputing the Merkle root and tweak satisfies `+control.K + t * G == secret+` in all 33 bytes.
+  2. The leaf parses canonically and is not a `commit` or unknown leaf.
+  3. Any `after` (`now >= time`) or `hashlock` (32-byte `preimage` with `SHA256(preimage) == hash`) condition holds, and `preimage` is absent on non-hashlock leaves.
+  4. `signatures` contains no more entries than `keys.len()` and zero malformed entries.
+  5. At least `n` distinct listed keys (by x-coordinate) have valid BIP-340 signatures over `script_digest = tagged_hash("Cashu_NutrootScript", input_digest || leaf_hash)`—binding `leaf_hash` stops a signature approved for one leaf from being replayed onto a different leaf in the same tree.
+
+[NOTE%unbreakable]
+.Three Crucial Differences from Bitcoin BIP-341 Taproot
+====
+1. **Full 33-byte `K` (parity hashed into `t`):** BIP-341 hashes a 32-byte x-only key and puts output parity in the control block; Nutroot hashes all 33 compressed bytes of `K` and requires `+K + t * G == secret+` in all 33 bytes (and because `02||x` and `03||x` are distinct secrets spendable by one scalar, wallets must reject an unexpected parity prefix).
+2. **One-time sorted fold:** Nutroot sorts leaf hashes once, keeps duplicates distinct, and caps trees at 8 leaves.
+3. **Script-Path leaf binding:** Published `#443` (`88616fe7`), `cashu-ts` (`origin/main`, `#1563`), and `cdk` (`origin/nutroot-v3`) sign `Cashu_NutrootScript(input_digest || leaf_hash)`, whereas the earlier `#443` snapshot (`cb1190a` cited in <<ch12_v3_bls_and_transcripts>>) and the `nutshell` v3 feature branch still sign raw `input_digest`.
+====
+
+=== Pay-to-Blinded-Key (`NUT-28` / P2BK)
+
+If Alice locks ten coins to Carol's static public key `P_carol` with the same tree, every coin gets the *exact same* secret `P`—breaking both privacy and uniqueness.
+**`NUT-28` (P2BK)** uses **Elliptic Curve Diffie-Hellman (ECDH)** stealth blinding so Alice and Carol compute the same shared x-coordinate `+Zx = x(e * P_carol) = x(p_carol * E)+` from an ephemeral public helper `+E = e * G+`, giving outputs one-time keys `P'` (<<fig_ch13_p2bk>>):
+
+[[fig_ch13_p2bk]]
+.NUT-28 Pay-to-Blinded-Key (P2BK) ECDH slot blinding and Nutroot key derivation
+image::images/ch13-p2bk-slot-blinding.svg[NUT-28 P2BK ECDH slot blinding and Nutroot key derivation,width=100%]
+
+1. **Sender (Alice):** Picks a fresh ephemeral secret `e` per output (except legacy v2 `SIG_ALL`, which reuses `(e, E)` across the output group; for Nostr x-only keys, prepend `02` before blinding), computes `+Zx = x(e * P_carol)+`, and for slot index `i` derives `r_i = SHA256("Cashu_P2BK_v1" || Zx || byte(i))` (if `r_i == 0` or `>= n`, retry once with trailing `0xff`), setting `+P' = P_carol + r_i * G+`.
+2. **Receiver (Carol):** Computes `+Zx = x(p_carol * E)+` and `r_i`, recovering `k_blind = (p_carol + r_i) mod n` (trying `(-p_carol + r_i) mod n` if an x-only sender assumed even `y`). With a Nutroot tree attached, Carol adds `t` to obtain `p' = (k_blind + t) mod n`, checks all 33 bytes of `P`, and **sweeps promptly** at the Mint.
+
+==== Merged v2 vs. Draft v3 Slot Mapping
+
+* **Merged `NUT-28` (v2):** Applies to `NUT-11` P2PK and `NUT-14` HTLC keys with **11 slots (`0..=10`)** in `+[data, ...pubkeys, ...refund]+` order; carries `E` in `Proof.p2pk_e` (JSON) or 33-byte `pe` (Token V4 CBOR), stripped before mint spend. Legacy `SIG_ALL` requires **reusing the same ephemeral `(e, E)`** across the output group so `data` and `tags` match.
+* **Draft v3 (`nuts#443`):** Carries `E` in `spend_info` (CBOR `si`) with one-byte slots `0..=255` (implementations may cap lower, e.g., `cashu-ts` `NUTROOT_MAX_SLOTS = 121`). Slot `0` is blinded for receiver-keyed internal keys `K` (unused on NUMS); slots `1..=255` count transmitted leaf keys (verbatim and blinded alike; `commit` leaves consume zero slots), and receivers match blinded leaf keys by deriving across occupied slots and comparing compressed keys.
+
+[WARNING%unbreakable]
+.Never Forward a P2BK-Derived Private Key as a Bearer Secret
+====
+Because Alice generated `e`, she knows `r_i`.
+If Carol forwards `k_blind = (p_carol + r_i) mod n` as a bearer secret, anyone who also learns `r_i` (starting with Alice) can compute `(k_blind - r_i) mod n = p_carol` and steal Carol's static private key.
+Always **sweep** P2BK coins at the Mint into fresh proofs before sending value onward.
+====
+
+=== Multi-Party Signing Packages (`nutspA`)
+
+For a 2-of-3 escrow across separate devices, draft `nuts#464` defines **`nutspA`**, encoded as literal `nutspA` followed by **unpadded base64url of UTF-8 JSON** (never CBOR or bech32m, and never sent to the Mint).
+Each package carries `version: "nutspA"`, `transcript` hex, and a non-empty `spends` array whose entries hold a unique zero-based `input` container index into the transcript, `secret`, `leaf`, `control` (`K` and `path`), optional P2BK `E` and leaf `slots` (`1..=255`), and `signatures` (<<fig_ch13_nutspa>>):
+
+[[fig_ch13_nutspa]]
+.Asynchronous multi-party signing package (nutspA) workflow
+image::images/ch13-nutspa-coordinator-flow.svg[Asynchronous multi-party nutspA signing package workflow,width=100%]
+
+1. **Build:** The building wallet assembles the canonical TLV `transcript` and `spends` list—retaining any hashlock `preimage` locally off the package so `nutspA` never exposes it before threshold signatures are collected.
+2. **Verify before signing:** Each co-signer inspects the full `transcript`, parses `leaf` canonically, confirms `leaf` + `control` commit to `secret`, verifies `secret` matches `input` (`hash_to_curve_G1(secret) == Y` for proof inputs, or direct equality with the lock key for mint quotes), resolves P2BK slots if `E` is set, and appends a BIP-340 signature over `script_digest`.
+3. **Merge and submit:** Before merging, the coordinator verifies `transcript` is unchanged, binds each returned signature to its own original input and leaf, verifies every signature against an authorized leaf key, and checks the threshold and signature-count cap.
+
+
+=== Contributor Map: Nutroot, `NUT-28` P2BK, and `nutspA`
+
+[[tbl_ch13_contributor_map]]
+.Where to find NUT-28 P2BK, Nutroot, and nutspA across Cashu repositories
+[%unbreakable,cols="2,5", options="header"]
+|===
+| Concept | Default-Branch & Feature-Branch Implementations
+
+| `NUT-28` P2BK (merged v2 & draft v3)
+| *`cashu-ts` (`main` / `origin/main`):* `src/crypto/NUT28.ts` +
+*`cdk` (`main`):* `crates/cashu/src/nuts/nut28/mod.rs`, `crates/cashu/src/nuts/nut28/test_vectors.rs` +
+*`nutshell` (`main`):* `cashu/core/p2bk.py`, `cashu/wallet/p2bk.py` +
+*`coco` (`master`):* `packages/core/infra/handlers/send/P2pkSendHandler.ts` (legacy `NUT-11` only; no P2BK yet)
+
+| Nutroot trees, NUMS & witnesses
+| *`cashu-ts` (`main` / `origin/main`):* `src/crypto/nutroot.ts`, `src/wallet/nutroot.ts`, `test/vectors/nutroot-v3.json` +
+*`cdk` / `nutshell`:* unmerged `origin/nutroot-v3` and `origin/feature/bls12-381-v3-keyset` branches
+
+| `nutspA` signing packages
+| *`cashu-ts` (`main` / `origin/main`):* `src/model/ScriptPath.ts` +
+*`nutshell`:* unmerged `origin/feature/bls12-381-v3-keyset` (`nut10_transport.py`); not yet on `cdk` `main` or `coco`
+|===
+
+=== Minimal Proof of Concept: Nutroot, P2BK, and `nutspA`
+
+Both PoCs are standalone library modules using **real `secp256k1` and SHA-256 only** (zero toy curves; zero external dependencies in browser-native TypeScript, reusing `./curve.js`, `./cbor.js`, and `./v3_transcript.js`), pinned against the regenerated post-`#1563` vectors in `nutroot-v3.json` on `cashu-ts` `origin/main` (`49a0acdd`):
+
+* **Rust (`src/nutroot.rs`):** Implements `nums_internal_key`, all four leaf encoders, `merkle_root`, `nutroot_tweak` (with spec `reduce_mod_n`), `p2bk_slot_blinding`, `script_digest`, and `verify_scriptpath_commitment_and_sig` (a commitment and single-signature primitive; full Mint handlers also parse the leaf canonically, check `signer_pk` is listed in `leaf.keys`, and enforce threshold/time/hashlock rules).
+* **TypeScript (`src/nutroot.ts`):** Implements `merkleRoot`, `nutrootTweak`, `scriptDigest`, `p2bkSlotBlinding`, `encodeAfterLeaf`, and wire-shape `encodeNutspA`/`decodeNutspA` round-trips (validating JSON structure, unique indices, hex widths, and no `preimage`; callers still check transcript membership, curve points, and commitments before signing).
+
+==== Rust Mint: Nutroot Trees, NUMS, P2BK & Leaf-Bound Verification
+
+.rust-mint-poc/src/nutroot.rs
+[source,rust,file="rust-mint-poc/src/nutroot.rs"]
+----
+use std::collections::HashSet;
+
+use secp256k1::schnorr::Signature as SchnorrSig;
+use secp256k1::{Message, PublicKey, Scalar, SecretKey, SECP256K1};
+use sha2::{Digest, Sha256};
+
+use crate::v3_transcript::{decode_lowercase_hex, minimal_be, tagged_hash, tlv_record};
+
+/// secp256k1 group order n (big-endian) for exact spec mod-n tweak reduction.
+const SECP256K1_N_BE: [u8; 32] = [
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE,
+    0xBA, 0xAE, 0xDC, 0xE6, 0xAF, 0x48, 0xA0, 0x3B,
+    0xBF, 0xD2, 0x5E, 0x8C, 0xD0, 0x36, 0x41, 0x41,
+];
+
+/// BIP-341 / Nutroot NUMS point H = lift_x(SHA256(G_uncompressed)).
+pub const NUTROOT_NUMS_H_HEX: &str =
+    "0250929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NutrootError {
+    InvalidLeaf(&'static str),
+    TreeOutOfRange,
+    InvalidKey,
+    InvalidTweak,
+    InvalidSlot(u16),
+    InvalidSignature,
+    CommitmentMismatch,
+}
+
+pub fn reduce_mod_n(mut bytes: [u8; 32]) -> [u8; 32] {
+    if bytes >= SECP256K1_N_BE {
+        let mut borrow = 0u16;
+        for i in (0..32).rev() {
+            let lhs = bytes[i] as i32;
+            let rhs = SECP256K1_N_BE[i] as i32 + borrow as i32;
+            if lhs < rhs {
+                bytes[i] = (lhs + 256 - rhs) as u8;
+                borrow = 1;
+            } else {
+                bytes[i] = (lhs - rhs) as u8;
+                borrow = 0;
+            }
+        }
+    }
+    bytes
+}
+
+pub fn leaf_hash(leaf_bytes: &[u8]) -> [u8; 32] {
+    tagged_hash("Cashu_NutrootLeaf", leaf_bytes)
+}
+
+pub fn branch_hash(a: &[u8; 32], b: &[u8; 32]) -> [u8; 32] {
+    let mut msg = [0u8; 64];
+    if a <= b {
+        msg[..32].copy_from_slice(a);
+        msg[32..].copy_from_slice(b);
+    } else {
+        msg[..32].copy_from_slice(b);
+        msg[32..].copy_from_slice(a);
+    }
+    tagged_hash("Cashu_NutrootBranch", &msg)
+}
+
+fn validate_keys_tlv(n: u8, keys: &[PublicKey]) -> Result<Vec<u8>, NutrootError> {
+    if n == 0 || (n as usize) > keys.len() || keys.is_empty() {
+        return Err(NutrootError::InvalidLeaf("invalid threshold n or keys"));
+    }
+    let mut seen_x = HashSet::new();
+    let mut key_bytes = Vec::with_capacity(keys.len() * 33);
+    for pk in keys {
+        let ser = pk.serialize();
+        if !seen_x.insert(ser[1..33].to_vec()) {
+            return Err(NutrootError::InvalidLeaf("duplicate x-coordinate"));
+        }
+        key_bytes.extend_from_slice(&ser);
+    }
+    let mut body = Vec::new();
+    let n_tlv = tlv_record(0x02, &[n])
+        .map_err(|_| NutrootError::InvalidLeaf("tlv"))?;
+    let k_tlv = tlv_record(0x04, &key_bytes)
+        .map_err(|_| NutrootError::InvalidLeaf("tlv"))?;
+    body.extend_from_slice(&n_tlv);
+    body.extend_from_slice(&k_tlv);
+    Ok(body)
+}
+
+fn finish_leaf(leaf_type: u8, fields: &[u8]) -> Result<Vec<u8>, NutrootError> {
+    if 1 + fields.len() > 512 {
+        return Err(NutrootError::InvalidLeaf("leaf body exceeds 512 bytes"));
+    }
+    let mut out = Vec::with_capacity(2 + fields.len());
+    out.push(0x00);
+    out.push(leaf_type);
+    out.extend_from_slice(fields);
+    Ok(out)
+}
+
+pub fn encode_threshold_leaf(n: u8, keys: &[PublicKey]) -> Result<Vec<u8>, NutrootError> {
+    let fields = validate_keys_tlv(n, keys)?;
+    finish_leaf(0x01, &fields)
+}
+
+pub fn encode_after_leaf(
+    n: u8,
+    keys: &[PublicKey],
+    time: u64,
+) -> Result<Vec<u8>, NutrootError> {
+    if time > ((1u64 << 53) - 1) {
+        return Err(NutrootError::InvalidLeaf("time exceeds 2^53 - 1"));
+    }
+    let mut fields = validate_keys_tlv(n, keys)?;
+    let tlv = tlv_record(0x06, &minimal_be(time))
+        .map_err(|_| NutrootError::InvalidLeaf("tlv"))?;
+    fields.extend_from_slice(&tlv);
+    finish_leaf(0x02, &fields)
+}
+
+pub fn encode_hashlock_leaf(
+    n: u8,
+    keys: &[PublicKey],
+    hash: &[u8; 32],
+) -> Result<Vec<u8>, NutrootError> {
+    let mut fields = validate_keys_tlv(n, keys)?;
+    let tlv = tlv_record(0x08, hash).map_err(|_| NutrootError::InvalidLeaf("tlv"))?;
+    fields.extend_from_slice(&tlv);
+    finish_leaf(0x03, &fields)
+}
+
+pub fn encode_commit_leaf(hash: &[u8; 32]) -> Result<Vec<u8>, NutrootError> {
+    let fields = tlv_record(0x08, hash).map_err(|_| NutrootError::InvalidLeaf("tlv"))?;
+    finish_leaf(0x04, &fields)
+}
+
+/// One-time bytewise sorted Merkle fold (1..=8 leaves, promoting unpaired last).
+pub fn merkle_root(leaves: &[&[u8]]) -> Result<[u8; 32], NutrootError> {
+    if leaves.is_empty() || leaves.len() > 8 {
+        return Err(NutrootError::TreeOutOfRange);
+    }
+    let mut level: Vec<[u8; 32]> = leaves.iter().map(|l| leaf_hash(l)).collect();
+    level.sort(); // <1>
+    while level.len() > 1 {
+        let mut next = Vec::with_capacity((level.len() + 1) / 2);
+        let mut i = 0;
+        while i < level.len() {
+            if i + 1 < level.len() {
+                next.push(branch_hash(&level[i], &level[i + 1]));
+            } else {
+                next.push(level[i]);
+            }
+            i += 2;
+        }
+        level = next;
+    }
+    Ok(level[0])
+}
+
+/// Compute `K + t * G` using full 33-byte `K` and spec mod-n reduction.
+pub fn nutroot_tweak(
+    internal_key: &PublicKey,
+    root: Option<&[u8; 32]>,
+) -> Result<([u8; 32], PublicKey), NutrootError> {
+    let mut msg = Vec::with_capacity(65);
+    msg.extend_from_slice(&internal_key.serialize());
+    if let Some(r) = root {
+        msg.extend_from_slice(r);
+    }
+    let t_bytes = reduce_mod_n(tagged_hash("Cashu_NutrootTweak", &msg)); // <2>
+    let scalar = Scalar::from_be_bytes(t_bytes).map_err(|_| NutrootError::InvalidTweak)?;
+    let p = internal_key
+        .add_exp_tweak(SECP256K1, &scalar)
+        .map_err(|_| NutrootError::InvalidTweak)?;
+    Ok((t_bytes, p))
+}
+
+/// Derive NUMS internal key `K = H + u * G`.
+pub fn nums_internal_key(u: &SecretKey) -> Result<PublicKey, NutrootError> {
+    let h_bytes = decode_lowercase_hex(NUTROOT_NUMS_H_HEX)
+        .map_err(|_| NutrootError::InvalidKey)?;
+    let h = PublicKey::from_slice(&h_bytes).map_err(|_| NutrootError::InvalidKey)?;
+    let scalar = Scalar::from(*u);
+    h.add_exp_tweak(SECP256K1, &scalar)
+        .map_err(|_| NutrootError::InvalidTweak)
+}
+
+/// Leaf-bound Script-Path digest (`Cashu_NutrootScript`).
+pub fn script_digest(input_digest: &[u8; 32], leaf_bytes: &[u8]) -> [u8; 32] {
+    let lh = leaf_hash(leaf_bytes);
+    let mut msg = [0u8; 64];
+    msg[..32].copy_from_slice(input_digest);
+    msg[32..].copy_from_slice(&lh);
+    tagged_hash("Cashu_NutrootScript", &msg)
+}
+
+/// NUT-28 ECDH slot blinding (`Cashu_P2BK_v1`, single `0xff` retry).
+pub fn p2bk_slot_blinding(
+    ephemeral_sk: &SecretKey,
+    recipient_pk: &PublicKey,
+    slot: u16,
+) -> Result<([u8; 32], PublicKey), NutrootError> {
+    if slot > 255 {
+        return Err(NutrootError::InvalidSlot(slot));
+    }
+    let shared = recipient_pk
+        .mul_tweak(SECP256K1, &Scalar::from(*ephemeral_sk))
+        .map_err(|_| NutrootError::InvalidKey)?;
+    let zx = &shared.serialize()[1..33];
+    let mut h = Sha256::new();
+    h.update(b"Cashu_P2BK_v1");
+    h.update(zx);
+    h.update([slot as u8]);
+    let mut r_bytes: [u8; 32] = h.finalize().into();
+    let scalar = match Scalar::from_be_bytes(r_bytes) {
+        Ok(s) if r_bytes != [0u8; 32] => s,
+        _ => {
+            let mut h2 = Sha256::new();
+            h2.update(b"Cashu_P2BK_v1");
+            h2.update(zx);
+            h2.update([slot as u8, 0xff]);
+            r_bytes = h2.finalize().into();
+            if r_bytes == [0u8; 32] {
+                return Err(NutrootError::InvalidTweak);
+            }
+            Scalar::from_be_bytes(r_bytes).map_err(|_| NutrootError::InvalidTweak)?
+        }
+    };
+    let blinded = recipient_pk
+        .add_exp_tweak(SECP256K1, &scalar)
+        .map_err(|_| NutrootError::InvalidTweak)?;
+    Ok((r_bytes, blinded))
+}
+
+/// Commitment and single-signature verification primitive for Script Path.
+pub fn verify_scriptpath_commitment_and_sig(
+    secret_pk: &PublicKey,
+    internal_key: &PublicKey,
+    leaf_bytes: &[u8],
+    path: &[[u8; 32]],
+    input_digest: &[u8; 32],
+    signer_pk: &PublicKey,
+    sig_bytes: &[u8; 64],
+) -> Result<(), NutrootError> {
+    let invalid_leaf = leaf_bytes.len() < 2
+        || leaf_bytes[0] != 0x00
+        || leaf_bytes[1] == 0x04;
+    if path.len() > 3 || invalid_leaf {
+        return Err(NutrootError::InvalidLeaf("invalid path or unspendable leaf"));
+    }
+    let mut acc = leaf_hash(leaf_bytes);
+    for sib in path {
+        acc = branch_hash(&acc, sib);
+    }
+    let (_, derived_p) = nutroot_tweak(internal_key, Some(&acc))?;
+    if derived_p.serialize() != secret_pk.serialize() {
+        return Err(NutrootError::CommitmentMismatch);
+    }
+    let sd = script_digest(input_digest, leaf_bytes);
+    let msg = Message::from_digest(sd);
+    let sig = SchnorrSig::from_slice(sig_bytes)
+        .map_err(|_| NutrootError::InvalidSignature)?;
+    let (xonly, _) = signer_pk.x_only_public_key();
+    SECP256K1
+        .verify_schnorr(&sig, &msg, &xonly)
+        .map_err(|_| NutrootError::InvalidSignature)
+}
+----
+<1> Leaf hashes are sorted once bytewise ascending before folding; duplicates remain distinct.
+<2> `reduce_mod_n` reduces the 32-byte tagged hash modulo `n` before constructing the `secp256k1` scalar, matching `NUT-10` and `cdk`.
+
+.rust-mint-poc/src/lib.rs (appended Ch 13 nutroot module)
+[source,rust,file="rust-mint-poc/src/lib.rs",mode="append"]
+----
+
+pub mod nutroot;
+----
+
+==== TypeScript Wallet: Zero-Dep Browser-Native `nutroot.ts`
+
+.ts-wallet-poc/src/nutroot.ts
+[source,typescript,file="ts-wallet-poc/src/nutroot.ts"]
+----
+import { decodeBase64Url, encodeBase64Url } from "./cbor.js";
+import {
+  compressPoint,
+  decompressPoint,
+  pointAdd,
+  scalarMul,
+  SECP256K1_G,
+  SECP256K1_N,
+  sha256,
+} from "./curve.js";
+import {
+  decodeLowercaseHex,
+  minimalBe,
+  taggedHash,
+  tlvRecord,
+} from "./v3_transcript.js";
+
+const ENC = new TextEncoder();
+const DEC = new TextDecoder("utf-8", { fatal: true });
+
+export const NUTROOT_NUMS_H_HEX =
+  "0250929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0";
+
+function concatBytes(...parts: Uint8Array[]): Uint8Array {
+  let len = 0;
+  for (const p of parts) len += p.length;
+  const out = new Uint8Array(len);
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.length;
+  }
+  return out;
+}
+
+function bytesToBigInt(bytes: Uint8Array): bigint {
+  let n = 0n;
+  for (const b of bytes) n = (n << 8n) | BigInt(b);
+  return n;
+}
+
+function bigIntToBytes32(n: bigint): Uint8Array {
+  return decodeLowercaseHex(n.toString(16).padStart(64, "0"));
+}
+
+function compareBytes(a: Uint8Array, b: Uint8Array): number {
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) {
+    if (a[i]! !== b[i]!) return a[i]! - b[i]!;
+  }
+  return a.length - b.length;
+}
+
+export function leafHash(leafBytes: Uint8Array): Uint8Array {
+  return taggedHash("Cashu_NutrootLeaf", leafBytes);
+}
+
+export function branchHash(a: Uint8Array, b: Uint8Array): Uint8Array {
+  if (a.length !== 32 || b.length !== 32) {
+    throw new Error("Branch inputs must be 32 bytes");
+  }
+  return compareBytes(a, b) <= 0
+    ? taggedHash("Cashu_NutrootBranch", concatBytes(a, b))
+    : taggedHash("Cashu_NutrootBranch", concatBytes(b, a));
+}
+
+export function merkleRoot(leaves: readonly Uint8Array[]): Uint8Array {
+  if (leaves.length === 0 || leaves.length > 8) {
+    throw new Error("Nutroot tree must contain 1..=8 leaves");
+  }
+  let level = leaves.map((l) => leafHash(l));
+  level.sort(compareBytes);
+  while (level.length > 1) {
+    const next: Uint8Array[] = [];
+    for (let i = 0; i < level.length; i += 2) {
+      if (i + 1 < level.length) {
+        next.push(branchHash(level[i]!, level[i + 1]!));
+      } else {
+        next.push(level[i]!);
+      }
+    }
+    level = next;
+  }
+  return level[0]!;
+}
+
+export function nutrootTweak(
+  internalKeyHex: string,
+  root?: Uint8Array
+): { tweak: Uint8Array; secretHex: string } {
+  const kBytes = decodeLowercaseHex(internalKeyHex);
+  if (kBytes.length !== 33) throw new Error("Internal key K must be 33 bytes");
+  if (root !== undefined && root.length !== 32) {
+    throw new Error("Merkle root must be 32 bytes");
+  }
+  const kPt = decompressPoint(internalKeyHex);
+  const msg = root ? concatBytes(kBytes, root) : kBytes;
+  const tScalar = bytesToBigInt(taggedHash("Cashu_NutrootTweak", msg)) % SECP256K1_N;
+  const tBytes = bigIntToBytes32(tScalar);
+  const pPt = tScalar === 0n ? kPt : pointAdd(kPt, scalarMul(tScalar, SECP256K1_G));
+  if (!pPt) throw new Error("Tweaked point at infinity");
+  return { tweak: tBytes, secretHex: compressPoint(pPt) };
+}
+
+export function scriptDigest(
+  inputDigest: Uint8Array,
+  leafBytes: Uint8Array
+): Uint8Array {
+  if (inputDigest.length !== 32) throw new Error("inputDigest must be 32 bytes");
+  return taggedHash(
+    "Cashu_NutrootScript",
+    concatBytes(inputDigest, leafHash(leafBytes))
+  );
+}
+
+/** NUT-28 ECDH slot blinding (`Cashu_P2BK_v1`, single `0xff` retry). */
+export function p2bkSlotBlinding(
+  ephemeralSk: bigint,
+  recipientPkHex: string,
+  slot: number
+): { r: Uint8Array; blindedPkHex: string } {
+  if (ephemeralSk <= 0n || ephemeralSk >= SECP256K1_N) {
+    throw new RangeError("ephemeral scalar out of range");
+  }
+  if (!Number.isInteger(slot) || slot < 0 || slot > 255) {
+    throw new RangeError("P2BK slot must be in 0..=255");
+  }
+  const recipientPt = decompressPoint(recipientPkHex);
+  const shared = scalarMul(ephemeralSk, recipientPt);
+  if (!shared) throw new Error("ECDH shared point at infinity");
+  const zx = bigIntToBytes32(shared.x);
+  const prefix = ENC.encode("Cashu_P2BK_v1");
+
+  let rBytes = sha256(prefix, zx, new Uint8Array([slot]));
+  let rScalar = bytesToBigInt(rBytes);
+  if (rScalar === 0n || rScalar >= SECP256K1_N) {
+    rBytes = sha256(prefix, zx, new Uint8Array([slot, 0xff]));
+    rScalar = bytesToBigInt(rBytes);
+    if (rScalar === 0n || rScalar >= SECP256K1_N) {
+      throw new Error("P2BK blinding scalar out of range");
+    }
+  }
+  const blinded = pointAdd(recipientPt, scalarMul(rScalar, SECP256K1_G)); // <1>
+  if (!blinded) throw new Error("Blinded point at infinity");
+  return { r: rBytes, blindedPkHex: compressPoint(blinded) };
+}
+
+export interface NutspASpend {
+  input: number;
+  secret: string;
+  leaf: string;
+  control: { K: string; path: string[] };
+  E?: string;
+  slots?: number[];
+  signatures: string[];
+}
+
+export interface NutspAPackage {
+  version: "nutspA";
+  transcript: string;
+  spends: NutspASpend[];
+}
+
+function validateNutspA(pkg: NutspAPackage): NutspAPackage {
+  if (
+    pkg.version !== "nutspA" ||
+    typeof pkg.transcript !== "string" ||
+    pkg.transcript.length === 0 ||
+    pkg.transcript.length % 2 !== 0 ||
+    !/^[0-9a-f]+$/.test(pkg.transcript) ||
+    !Array.isArray(pkg.spends) ||
+    pkg.spends.length === 0
+  ) {
+    throw new Error("Invalid nutspA package structure");
+  }
+  const seenInputs = new Set<number>();
+  const cleanSpends: NutspASpend[] = [];
+  for (const s of pkg.spends) {
+    if ("preimage" in (s as unknown as Record<string, unknown>)) {
+      throw new Error("nutspA must not carry hashlock preimage");
+    }
+    if (!Number.isSafeInteger(s.input) || s.input < 0) {
+      throw new Error("Invalid spend input index");
+    }
+    if (seenInputs.has(s.input)) {
+      throw new Error(`Duplicate nutspA input index: ${s.input}`);
+    }
+    seenInputs.add(s.input);
+    if (
+      typeof s.secret !== "string" ||
+      decodeLowercaseHex(s.secret).length !== 33 ||
+      typeof s.leaf !== "string" ||
+      decodeLowercaseHex(s.leaf).length < 2 ||
+      !s.control ||
+      decodeLowercaseHex(s.control.K).length !== 33 ||
+      !Array.isArray(s.control.path) ||
+      s.control.path.length > 3 ||
+      !Array.isArray(s.signatures)
+    ) {
+      throw new Error("Invalid nutspA spend fields");
+    }
+    for (const h of s.control.path) {
+      if (decodeLowercaseHex(h).length !== 32) {
+        throw new Error("Invalid control path hash");
+      }
+    }
+    for (const sig of s.signatures) {
+      if (decodeLowercaseHex(sig).length !== 64) {
+        throw new Error("Invalid BIP-340 signature hex");
+      }
+    }
+    const clean: NutspASpend = {
+      input: s.input,
+      secret: s.secret,
+      leaf: s.leaf,
+      control: { K: s.control.K, path: [...s.control.path] },
+      signatures: [...s.signatures],
+    };
+    if (s.E !== undefined) {
+      if (decodeLowercaseHex(s.E).length !== 33) throw new Error("Invalid P2BK E");
+      clean.E = s.E;
+    }
+    if (s.slots !== undefined) {
+      if (!Array.isArray(s.slots)) {
+        throw new Error("Invalid nutspA slots array");
+      }
+      for (const slot of s.slots) {
+        if (!Number.isInteger(slot) || slot < 1 || slot > 255) {
+          throw new Error(`Invalid nutspA leaf slot: ${slot}`); // <2>
+        }
+      }
+      clean.slots = [...s.slots];
+    }
+    cleanSpends.push(clean);
+  }
+  return { version: "nutspA", transcript: pkg.transcript, spends: cleanSpends };
+}
+
+export function encodeNutspA(pkg: NutspAPackage): string {
+  const clean = validateNutspA(pkg);
+  return `nutspA${encodeBase64Url(ENC.encode(JSON.stringify(clean)))}`;
+}
+
+export function decodeNutspA(encoded: string): NutspAPackage {
+  if (!encoded.startsWith("nutspA")) {
+    throw new Error("Signing package must start with nutspA");
+  }
+  const body = encoded.slice(6);
+  if (body.includes("=") || !/^[A-Za-z0-9_-]+$/.test(body)) {
+    throw new Error("nutspA must use unpadded base64url");
+  }
+  const parsed = JSON.parse(DEC.decode(decodeBase64Url(body))) as NutspAPackage;
+  return validateNutspA(parsed);
+}
+
+export function encodeAfterLeaf(
+  n: number,
+  keyHexes: readonly string[],
+  time: bigint
+): Uint8Array {
+  if (!Number.isInteger(n) || n < 1 || n > keyHexes.length) {
+    throw new Error("Invalid after-leaf threshold");
+  }
+  if (time < 0n || time > (1n << 53n) - 1n) {
+    throw new RangeError("Leaf time out of range");
+  }
+  const seenX = new Set<string>();
+  const keyParts: Uint8Array[] = [];
+  for (const hex of keyHexes) {
+    const b = decodeLowercaseHex(hex);
+    if (b.length !== 33) throw new Error("Leaf key must be 33 bytes");
+    decompressPoint(hex);
+    const xHex = hex.slice(2);
+    if (seenX.has(xHex)) throw new Error("Duplicate leaf key x-coordinate");
+    seenX.add(xHex);
+    keyParts.push(b);
+  }
+  const fields = concatBytes(
+    tlvRecord(0x02, new Uint8Array([n])),
+    tlvRecord(0x04, concatBytes(...keyParts)),
+    tlvRecord(0x06, minimalBe(time))
+  );
+  if (1 + fields.length > 512) throw new Error("Leaf body exceeds 512 bytes");
+  return concatBytes(new Uint8Array([0x00, 0x02]), fields);
+}
+----
+<1> Real `secp256k1` `BigInt` arithmetic from `./curve.js` is zero-dependency and browser-native, though non-constant-time (educational; production wallets should use constant-time bindings for live keys).
+<2> `nutspA` `slots` are leaf-key slots (`1..=255`); slot `0` is reserved for internal key `K`.
+
+.ts-wallet-poc/src/index.ts (appended Ch 13 nutroot exports)
+[source,typescript,file="ts-wallet-poc/src/index.ts",mode="append"]
+----
+
+export {
+  NUTROOT_NUMS_H_HEX,
+  type NutspASpend,
+  type NutspAPackage,
+  leafHash,
+  branchHash,
+  merkleRoot,
+  nutrootTweak,
+  scriptDigest,
+  p2bkSlotBlinding,
+  encodeNutspA,
+  decodeNutspA,
+  encodeAfterLeaf,
+} from "./nutroot.js";
+----
+
+=== Exercises
+
+1. **Why `Cashu_NutrootScript` hashes `leaf_hash`:** Suppose a coin commits Leaf A (`hashlock` requiring Dave's signature plus a secret preimage) and Leaf B (`after` Friday, 1-of-1 Dave with no preimage). Dave signs a `nutspA` package for Leaf A before Friday, expecting the preimage to be revealed on spend. Without leaf binding in `script_digest`, how could the coordinator misuse Dave's signature after Friday?
+2. **Spotting the P2BK forwarding trap:** Alice pays Carol with P2BK (`+E = e * G+`, blinding offset `r_0`). Carol skips sweeping and forwards `k_blind = (p_carol + r_0) mod n` to Dave, who later sends it back to Alice. Write the exact modular subtraction Alice performs to recover Carol's static private key `p_carol`.
+3. **Promoted leaf proof length:** In <<fig_ch13_nutroot_tree>>, trace the sibling hashes needed to prove `H4` versus `H0`. Why does `H4` need only 1 sibling while `H0` needs 3?
+4. **Why NUMS coins check `NUT-06` `10.leaves`:** Suppose a wallet locks a coin to a NUMS internal key `+K = H + u * G+` with a single `hashlock` leaf, without checking the Mint's `NUT-06` `leaves` list. What happens if that Mint does not support leaf type `0003`?
+
+include::snippets/quiz-ch13.adoc[]
+
+=== Looking Ahead
+
+Every "MUST reject" rule we built across this book—subgroup checks, duplicate inputs, `dleq` stripping, `Cashu_NutrootScript` leaf binding, and P2BK sweep rules—is a concrete attack surface.
+In <<ch14_security_and_applications>>, we put the entire Cashu stack under an adversarial microscope—examining custodial risk, proof-of-liabilities trade-offs, and an end-to-end adversarial test suite against our Rust Mint and TypeScript Wallet PoCs—and then explore real-world deployments, including HTTP `402` (`NUT-24` `X-Cashu`).

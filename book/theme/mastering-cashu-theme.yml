@@ -1,0 +1,174 @@
+# Trade-paperback PDF theme for Mastering Cashu (7in x 9.1875in)
+extends: default-with-font-fallbacks
+
+page:
+  size: [7in, 9.1875in]
+  layout: portrait
+  margin: [0.85in, 0.85in, 0.85in, 0.85in]
+  margin-inner: 0.95in
+  margin-outer: 0.75in
+  initial-zoom: FitH
+
+base:
+  font-family: Noto Serif
+  font-color: #1A1A1A
+  font-size: 9.75
+  line-height-length: 14
+  text-align: justify
+
+title-page:
+  align: left
+  title:
+    top: 22%
+    font-family: Noto Serif
+    font-size: 30
+    font-color: #000000
+    font-style: bold
+    line-height: 1.15
+  subtitle:
+    font-family: Noto Serif
+    font-size: 14.5
+    font-color: #4A4A4A
+    font-style: italic
+    margin-top: 10
+  authors:
+    margin-top: 28
+    font-size: 11.5
+    font-color: #1A1A1A
+    font-style: bold
+  revision:
+    margin-top: 12
+    font-size: 9.5
+    font-color: #666666
+
+toc:
+  title-font-size: 18
+  indent: 14
+  line-height: 1.5
+  dot-leader:
+    content: '. '
+    font-color: #999999
+  h2-font-style: bold
+  h2-font-size: 10.5
+  h3-font-size: 9.5
+
+heading:
+  font-family: Noto Serif
+  font-color: #000000
+  font-style: bold
+  line-height: 1.2
+  h2-font-size: 19
+  h2-margin-top: 18
+  h2-margin-bottom: 16
+  h2-border-bottom-width: 1
+  h2-border-bottom-color: #000000
+  h3-font-size: 13
+  h3-margin-top: 18
+  h3-margin-bottom: 6
+  h4-font-size: 11
+  h4-font-style: bold_italic
+  h4-margin-top: 14
+  h4-margin-bottom: 4
+
+prose:
+  margin-top: 0
+  margin-bottom: 9
+
+description-list:
+  term-font-style: bold
+  term-spacing: 3
+  description-indent: 16
+
+link:
+  font-color: #1A1A1A
+  text-decoration: underline
+
+codespan:
+  font-family: M+ 1mn
+  font-size: 8.75
+  font-color: #1A1A1A
+  background-color: #F4F4F4
+  border-radius: 1.5
+
+code:
+  font-family: M+ 1mn
+  font-size: 8.25
+  line-height: 1.35
+  font-color: #1A1A1A
+  background-color: #F7F7F7
+  border-color: #D4D4D4
+  border-width: 0.5
+  border-radius: 2
+  padding: [8, 10, 8, 10]
+
+# Clean admonition callouts (top & bottom rules)
+admonition:
+  background-color: #FAFAFA
+  border-color: #222222
+  border-width: [0.75, 0, 0.75, 0]
+  padding: [10, 12, 10, 12]
+  label:
+    font-style: bold
+    text-transform: uppercase
+    font-size: 8.5
+    font-color: #000000
+
+sidebar:
+  background-color: #F5F5F5
+  border-color: #CCCCCC
+  border-width: 0.5
+  border-radius: 2
+  padding: [12, 14, 12, 14]
+  title:
+    font-style: bold
+    font-size: 11
+    align: left
+
+# High-contrast dark-header tables
+table:
+  border-color: #333333
+  border-width: 0.5
+  grid-color: #CCCCCC
+  grid-width: 0.35
+  cell-padding: [5, 7, 5, 7]
+  head:
+    background-color: #111111
+    font-color: #FFFFFF
+    font-style: bold
+    font-size: 9
+  body:
+    font-size: 9
+    stripe-background-color: #FAFAFA
+
+running-content:
+  start-at: body
+
+header:
+  height: 0.55in
+  line-height: 1
+  font-size: 8.5
+  font-style: italic
+  font-color: #444444
+  border-width: 0.4
+  border-color: #CCCCCC
+  recto:
+    left:
+      content: '{chapter-title}'
+    right:
+      content: '{page-number}'
+  verso:
+    left:
+      content: '{page-number}'
+    right:
+      content: '{doctitle}'
+
+footer:
+  height: 0.45in
+  font-size: 8
+  font-color: #666666
+  recto:
+    right:
+      content: ''
+  verso:
+    left:
+      content: ''

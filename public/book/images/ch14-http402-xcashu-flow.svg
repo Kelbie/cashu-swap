@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 304" width="640" height="304">
+  <defs>
+    <marker id="arr-k" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#1A1A1A"/>
+    </marker>
+    <marker id="arr-a" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#B45309"/>
+    </marker>
+  </defs>
+
+  <!-- Title -->
+  <text x="16" y="22" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="13" font-weight="bold" fill="#111111">NUT-24 HTTP 402 X-Cashu: Preflight vs. Online Settlement</text>
+
+  <!-- Stage bands -->
+  <rect x="16" y="76" width="608" height="120" fill="#FAFAFA"/>
+  <rect x="16" y="196" width="608" height="100" fill="#FFFFFF"/>
+
+  <!-- Lifelines -->
+  <line x1="116" y1="68" x2="116" y2="296" stroke="#CCCCCC" stroke-width="1.2" stroke-dasharray="4,3"/>
+  <line x1="336" y1="68" x2="336" y2="296" stroke="#CCCCCC" stroke-width="1.2" stroke-dasharray="4,3"/>
+  <line x1="568" y1="68" x2="568" y2="296" stroke="#CCCCCC" stroke-width="1.2" stroke-dasharray="4,3"/>
+
+  <!-- Actor headers -->
+  <rect x="56" y="36" width="120" height="32" rx="4" fill="#FFFFFF" stroke="#1A1A1A" stroke-width="1.5"/>
+  <text x="116" y="56" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#111111" text-anchor="middle">Alice (Client)</text>
+  <rect x="276" y="36" width="120" height="32" rx="4" fill="#FFFFFF" stroke="#1A1A1A" stroke-width="1.5"/>
+  <text x="336" y="56" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#111111" text-anchor="middle">API Server</text>
+  <rect x="512" y="36" width="112" height="32" rx="4" fill="#111111"/>
+  <text x="568" y="56" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#FFFFFF" text-anchor="middle">Bob (Mint)</text>
+
+  <!-- Stage badges -->
+  <text x="22" y="92" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#111111">Preflight</text>
+  <text x="22" y="212" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#111111">Settlement</text>
+
+  <!-- Step 1 -->
+  <text x="226.0" y="94" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" font-weight="bold" fill="#1A1A1A" text-anchor="middle">1. GET /v1/generate</text>
+  <line x1="116" y1="101" x2="330" y2="101" stroke="#1A1A1A" stroke-width="1.4" marker-end="url(#arr-k)"/>
+
+  <!-- Step 2 -->
+  <text x="226.0" y="123" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" font-weight="bold" fill="#1A1A1A" text-anchor="middle">2. 402 Payment Required</text>
+  <text x="226.0" y="136" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#4A4A4A" text-anchor="middle">X-Cashu: creqA / creqB (no t)</text>
+  <line x1="336" y1="143" x2="122" y2="143" stroke="#1A1A1A" stroke-width="1.4" marker-end="url(#arr-k)"/>
+
+  <!-- Step 3 -->
+  <text x="226.0" y="165" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" font-weight="bold" fill="#B45309" text-anchor="middle">3. Retry + X-Cashu: cashuB</text>
+  <text x="226.0" y="178" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="9.5" fill="#4A4A4A" text-anchor="middle">Preflight check (else 400)</text>
+  <line x1="116" y1="185" x2="330" y2="185" stroke="#B45309" stroke-width="1.8" marker-end="url(#arr-a)"/>
+
+  <!-- Step 4 -->
+  <text x="452.0" y="216" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#1A1A1A" text-anchor="middle">4. DLEQ -&gt; POST /v1/swap (strip meta)</text>
+  <line x1="336" y1="223" x2="562" y2="223" stroke="#1A1A1A" stroke-width="1.4" marker-end="url(#arr-k)"/>
+
+  <!-- Step 5 -->
+  <text x="452.0" y="244" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#B45309" text-anchor="middle">5. Fresh blind sigs (settled)</text>
+  <line x1="568" y1="251" x2="342" y2="251" stroke="#B45309" stroke-width="1.6" marker-end="url(#arr-a)"/>
+
+  <!-- Step 6 -->
+  <text x="226.0" y="276" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" font-weight="bold" fill="#1A1A1A" text-anchor="middle">6. 200 OK (body + receipt)</text>
+  <line x1="336" y1="283" x2="122" y2="283" stroke="#1A1A1A" stroke-width="1.4" marker-end="url(#arr-k)"/>
+</svg>

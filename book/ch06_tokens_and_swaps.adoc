@@ -1,0 +1,2140 @@
+[[ch06_tokens_and_swaps]]
+== Proofs, Tokens, Swaps, and Double-Spend Prevention
+
+With Mint discovery, verified keysets, and fee math in place (<<ch05_keysets_and_mints>>), we can now move ecash between users.
+In this chapter we pack proofs into compact offline tokens (`cashuB` and `crawB`), select coins accurately under fees, settle proofs at the Mint (`POST /v1/swap`), inspect spent states (`POST /v1/checkstate`), and defend against concurrent double-spends.
+
+=== Why Offline Tokens Need a Swap to Settle
+
+Because a Cashu `Proof` is pure data—`{amount, id, secret, C}`—Alice can hand a token to Carol over a chat message, a QR code, or an NFC tap without either wallet touching the Mint.
+That offline handoff is fast and private, **but it is not yet settled**.
+Nothing stops Alice from keeping a copy of the exact same proofs and racing Carol to spend them at the Mint first.
+
+Settlement happens only when Carol executes a swap at `POST /v1/swap` (`NUT-03`), exchanging Alice's proofs for freshly blind-signed proofs bound to *new* random secrets that only Carol knows.
+Under normal operation a swap is *atomic*—either every input is spent and every new output is signed, or nothing changes.
+Production Mints back that guarantee with short database transactions, crash recovery, and signature persistence so interrupted swaps can be rolled back or restored.
+Once the Mint marks Alice's proofs `SPENT`, Alice's copies are worthless paper.
+
+=== Token V4 Serialization: `cashuB` (CBOR) and `crawB` (Binary)
+
+Early Cashu serialized tokens as base64-encoded JSON (`cashuA`, V3, deprecated in `NUT-00`).
+JSON is easy to read, but it bloats QR codes and text messages: every 33-byte compressed signature `C` expands into 66 ASCII hex characters, and every proof repeats the same keyset `id`.
+
+`NUT-00` replaces V3 with **Token V4** (`cashuB`), which encodes a single-Mint token using **CBOR** (Concise Binary Object Representation, RFC 8949—a compact binary cousin of JSON that stores byte arrays directly instead of hex strings)footnote:[`cashubtc/nuts#109` (CBOR TokenV4, ~40% smaller than V3).].
+For text transports, the CBOR bytes are wrapped in `base64url` (a text-safe encoding for links and QR codes); for byte-oriented transports like NFC, the raw binary form (`crawB`) drops base64 entirelyfootnote:[`cashubtc/nuts#199` and `cashubtc/nuts#202` (raw binary `crawB` framing without base64).]:
+
+[[fig_token_v4_cbor]]
+.Token V4 text (cashuB) and raw binary (crawB) envelopes wrapping the same RFC 8949 CBOR map
+image::images/ch06-token-v4-cbor.svg[Token V4 cashuB and crawB CBOR schema,width=100%,align="center"]
+
+For `cashuB`, encoders may omit trailing `=` padding characters (and may prepend an optional `cashu:` URI scheme), while decoders **MUST** accept both padded and unpadded strings.
+Decoders **MUST** also ignore unknown map keys so newer protocol extensions do not break older wallets; map key order is insignificant, meaning two compliant encoders can produce different byte sequences for the same token.
+
+==== The Token V4 CBOR Map Schema
+
+To eliminate repeated fields, Token V4 groups proofs by keyset ID and uses single-letter keys:
+
+[cols="1,1,2,4", options="header"]
+|===
+| Level | Key | CBOR Type | Meaning
+
+| Top
+| `m`
+| text string
+| Mint URL (trailing `/` **MUST** be stripped)
+
+| Top
+| `u`
+| text string
+| Currency unit (required, e.g. `"sat"`)
+
+| Top
+| `d`
+| text string (optional)
+| Human-readable memo (e.g. `"Thank you"`)
+
+| Top
+| `t`
+| array
+| Per-keyset proof groups
+
+| `t[]`
+| `i`
+| byte string
+| Raw keyset ID bytes: 8-byte V1 (`00`), 8-byte short V2 `s_id` (`01`), or 33-byte full V2 (`01`)
+
+| `t[]`
+| `p`
+| array
+| Proofs belonging to keyset `i` (per-proof `id` omitted)
+
+| `p[]`
+| `a`
+| integer
+| Proof denomination amount
+
+| `p[]`
+| `s`
+| text string
+| Proof secret `x` (UTF-8 text—**not** raw bytes)
+
+| `p[]`
+| `c`
+| byte string
+| 33-byte compressed signature `C`
+
+| `p[]`
+| `d`
+| map (optional)
+| Offline `NUT-12` DLEQ `{e: bytes, s: bytes, r: bytes}` (wallet adds blinding factor `r` for offline verification)
+
+| `p[]`
+| `w`
+| text string (optional)
+| Spending-condition witness (<<ch09_spending_conditions>>)
+|===
+
+
+On ``NUT-00``'s official single-keyset vector (`tests/00-tests.md`), the 234-character padded `+cashuB...=+` string and the 175-byte `crawB` payload (5-byte `crawB` prefix + 170 CBOR bytes) wrap the exact same 170 CBOR bytes.
+The sketch below uses CBOR diagnostic notation (where `+h'...'+` marks raw hex byte strings, abbreviated); keys are shown in `m, u, d, t` order for readability, whereas the raw vector begins with `t` (permitted by ``NUT-00``'s order-insensitivity rule):
+
+.Sketch of decoded Token V4 (CBOR diagnostic notation, values abbreviated)
+[source,text]
+----
+{
+  "m": "http://localhost:3338",
+  "u": "sat",
+  "d": "Thank you",
+  "t": [ { "i": h'00ad268c4d1f5826',
+           "p": [ { "a": 1, "s": "9a6dbb84...db4e", "c": h'038618...6792' } ] } ]
+}
+----
+
+=== Swapping Proofs (`NUT-03`: `POST /v1/swap`)
+
+A swap exchanges existing `Proof` inputs for freshly blind-signed `BlindSignature` outputs in one HTTP round-trip.
+On a keyset charging `100 ppk` (`1` sat fee for one input), Carol settles a `4`-sat proof received from Alice into `1 + 2 = 3` sats of fresh outputs:
+
+.Request: `POST /v1/swap`
+[source,json]
+----
+{
+  "inputs": [
+    { "amount": 4, "id": "01...", "secret": "...", "C": "02..." }
+  ],
+  "outputs": [
+    { "amount": 1, "id": "01...", "B_": "03..." },
+    { "amount": 2, "id": "01...", "B_": "02..." }
+  ]
+}
+----
+
+.Response: `200 OK`
+[source,json]
+----
+{
+  "signatures": [
+    { "amount": 1, "id": "01...", "C_": "02...", "dleq": { "e": "...", "s": "..." } },
+    { "amount": 2, "id": "01...", "C_": "03...", "dleq": { "e": "...", "s": "..." } }
+  ]
+}
+----
+
+A Mint enforces five **pre-database validation rules** before acquiring a write lock, followed by **database reservation checks** during the reservation transactionfootnote:[Unit consistency is stated directly in `NUT-03`, while the numeric error codes come from `error_codes.md` and reference Mints such as `cdk`.]:
+
+[cols="2,4,2", options="header"]
+|===
+| Stage & Rule | What the Mint checks | Error code(s)
+
+| **Pre-DB:** Bounds
+| Non-empty `inputs`/`outputs` (`11005` in `cdk` and our PoC); lengths at most `max_array_length` (advertised in `NUT-06`)footnote:[`cashubtc/nuts#425` (adding `max_array_length` to `NUT-06`).]
+| `11005`, `11014`, `11015`
+
+| **Pre-DB:** Uniqueness
+| No duplicate `Y = hash_to_curve(secret)` in `inputs`; no duplicate `B_` in `outputs`
+| `11007`, `11008`
+
+| **Pre-DB:** Keysets & units
+| Known keysets (`12001`); unexpired (`12003`); outputs require `active: true` (`12002`, inactive allowed on inputs); single unit within each side (`11009`) and matching across sides (`11010`)
+| `12001`, `12002`, `12003`, `11009`, `11010`
+
+| **Pre-DB:** Signatures
+| Every input satisfies `C == k · Y` (`10001`), plus `NUT-10`/`11`/`14` spending conditions in production Mints (<<ch09_spending_conditions>>)
+| `10001`
+
+| **Pre-DB:** Strict balance
+| `sum(inputs) - fees == sum(outputs)` where `fees = (sum(input_fee_ppk) + 999) // 1000`; under-spending is also rejected
+| `11005`
+
+| **DB Reserve:** State & `B_`
+| No input `Y` is `SPENT` (`11001`) or `PENDING` (`11002`); production Mints distinguish already-signed (`11003`) vs. pending (`11004`) outputs (our minimal PoC maps any already-claimed `B_` to `11003`)
+| `11001`, `11002`, `11003`, `11004`
+|===
+
+Why does the Mint reject reusing a previously signed `B_` even if the inputs pay for it?
+Because `NUT-09` restore maps each blinded point `B_` to one stored blind signature `C_` (and DLEQ): persisting `B_` prevents re-signing the same blinded point, and persisting its corresponding `C_` enables recovery in <<ch08_wallets_and_recovery>>.
+
+Two wallet-side rules protect user privacy on every swap:
+
+* **Sort output amounts ascending (`NUT-03` SHOULD):** Ordering outputs as `[1, 2, 4, 8]` rather than `[send_split, change_split]` removes the obvious payment-versus-change ordering signal (though total amounts and request timing remain observable).
+* **Strip `dleq` from inputs (`NUT-12`):** As established in <<ch04_blind_signatures>>, sending `Proof.dleq` back to the Mint leaks the blinding factor `r` (and lets Bob link `{e, s}` to issuance); wallets should strip the entire `dleq` object before serializing `PostSwapRequest`.
+
+=== The Proof State Machine (`NUT-07`) and Concurrency
+
+To prevent double-spends while handling concurrent requests—including slow Lightning melts in <<ch07_minting_and_melting>>—a Mint tracks every proof's `Y = hash_to_curve(secret)` through a three-state machine (`NUT-07`), shown in <<fig_proof_state_machine>>:
+
+[[fig_proof_state_machine]]
+.NUT-07 proof state transitions tracked per Y-point on the Mint
+image::images/ch06-proof-state-machine.svg[NUT-07 proof state machine,width=100%,align="center"]
+
+* **`UNSPENT`:** The Mint has no record of `Y` as pending or spent. Because blind signing hid `Y` at issuance, a Mint cannot tell an unspent coin apart from an unseen `Y`, so Mints return `UNSPENT` for unknown `Y` pointsfootnote:[`cashubtc/nuts#432` (clarifying that unknown `Y` returns `UNSPENT`) and `cashubtc/nuts#71` (introducing `POST /v1/checkstate`).].
+* **`PENDING`:** The proof is locked inside an in-flight swap or melt. A competing request observing `PENDING` is rejected with `11002` (`proofs are pending`). If local signing fails—or a Lightning payment is *confirmed* failed—a compensating write deletes the `PENDING` row so `Y` returns to `UNSPENT`. If a Lightning backend times out with an *unknown* outcome, the Mint must keep the proofs `PENDING` until reconciliation establishes whether the payment succeeded.
+* **`SPENT`:** The proof can no longer be spent. Any replay fails with `11001` (`proofs already spent`) for as long as the Mint retains the keyset's spent-point records (which may be discarded after `final_expiry`, <<ch05_keysets_and_mints>>).
+
+Wallets query proof states via `POST /v1/checkstate` with `+{"Ys": ["02...", ...]}+` and receive `+{"states": [{"Y": "02...", "state": "UNSPENT"|"PENDING"|"SPENT", "witness": null|"..."}]}+` in the exact same order.
+Querying by `Y` lets a wallet check spent status without exposing the raw secret `x`.
+However, `NUT-07` warns that repeatedly polling `/v1/checkstate` to watch whether a recipient has claimed a sent token helps the Mint correlate sender and receiver.
+
+==== Stopping Concurrent Double-Spends: The Two-Transaction Saga
+
+Without locking around state checks, two concurrent requests carrying the same `Y` can both read `UNSPENT`, sign fresh outputs, and redeem the same coin twicefootnote:[`cashubtc/nutshell#586` (moving spendability checks inside the pending-lock transaction).].
+So why not hold one database lock across the entire swap or melt?
+Holding a lock during signing or external Lightning payments would freeze other users while one request is in flight.
+
+Production Mints such as `cdk` instead use a **saga**—two short forward database transactions (`TX1` and `TX2`) paired with a compensating undo transaction if signing fails (<<fig_swap_saga>>):
+
+[[fig_swap_saga]]
+.Two-transaction atomic swap saga preventing concurrent double-spends
+image::images/ch06-swap-saga.svg[Two-transaction swap saga sequence,width=100%,align="center"]
+
+How databases enforce TX1 depends on their concurrency model:
+
+* **SQLite (one writer at a time):** `BEGIN IMMEDIATE` acquires the write lock up front before reading `proofs`, serializing concurrent writers. A competing writer either waits, times out with `SQLITE_BUSY` (surfacing as `10000` in our PoC), observes `PENDING` (`11002`) after TX1 commits, or observes `SPENT` (`11001`) after TX2 commits.
+* **PostgreSQL (many concurrent writers):** `+SELECT ... FOR UPDATE+` locks existing rows, but an `UNSPENT` proof has no row yet to lock. Mints therefore combine a `UNIQUE(y)` primary-key constraint (rejecting duplicate inserts) with ordered locking: `cdk` uses ordered `FOR UPDATE` + `UNIQUE` insert (`crates/cdk-sql-common/src/mint/proofs.rs`), while `nutshell` acquires sorted per-`Y` non-blocking advisory locks (`pg_try_advisory_xact_lock` over a sorted array with exponential-backoff retries) so overlapping swaps never deadlock, raising reported 64-wallet benchmark throughput from ~19 to ~150 swaps/sfootnote:[`cashubtc/nutshell#1271` (per-`Y` Postgres advisory locks replacing an exclusive pending-table lock).].
+
+(`PENDING` reservation is one valid design; Exercise 3 explores how a `UNIQUE(y)` constraint committed before returning signatures also prevents double-spends.)
+
+If a network error drops the HTTP response *after* TX2 commits, a wallet can recover its signed outputs via `NUT-09` restore (<<ch08_wallets_and_recovery>>), provided the Mint persisted blind signatures in TX2 and the wallet retained its output secrets and blinding factors.
+Note two explicit failure windows in our minimal Chapter 06 PoC: because it omits crash-recovery saga tables, signature persistence, and `/v1/restore`, (a) a crash or failed compensation after TX1 can strand `PENDING` reservations, and (b) a lost HTTP response after TX2 leaves inputs spent with no stored signatures to restore.
+
+=== Fee-Aware Coin Selection on the Wallet Side
+
+When Alice asks her wallet to send `amount` sats, the wallet chooses between two paths:
+
+1. **Offline exact match:** If a subset of Alice's proofs sums exactly to `amount` (plus the receiver's swap fee, if Alice adds extra value so Carol nets the full `amount`), the wallet encodes those proofs directly into `cashuB` with zero Mint contact.
+2. **Swap with change:** Otherwise, the wallet selects proofs covering `amount + swap_fee`, swaps them at the Mint for power-of-two denominations covering `amount` plus change (using `splitAmount` from <<ch02_how_cashu_works>>, with all outputs sorted ascending), and encodes only the `send` subset into `cashuB`.
+
+For example, suppose Alice holds `[8, 8]` on an active keyset charging `100 ppk` (with denominations `+1, 2, 4, 8, ...+`) and wants to send `10` sats:
+
+* Both `8`-sat proofs total `16` sats, with an input fee of `(200 + 999) // 1000 = 1` sat, leaving `16 - 10 - 1 = 5` sats of change.
+* `splitAmount(10)` gives `[2, 8]` and `splitAmount(5)` gives `[1, 4]`.
+* The wallet requests `[1, 2, 4, 8]` in ascending order from `POST /v1/swap`, keeps `[1, 4]` as change, and encodes `[2, 8]` into a `cashuB` token for Carol.
+* Carol receives a token with face value `10` sats (`[2, 8]`). Because the active output keyset charges `100 ppk`, Carol pays `1` sat to swap and settles `9` sats—unless Alice adds extra value to cover Carol's receive fee (our minimal PoC does not).
+
+Production wallets balance two goals during selection: **draining inactive keysets first** (which `cashu-ts` does by default via `selectProofsRotating`, delegating search to bounded randomized `selectProofsRGLI`, and `cdk` does via `select_proofs` + `include_fees`) and **recomputing the set-level fee after every added proof** so crossing a `1,000 ppk` boundary never under-selects inputs (<<ch05_keysets_and_mints>>).
+(Our minimal PoC below uses a simplified single-proof zero-fee exact fast path followed by smallest-first greedy selection; production wallets prefer larger proofs or multi-trial search to minimize input count and fees.)
+Wallets must also reject duplicate proofs *before* filtering by optional fields like `dleq`—otherwise dropping the copy without `dleq` first leaves only one proof behind and hides the duplicatefootnote:[`cashubtc/cashu-ts#1546` (duplicate-proof check reordered before the `requireDleq` filter).].
+
+=== Contributor Map: Where Tokens, Swaps, and Locking Live
+
+Use this map to jump straight to the production implementations of Token V4, `NUT-03` swaps, `NUT-07` checkstate, and fee-aware coin selection:
+
+[cols="2,3,3,3", options="header"]
+|===
+| Component | cdk (Rust) | cashu-ts (TypeScript) | nutshell (Python)
+
+| Token V4 (`cashuB` / `crawB`) & CBOR
+| `crates/cashu/src/` +
+`nuts/nut00/token.rs` (`TokenV4`, `to_raw_bytes`)
+| `src/utils/core.ts`, +
+`src/utils/cbor.ts` (`encodeCBOR`, `decodeCBOR`)
+| `cashu/core/base.py` (`TokenV4`; `cashuB` only)
+
+| Swap & locking
+| `crates/cdk/src/mint/` +
+`swap/swap_saga/` +
+`mod.rs`, +
+`crates/cdk-sql-common/` +
+`src/mint/proofs.rs`
+| `src/mint/Mint.ts` (`Mint.swap`), +
+`src/wallet/Wallet.ts`
+| `cashu/mint/ledger.py` (`Ledger.swap`), +
+`cashu/mint/db/` +
+`write.py`, +
+`cashu/core/db.py` (advisory locks)
+
+| `NUT-07` Checkstate
+| `crates/cdk/src/mint/` +
+`check_spendable.rs` (`Mint::check_state`)
+| `src/wallet/Wallet.ts` (`checkProofsStates`), +
+`src/mint/Mint.ts` (`check`)
+| `cashu/mint/router.py` (`check_state`), +
+`cashu/mint/db/` +
+`read.py`
+
+| Fee-aware coin selection
+| `crates/cdk/src/` +
+`wallet/proofs.rs` (`select_proofs`, `include_fees`)
+| `src/wallet/` +
+`SelectProofs.ts` (`selectProofsRGLI`, `selectProofsRotating`)
+| `cashu/wallet/` +
+`transactions.py` (`coinselect`, `coinselect_fee`)
+|===
+
+=== Minimal Proof-of-Concept: SQLite Swaps, Checkstate, and Token V4
+
+We now upgrade both PoCs to execute SQLite-backed `POST /v1/swap` and `POST /v1/checkstate` over HTTP alongside standalone RFC 8949 CBOR `cashuB`/`crawB` token codecs (with `sendTokens`/`receiveToken` using `cashuB` strings).
+With `POST /v1/swap` and `POST /v1/checkstate` live, our Rust Mint's `GET /v1/info` now advertises `"7":{"supported":true}` and `"12":{"supported":true}`.
+Our PoC server handles HTTP connections sequentially (so reservation transitions are tested directly against `MintStore`), and its swap verifier checks BDHKE signatures only—use plain bearer secrets until <<ch09_spending_conditions>> adds `NUT-10`/`11`/`14` lock enforcement.
+
+==== Rust Mint: `src/store.rs`, `src/swap.rs`, `src/lib.rs`, `src/http.rs`, and `src/main.rs`
+
+First, `src/store.rs` implements our SQLite-backed `MintStore` using `rusqlite` with WAL mode on disk (and in-memory SQLite for tests). `reserve_swap` runs TX1 under `TransactionBehavior::Immediate` to atomically guard against both double-spends (`11001`/`11002`) and replayed blinded outputs (`11003`):
+
+[source,rust,file="rust-mint-poc/src/store.rs"]
+----
+use std::sync::Mutex;
+
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProofState {
+    Unspent,
+    Pending,
+    Spent,
+}
+
+impl ProofState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ProofState::Unspent => "UNSPENT",
+            ProofState::Pending => "PENDING",
+            ProofState::Spent => "SPENT",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "PENDING" => ProofState::Pending,
+            "SPENT" => ProofState::Spent,
+            _ => ProofState::Unspent,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoreError {
+    AlreadySpent,
+    AlreadyPending,
+    OutputAlreadySigned,
+    Db(String),
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(err: rusqlite::Error) -> Self {
+        StoreError::Db(err.to_string())
+    }
+}
+
+/// SQLite-backed spent-proof and blinded-message store for the minimal Mint.
+#[derive(Debug)]
+pub struct MintStore {
+    conn: Mutex<Connection>,
+}
+
+impl MintStore {
+    pub fn in_memory() -> Result<Self, StoreError> {
+        let conn = Connection::open_in_memory()?;
+        Self::init(conn)
+    }
+
+    pub fn open(path: &str) -> Result<Self, StoreError> {
+        let conn = Connection::open(path)?;
+        let _ = conn.execute_batch("PRAGMA journal_mode = WAL;");
+        Self::init(conn)
+    }
+
+    fn init(conn: Connection) -> Result<Self, StoreError> {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS proofs (
+                y TEXT PRIMARY KEY,
+                state TEXT NOT NULL,
+                witness TEXT
+             );
+             CREATE TABLE IF NOT EXISTS blinded_messages (
+                b_ TEXT PRIMARY KEY
+             );",
+        )?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    /// TX1: Atomically verify inputs are UNSPENT and outputs are unseen,
+    /// then mark inputs PENDING and claim output B_ points.
+    pub fn reserve_swap(
+        &self,
+        ys: &[String],
+        blinded_bs: &[String],
+    ) -> Result<(), StoreError> {
+        let mut conn = self.conn.lock().expect("store mutex poisoned");
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+        for y in ys {
+            let existing: Option<String> = tx
+                .query_row(
+                    "SELECT state FROM proofs WHERE y = ?1",
+                    params![y],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(state) = existing {
+                return Err(match ProofState::from_db(&state) {
+                    ProofState::Spent => StoreError::AlreadySpent,
+                    ProofState::Pending => StoreError::AlreadyPending,
+                    ProofState::Unspent => {
+                        StoreError::Db(format!("unexpected UNSPENT row for {y}"))
+                    }
+                });
+            }
+        }
+
+        for b_ in blinded_bs {
+            let seen: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM blinded_messages WHERE b_ = ?1",
+                    params![b_],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if seen.is_some() {
+                return Err(StoreError::OutputAlreadySigned);
+            }
+        }
+
+        for y in ys {
+            tx.execute(
+                "INSERT INTO proofs (y, state, witness) VALUES (?1, 'PENDING', NULL)",
+                params![y],
+            )?;
+        }
+        for b_ in blinded_bs {
+            tx.execute(
+                "INSERT INTO blinded_messages (b_) VALUES (?1)",
+                params![b_],
+            )?;
+        }
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// TX2: Mark reserved inputs SPENT once all outputs have been signed.
+    pub fn finalize_swap(&self, ys: &[String]) -> Result<(), StoreError> {
+        let mut conn = self.conn.lock().expect("store mutex poisoned");
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for y in ys {
+            tx.execute(
+                "UPDATE proofs SET state = 'SPENT' WHERE y = ?1 AND state = 'PENDING'",
+                params![y],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Compensating TX: release PENDING reservations if signing fails.
+    pub fn compensate_swap(
+        &self,
+        ys: &[String],
+        blinded_bs: &[String],
+    ) -> Result<(), StoreError> {
+        let mut conn = self.conn.lock().expect("store mutex poisoned");
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for y in ys {
+            tx.execute(
+                "DELETE FROM proofs WHERE y = ?1 AND state = 'PENDING'",
+                params![y],
+            )?;
+        }
+        for b_ in blinded_bs {
+            tx.execute(
+                "DELETE FROM blinded_messages WHERE b_ = ?1",
+                params![b_],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Query NUT-07 proof states in exact request order (unknown Y -> UNSPENT).
+    pub fn check_states(
+        &self,
+        ys: &[String],
+    ) -> Result<Vec<(String, ProofState, Option<String>)>, StoreError> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let mut out = Vec::with_capacity(ys.len());
+        for y in ys {
+            let row: Option<(String, Option<String>)> = conn
+                .query_row(
+                    "SELECT state, witness FROM proofs WHERE y = ?1",
+                    params![y],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            match row {
+                Some((state, witness)) => {
+                    out.push((y.clone(), ProofState::from_db(&state), witness));
+                }
+                None => out.push((y.clone(), ProofState::Unspent, None)),
+            }
+        }
+        Ok(out)
+    }
+}
+----
+
+Next, `src/swap.rs` implements the `NUT-03` pre-DB checks, two-transaction saga (`reserve_swap` -> blind-sign with `NUT-12` DLEQ -> `finalize_swap`), and `NUT-07` `process_checkstate`:
+
+[source,rust,file="rust-mint-poc/src/swap.rs"]
+----
+use std::collections::{BTreeMap, HashSet};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use secp256k1::PublicKey;
+use serde::{Deserialize, Serialize};
+
+use crate::curve::{hash_to_curve, parse_compressed_pubkey};
+use crate::dhke::{create_dleq, verify_proof};
+use crate::keyset::{calculate_input_fee, MintKeyset};
+use crate::store::{MintStore, StoreError};
+use crate::MintConfig;
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SwapProof {
+    pub amount: u64,
+    pub id: String,
+    pub secret: String,
+    #[serde(rename = "C")]
+    pub c: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SwapBlindedMessage {
+    pub amount: u64,
+    pub id: String,
+    #[serde(rename = "B_")]
+    pub b_: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PostSwapRequest {
+    pub inputs: Vec<SwapProof>,
+    pub outputs: Vec<SwapBlindedMessage>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct WireDleq {
+    pub e: String,
+    pub s: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct WireBlindSignature {
+    pub amount: u64,
+    pub id: String,
+    #[serde(rename = "C_")]
+    pub c_: String,
+    pub dleq: WireDleq,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PostSwapResponse {
+    pub signatures: Vec<WireBlindSignature>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct CheckStateRequest {
+    #[serde(rename = "Ys")]
+    pub ys: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct CheckStateEntry {
+    #[serde(rename = "Y")]
+    pub y: String,
+    pub state: String,
+    pub witness: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct CheckStateResponse {
+    pub states: Vec<CheckStateEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwapError {
+    pub code: u32,
+    pub detail: String,
+}
+
+impl SwapError {
+    pub fn new(code: u32, detail: impl Into<String>) -> Self {
+        Self {
+            code,
+            detail: detail.into(),
+        }
+    }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn find_keyset<'a>(config: &'a MintConfig, id: &str) -> Option<&'a MintKeyset> {
+    config
+        .keysets
+        .iter()
+        .find(|k| k.id.eq_ignore_ascii_case(id))
+}
+
+/// Validate and execute a NUT-03 blind swap against `MintStore`.
+pub fn process_swap(
+    config: &MintConfig,
+    store: &MintStore,
+    req: &PostSwapRequest,
+) -> Result<PostSwapResponse, SwapError> {
+    if req.inputs.is_empty() || req.outputs.is_empty() {
+        return Err(SwapError::new(11005, "inputs and outputs must be non-empty"));
+    }
+    if req.inputs.len() > config.max_array_length {
+        return Err(SwapError::new(11014, "max inputs exceeded"));
+    }
+    if req.outputs.len() > config.max_array_length {
+        return Err(SwapError::new(11015, "max outputs exceeded"));
+    }
+
+    let now = unix_now();
+    let mut fee_lookup = BTreeMap::new();
+    for ks in &config.keysets {
+        fee_lookup.insert(ks.id.to_ascii_lowercase(), ks.input_fee_ppk);
+    }
+
+    // 1. Validate inputs: keysets, expiry, unit consistency, uniqueness, BDHKE sigs.
+    let mut seen_ys = HashSet::new();
+    let mut ys = Vec::with_capacity(req.inputs.len());
+    let mut input_ids = Vec::with_capacity(req.inputs.len());
+    let mut input_unit: Option<&str> = None;
+    let mut sum_inputs: u128 = 0;
+
+    for proof in &req.inputs {
+        let ks = find_keyset(config, &proof.id)
+            .ok_or_else(|| SwapError::new(12001, "keyset is not known"))?;
+        if ks.is_expired(now) {
+            return Err(SwapError::new(12003, "keyset has expired"));
+        }
+        match input_unit {
+            None => input_unit = Some(ks.unit.as_str()),
+            Some(u) if u != ks.unit => {
+                return Err(SwapError::new(11009, "inputs of multiple units"));
+            }
+            _ => {}
+        }
+        let sk = ks
+            .private_keys
+            .get(&proof.amount)
+            .ok_or_else(|| SwapError::new(12001, "unknown denomination in keyset"))?;
+        let y_pt = hash_to_curve(proof.secret.as_bytes())
+            .map_err(|_| SwapError::new(10001, "invalid proof secret"))?;
+        let y_hex = hex::encode(y_pt.serialize());
+        if !seen_ys.insert(y_hex.clone()) {
+            return Err(SwapError::new(11007, "duplicate inputs provided"));
+        }
+        let c_pt = parse_compressed_pubkey(&proof.c)
+            .map_err(|_| SwapError::new(10001, "invalid proof signature point"))?;
+        let valid = verify_proof(proof.secret.as_bytes(), &c_pt, sk)
+            .map_err(|_| SwapError::new(10001, "proof verification failed"))?;
+        if !valid {
+            return Err(SwapError::new(10001, "proof verification failed"));
+        }
+        ys.push(y_hex);
+        input_ids.push(ks.id.to_ascii_lowercase());
+        sum_inputs = sum_inputs
+            .checked_add(u128::from(proof.amount))
+            .ok_or_else(|| SwapError::new(11005, "input amount overflow"))?;
+    }
+
+    // 2. Validate outputs: active unexpired keysets, matching unit, unique B_.
+    let mut seen_bs = HashSet::new();
+    let mut bs_hex = Vec::with_capacity(req.outputs.len());
+    let mut parsed_outputs: Vec<(&MintKeyset, u64, PublicKey)> =
+        Vec::with_capacity(req.outputs.len());
+    let mut output_unit: Option<&str> = None;
+    let mut sum_outputs: u128 = 0;
+
+    for out in &req.outputs {
+        let ks = find_keyset(config, &out.id)
+            .ok_or_else(|| SwapError::new(12001, "keyset is not known"))?;
+        if !ks.active {
+            return Err(SwapError::new(
+                12002,
+                "keyset is inactive, cannot sign messages",
+            ));
+        }
+        if ks.is_expired(now) {
+            return Err(SwapError::new(12003, "keyset has expired"));
+        }
+        match output_unit {
+            None => output_unit = Some(ks.unit.as_str()),
+            Some(u) if u != ks.unit => {
+                return Err(SwapError::new(11009, "outputs of multiple units"));
+            }
+            _ => {}
+        }
+        if !ks.private_keys.contains_key(&out.amount) {
+            return Err(SwapError::new(12001, "unknown denomination in keyset"));
+        }
+        let b_pt = parse_compressed_pubkey(&out.b_)
+            .map_err(|_| SwapError::new(10001, "invalid blinded message point"))?;
+        let b_norm = hex::encode(b_pt.serialize());
+        if !seen_bs.insert(b_norm.clone()) {
+            return Err(SwapError::new(11008, "duplicate outputs provided"));
+        }
+        bs_hex.push(b_norm);
+        parsed_outputs.push((ks, out.amount, b_pt));
+        sum_outputs = sum_outputs
+            .checked_add(u128::from(out.amount))
+            .ok_or_else(|| SwapError::new(11005, "output amount overflow"))?;
+    }
+
+    if input_unit != output_unit {
+        return Err(SwapError::new(
+            11010,
+            "inputs and outputs not of same unit",
+        ));
+    }
+
+    // 3. Strict NUT-02 balance check: sum(inputs) - fees == sum(outputs).
+    let id_refs: Vec<&str> = input_ids.iter().map(|s| s.as_str()).collect();
+    let fee = calculate_input_fee(&id_refs, &fee_lookup)
+        .map_err(|_| SwapError::new(11005, "fee calculation failed"))?;
+    let expected_inputs = sum_outputs
+        .checked_add(u128::from(fee))
+        .ok_or_else(|| SwapError::new(11005, "balance overflow"))?;
+    if sum_inputs != expected_inputs {
+        return Err(SwapError::new(
+            11005,
+            "transaction is not balanced (inputs - fees != outputs)",
+        ));
+    }
+
+    // 4. TX1: Reserve inputs as PENDING and claim output B_ points.
+    store.reserve_swap(&ys, &bs_hex).map_err(|e| match e {
+        StoreError::AlreadySpent => SwapError::new(11001, "proofs already spent"),
+        StoreError::AlreadyPending => SwapError::new(11002, "proofs are pending"),
+        StoreError::OutputAlreadySigned => {
+            SwapError::new(11003, "outputs already signed")
+        }
+        StoreError::Db(msg) => SwapError::new(10000, msg),
+    })?;
+
+    // 5. Lock-free blind signing + NUT-12 DLEQ generation (compensate on failure).
+    let mut signatures = Vec::with_capacity(parsed_outputs.len());
+    for (ks, amount, b_pt) in parsed_outputs {
+        let sk = match ks.private_keys.get(&amount) {
+            Some(k) => k,
+            None => {
+                let _ = store.compensate_swap(&ys, &bs_hex);
+                return Err(SwapError::new(12001, "unknown denomination in keyset"));
+            }
+        };
+        let (c_, dleq) = match create_dleq(&b_pt, sk) {
+            Ok(pair) => pair,
+            Err(_) => {
+                let _ = store.compensate_swap(&ys, &bs_hex);
+                return Err(SwapError::new(10000, "DLEQ generation failed"));
+            }
+        };
+        signatures.push(WireBlindSignature {
+            amount,
+            id: ks.id.clone(),
+            c_: hex::encode(c_.serialize()),
+            dleq: WireDleq {
+                e: hex::encode(dleq.e),
+                s: hex::encode(dleq.s),
+            },
+        });
+    }
+
+    // 6. TX2: Finalize reserved inputs as SPENT.
+    store
+        .finalize_swap(&ys)
+        .map_err(|e| SwapError::new(10000, format!("{e:?}")))?;
+
+    Ok(PostSwapResponse { signatures })
+}
+
+/// Process a NUT-07 `POST /v1/checkstate` query in exact request order.
+pub fn process_checkstate(
+    config: &MintConfig,
+    store: &MintStore,
+    req: &CheckStateRequest,
+) -> Result<CheckStateResponse, SwapError> {
+    if req.ys.len() > config.max_array_length {
+        return Err(SwapError::new(11014, "max inputs exceeded"));
+    }
+    let normalized: Vec<String> = req
+        .ys
+        .iter()
+        .map(|y| {
+            let pt = parse_compressed_pubkey(y)
+                .map_err(|_| SwapError::new(10001, "invalid Y point"))?;
+            Ok(hex::encode(pt.serialize()))
+        })
+        .collect::<Result<_, SwapError>>()?;
+
+    let rows = store
+        .check_states(&normalized)
+        .map_err(|e| SwapError::new(10000, format!("{e:?}")))?;
+    let states = rows
+        .into_iter()
+        .map(|(y, st, witness)| CheckStateEntry {
+            y,
+            state: st.as_str().to_string(),
+            witness,
+        })
+        .collect();
+    Ok(CheckStateResponse { states })
+}
+----
+
+Now we wire `store` and `swap` into `src/lib.rs` (adding `Arc<MintStore>` and `rotate_keyset` to `MintConfig`), `src/http.rs` (enabling `POST /v1/swap`, `POST /v1/checkstate`, `OPTIONS` CORS preflight, and updating `NUT-06` `/v1/info` to advertise `NUT-07` and `NUT-12`), and `src/main.rs` (reading `Content-Length` POST request bodies):
+
+[source,rust,file="rust-mint-poc/src/lib.rs"]
+----
+pub mod curve;
+pub mod dhke;
+pub mod http;
+pub mod keyset;
+pub mod model;
+pub mod store;
+pub mod swap;
+
+use std::sync::Arc;
+
+use keyset::MintKeyset;
+use secp256k1::{PublicKey, Secp256k1, SecretKey};
+use sha2::{Digest, Sha256};
+use store::MintStore;
+
+/// Configuration, live keysets, and SQLite state for this minimal Mint.
+#[derive(Debug, Clone)]
+pub struct MintConfig {
+    pub name: String,
+    pub pubkey: String,
+    pub version: String,
+    pub description: String,
+    pub motd: Option<String>,
+    pub max_array_length: usize,
+    pub keysets: Vec<MintKeyset>,
+    pub store: Arc<MintStore>,
+}
+
+fn derive_identity_pubkey(seed: &[u8]) -> String {
+    let secp = Secp256k1::new();
+    let digest = Sha256::digest([seed, b"|mint-identity"].concat());
+    let sk = SecretKey::from_slice(&digest).expect("valid identity scalar");
+    hex::encode(PublicKey::from_secret_key(&secp, &sk).serialize())
+}
+
+impl MintConfig {
+    /// Deactivate existing keysets for `unit` and activate a newly derived V2 keyset.
+    pub fn rotate_keyset(
+        &mut self,
+        seed: &[u8],
+        unit: &str,
+        max_order: u32,
+        input_fee_ppk: u64,
+        final_expiry: Option<u64>,
+    ) -> String {
+        let unit_lc = unit.to_ascii_lowercase();
+        for ks in &mut self.keysets {
+            if ks.unit == unit_lc {
+                ks.active = false;
+            }
+        }
+        let next = MintKeyset::generate(
+            seed,
+            &unit_lc,
+            max_order,
+            input_fee_ppk,
+            final_expiry,
+        );
+        let id = next.id.clone();
+        self.keysets.push(next);
+        id
+    }
+}
+
+impl Default for MintConfig {
+    fn default() -> Self {
+        let seed = b"mastering-cashu-poc-seed-v1";
+        let default_sat = MintKeyset::generate(seed, "sat", 20, 0, None);
+        let pubkey = derive_identity_pubkey(seed);
+        let store = Arc::new(
+            MintStore::in_memory().expect("failed to initialize in-memory SQLite"),
+        );
+        Self {
+            name: "mastering-cashu-mint".to_string(),
+            pubkey,
+            version: format!("mastering-cashu/{}", env!("CARGO_PKG_VERSION")),
+            description: "Minimal educational Cashu Mint from Mastering Cashu".to_string(),
+            motd: Some("Educational PoC Mint — do not store real value.".to_string()),
+            max_array_length: 1000,
+            keysets: vec![default_sat],
+            store,
+        }
+    }
+}
+----
+
+[source,rust,file="rust-mint-poc/src/http.rs"]
+----
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::swap::{
+    process_checkstate, process_swap, CheckStateRequest, PostSwapRequest,
+};
+use crate::MintConfig;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpResponse {
+    pub status_code: u16,
+    pub reason: &'static str,
+    pub body: String,
+}
+
+impl HttpResponse {
+    pub fn ok_json(body: String) -> Self {
+        Self { status_code: 200, reason: "OK", body }
+    }
+
+    pub fn nut00_error(
+        status_code: u16,
+        reason: &'static str,
+        code: u32,
+        detail: &str,
+    ) -> Self {
+        let body = format!(
+            r#"{{"detail":"{}","code":{}}}"#,
+            json_escape(detail),
+            code
+        );
+        Self { status_code, reason, body }
+    }
+
+    pub fn to_wire_bytes(&self) -> Vec<u8> {
+        format!(
+            concat!(
+                "HTTP/1.1 {} {}\r\n",
+                "Content-Type: application/json\r\n",
+                "Access-Control-Allow-Origin: *\r\n",
+                "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n",
+                "Access-Control-Allow-Headers: Content-Type\r\n",
+                "Content-Length: {}\r\n",
+                "Connection: close\r\n\r\n{}"
+            ),
+            self.status_code, self.reason, self.body.len(), self.body
+        )
+        .into_bytes()
+    }
+}
+
+pub fn json_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '"' => out.push_str(r#"\""#),
+            '\\' => out.push_str(r#"\\"#),
+            '\n' => out.push_str(r#"\n"#),
+            '\r' => out.push_str(r#"\r"#),
+            '\t' => out.push_str(r#"\t"#),
+            c if c.is_control() => {
+                out.push_str(&format!(r#"\u{:04x}"#, c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn render_mint_info(config: &MintConfig) -> String {
+    let motd_field = match &config.motd {
+        Some(m) => format!(r#","motd":"{}""#, json_escape(m)),
+        None => String::new(),
+    };
+    format!(
+        concat!(
+            r#"{{"name":"{}","pubkey":"{}","version":"{}","#,
+            r#""description":"{}"{},"time":{},"max_array_length":{},"#,
+            r#""nuts":{{"4":{{"methods":[],"disabled":true}},"#,
+            r#""5":{{"methods":[],"disabled":true}},"#,
+            r#""7":{{"supported":true}},"12":{{"supported":true}}}}}}"#
+        ),
+        json_escape(&config.name),
+        json_escape(&config.pubkey),
+        json_escape(&config.version),
+        json_escape(&config.description),
+        motd_field,
+        unix_now(),
+        config.max_array_length,
+    )
+}
+
+/// Transport-agnostic HTTP router for the minimal Mint.
+pub fn handle_request(
+    config: &MintConfig,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> HttpResponse {
+    let clean_path = path.split('?').next().unwrap_or(path);
+    match (method, clean_path) {
+        ("OPTIONS", _) => HttpResponse {
+            status_code: 204,
+            reason: "No Content",
+            body: String::new(),
+        },
+        ("GET", "/health") => HttpResponse::ok_json(format!(
+            r#"{{"status":"ok","name":"{}","version":"{}"}}"#,
+            json_escape(&config.name),
+            json_escape(&config.version),
+        )),
+        ("GET", "/v1/info") => HttpResponse::ok_json(render_mint_info(config)),
+        ("GET", "/v1/keys") => {
+            let now = unix_now();
+            let items: Vec<String> = config
+                .keysets
+                .iter()
+                .filter(|k| k.active && !k.is_expired(now))
+                .map(|k| k.to_keys_json())
+                .collect();
+            HttpResponse::ok_json(format!(r#"{{"keysets":[{}]}}"#, items.join(",")))
+        }
+        ("GET", "/v1/keysets") => {
+            let items: Vec<String> = config
+                .keysets
+                .iter()
+                .map(|k| k.to_info_json())
+                .collect();
+            HttpResponse::ok_json(format!(r#"{{"keysets":[{}]}}"#, items.join(",")))
+        }
+        ("GET", p) if p.starts_with("/v1/keys/") => {
+            let requested_id = &p["/v1/keys/".len()..];
+            if requested_id.is_empty() || requested_id.contains('/') {
+                return HttpResponse::nut00_error(
+                    400,
+                    "Bad Request",
+                    12001,
+                    "keyset not found",
+                );
+            }
+            match config
+                .keysets
+                .iter()
+                .find(|k| k.id.eq_ignore_ascii_case(requested_id))
+            {
+                Some(ks) => HttpResponse::ok_json(format!(
+                    r#"{{"keysets":[{}]}}"#,
+                    ks.to_keys_json()
+                )),
+                None => HttpResponse::nut00_error(
+                    400,
+                    "Bad Request",
+                    12001,
+                    "keyset not found",
+                ),
+            }
+        }
+        ("POST", "/v1/swap") => {
+            let req: PostSwapRequest = match serde_json::from_slice(body) {
+                Ok(r) => r,
+                Err(_) => {
+                    return HttpResponse::nut00_error(
+                        400,
+                        "Bad Request",
+                        10000,
+                        "invalid swap JSON",
+                    );
+                }
+            };
+            match process_swap(config, &config.store, &req) {
+                Ok(resp) => HttpResponse::ok_json(
+                    serde_json::to_string(&resp).expect("serialize swap response"),
+                ),
+                Err(e) => HttpResponse::nut00_error(400, "Bad Request", e.code, &e.detail),
+            }
+        }
+        ("POST", "/v1/checkstate") => {
+            let req: CheckStateRequest = match serde_json::from_slice(body) {
+                Ok(r) => r,
+                Err(_) => {
+                    return HttpResponse::nut00_error(
+                        400,
+                        "Bad Request",
+                        10000,
+                        "invalid checkstate JSON",
+                    );
+                }
+            };
+            match process_checkstate(config, &config.store, &req) {
+                Ok(resp) => HttpResponse::ok_json(
+                    serde_json::to_string(&resp).expect("serialize checkstate"),
+                ),
+                Err(e) => HttpResponse::nut00_error(400, "Bad Request", e.code, &e.detail),
+            }
+        }
+        _ => HttpResponse::nut00_error(404, "Not Found", 10000, "route not found"),
+    }
+}
+----
+
+[source,rust,file="rust-mint-poc/src/main.rs"]
+----
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+
+use rust_mint_poc::http::handle_request;
+use rust_mint_poc::MintConfig;
+
+const MAX_BODY_BYTES: usize = 1024 * 1024;
+
+fn main() -> std::io::Result<()> {
+    let addr = std::env::var("MINT_ADDR")
+        .unwrap_or_else(|_| "127.0.0.1:3338".to_string());
+    let config = MintConfig::default();
+    let listener = TcpListener::bind(&addr)?;
+    eprintln!("rust-mint-poc listening on http://{addr}");
+
+    for stream in listener.incoming().flatten() {
+        let mut reader = BufReader::new(&stream);
+        let mut req_line = String::new();
+        if reader.read_line(&mut req_line).is_err() || req_line.is_empty() {
+            continue;
+        }
+        let mut content_length: usize = 0;
+        let mut hdr = String::new();
+        while reader.read_line(&mut hdr).map(|n| n > 2).unwrap_or(false) {
+            if let Some((k, v)) = hdr.split_once(':') {
+                if k.trim().eq_ignore_ascii_case("content-length") {
+                    content_length = v.trim().parse().unwrap_or(0);
+                }
+            }
+            hdr.clear();
+        }
+        let body_len = content_length.min(MAX_BODY_BYTES);
+        let mut body = vec![0u8; body_len];
+        if body_len > 0 && reader.read_exact(&mut body).is_err() {
+            continue;
+        }
+        let mut parts = req_line.split_whitespace();
+        let method = parts.next().unwrap_or("");
+        let path = parts.next().unwrap_or("/");
+        let resp = handle_request(&config, method, path, &body);
+        let mut writer = &stream;
+        let _ = writer.write_all(&resp.to_wire_bytes());
+    }
+    Ok(())
+}
+----
+
+==== TypeScript Wallet: `src/cbor.ts`, `src/swap.ts`, `src/mint.ts`, and `src/index.ts`
+
+On the wallet side, `src/cbor.ts` implements a 100% zero-dependency, browser-compatible RFC 8949 CBOR codec plus `cashuB` / `crawB` Token V4 encoders and decoders.
+It emits definite-length, untagged CBOR (matching the official vectors and `cashu-ts`), preserves leading UTF-8 BOM characters with `ignoreBOM: true`, strips trailing slashes on `m`, and defensively accepts indefinite-length containers on decode.
+
+First, we build the low-level CBOR encoder/decoder and `base64url` helpers:
+
+[source,typescript,file="ts-wallet-poc/src/cbor.ts"]
+----
+import { bytesToHex } from "./curve.js";
+import type { ProofDleq } from "./dhke.js";
+import type { KeyChain } from "./keyset.js";
+
+const TEXT_ENCODER = new TextEncoder();
+const TEXT_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+export type CborValue =
+  | null
+  | boolean
+  | number
+  | bigint
+  | string
+  | Uint8Array
+  | CborValue[]
+  | { [key: string]: CborValue };
+
+function hexToBytes(hex: string): Uint8Array {
+  if (hex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(hex)) {
+    throw new Error(`Invalid hex string: ${hex}`);
+  }
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function encodeHead(major: number, val: bigint, out: number[]): void {
+  const prefix = major << 5;
+  if (val < 24n) {
+    out.push(prefix | Number(val));
+  } else if (val <= 0xffn) {
+    out.push(prefix | 24, Number(val));
+  } else if (val <= 0xffffn) {
+    out.push(prefix | 25, Number((val >> 8n) & 0xffn), Number(val & 0xffn));
+  } else if (val <= 0xffffffffn) {
+    out.push(
+      prefix | 26,
+      Number((val >> 24n) & 0xffn),
+      Number((val >> 16n) & 0xffn),
+      Number((val >> 8n) & 0xffn),
+      Number(val & 0xffn)
+    );
+  } else {
+    out.push(prefix | 27);
+    for (let shift = 56n; shift >= 0n; shift -= 8n) {
+      out.push(Number((val >> shift) & 0xffn));
+    }
+  }
+}
+
+function encodeItem(val: CborValue, out: number[]): void {
+  if (val === null) {
+    out.push(0xf6);
+  } else if (typeof val === "boolean") {
+    out.push(val ? 0xf5 : 0xf4);
+  } else if (typeof val === "number" || typeof val === "bigint") {
+    if (typeof val === "number" && !Number.isInteger(val)) {
+      throw new Error(`CBOR encoder expects integer numbers, got: ${val}`);
+    }
+    const n = typeof val === "bigint" ? val : BigInt(val);
+    if (n >= 0n) encodeHead(0, n, out);
+    else encodeHead(1, -1n - n, out);
+  } else if (val instanceof Uint8Array) {
+    encodeHead(2, BigInt(val.length), out);
+    for (const b of val) out.push(b);
+  } else if (typeof val === "string") {
+    const bytes = TEXT_ENCODER.encode(val);
+    encodeHead(3, BigInt(bytes.length), out);
+    for (const b of bytes) out.push(b);
+  } else if (Array.isArray(val)) {
+    encodeHead(4, BigInt(val.length), out);
+    for (const item of val) encodeItem(item, out);
+  } else {
+    const entries = Object.entries(val);
+    encodeHead(5, BigInt(entries.length), out);
+    for (const [k, v] of entries) {
+      encodeItem(k, out);
+      encodeItem(v, out);
+    }
+  }
+}
+
+/** Encode a Token V4 subset value into definite-length RFC 8949 CBOR bytes. */
+export function encodeCbor(value: CborValue): Uint8Array {
+  const out: number[] = [];
+  encodeItem(value, out);
+  return new Uint8Array(out);
+}
+
+/** Decode RFC 8949 CBOR bytes (supporting definite and indefinite containers). */
+export function decodeCbor(bytes: Uint8Array): CborValue {
+  let pos = 0;
+
+  function readByte(): number {
+    if (pos >= bytes.length) throw new Error("Unexpected end of CBOR data");
+    const b = bytes[pos++];
+    if (b === undefined) throw new Error("Unexpected end of CBOR data");
+    return b;
+  }
+
+  function readBytes(len: number): Uint8Array {
+    if (pos + len > bytes.length) throw new Error("Unexpected end of CBOR data");
+    const slice = bytes.subarray(pos, pos + len);
+    pos += len;
+    return new Uint8Array(slice);
+  }
+
+  function readArg(info: number): bigint {
+    if (info < 24) return BigInt(info);
+    if (info === 24) return BigInt(readByte());
+    if (info === 25) {
+      const b = readBytes(2);
+      return BigInt(((b[0] ?? 0) << 8) | (b[1] ?? 0));
+    }
+    if (info === 26) {
+      const b = readBytes(4);
+      return (
+        (BigInt(b[0] ?? 0) << 24n) |
+        (BigInt(b[1] ?? 0) << 16n) |
+        (BigInt(b[2] ?? 0) << 8n) |
+        BigInt(b[3] ?? 0)
+      );
+    }
+    if (info === 27) {
+      const b = readBytes(8);
+      let acc = 0n;
+      for (const byte of b) acc = (acc << 8n) | BigInt(byte);
+      return acc;
+    }
+    throw new Error(`Unsupported CBOR additional info: ${info}`);
+  }
+
+  function readItem(depth = 0): CborValue {
+    if (depth > 64) {
+      throw new Error("CBOR nesting exceeds maximum depth");
+    }
+    const initial = readByte();
+    const major = initial >> 5;
+    const info = initial & 0x1f;
+
+    if (major === 0) {
+      const v = readArg(info);
+      return v <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(v) : v;
+    }
+    if (major === 1) {
+      const v = -1n - readArg(info);
+      return v >= BigInt(Number.MIN_SAFE_INTEGER) ? Number(v) : v;
+    }
+    if (major === 2) {
+      if (info === 31) {
+        const chunks: Uint8Array[] = [];
+        while (bytes[pos] !== 0xff) {
+          const hdr = bytes[pos];
+          if (hdr === undefined || (hdr >> 5) !== 2 || (hdr & 0x1f) === 31) {
+            throw new Error("Invalid definite byte chunk in indefinite string");
+          }
+          chunks.push(readItem(depth + 1) as Uint8Array);
+        }
+        pos++;
+        const total = chunks.reduce((s, c) => s + c.length, 0);
+        const merged = new Uint8Array(total);
+        let off = 0;
+        for (const c of chunks) {
+          merged.set(c, off);
+          off += c.length;
+        }
+        return merged;
+      }
+      return readBytes(Number(readArg(info)));
+    }
+    if (major === 3) {
+      if (info === 31) {
+        let text = "";
+        while (bytes[pos] !== 0xff) {
+          const hdr = bytes[pos];
+          if (hdr === undefined || (hdr >> 5) !== 3 || (hdr & 0x1f) === 31) {
+            throw new Error("Invalid definite text chunk in indefinite string");
+          }
+          text += readItem(depth + 1) as string;
+        }
+        pos++;
+        return text;
+      }
+      return TEXT_DECODER.decode(readBytes(Number(readArg(info))));
+    }
+    if (major === 4) {
+      const arr: CborValue[] = [];
+      if (info === 31) {
+        while (bytes[pos] !== 0xff) arr.push(readItem(depth + 1));
+        pos++;
+      } else {
+        const len = Number(readArg(info));
+        for (let i = 0; i < len; i++) arr.push(readItem(depth + 1));
+      }
+      return arr;
+    }
+    if (major === 5) {
+      const obj: { [key: string]: CborValue } = Object.create(null);
+      if (info === 31) {
+        while (bytes[pos] !== 0xff) {
+          const k = readItem(depth + 1);
+          const v = readItem(depth + 1);
+          if (typeof k === "string") obj[k] = v;
+        }
+        pos++;
+      } else {
+        const len = Number(readArg(info));
+        for (let i = 0; i < len; i++) {
+          const k = readItem(depth + 1);
+          const v = readItem(depth + 1);
+          if (typeof k === "string") obj[k] = v;
+        }
+      }
+      return obj;
+    }
+    if (major === 6) {
+      // Skip semantic tag header so tagged unknown extension fields decode cleanly.
+      readArg(info);
+      return readItem(depth + 1);
+    }
+    if (major === 7) {
+      if (info === 20) return false;
+      if (info === 21) return true;
+      if (info === 22 || info === 23) return null;
+      if (info < 24) return null; // unassigned simple value in unknown field
+      if (info === 24) {
+        readByte(); // 1-byte simple value
+        return null;
+      }
+      if (info === 25) {
+        readBytes(2); // float16 (ignored if in unknown field)
+        return null;
+      }
+      if (info === 26) {
+        readBytes(4); // float32 (ignored if in unknown field)
+        return null;
+      }
+      if (info === 27) {
+        readBytes(8); // float64 (ignored if in unknown field)
+        return null;
+      }
+    }
+    throw new Error(`Unsupported CBOR major=${major} info=${info}`);
+  }
+
+  const result = readItem();
+  if (pos !== bytes.length) {
+    throw new Error("Trailing bytes after CBOR payload");
+  }
+  return result;
+}
+
+export function encodeBase64Url(bytes: Uint8Array): string {
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+export function decodeBase64Url(input: string): Uint8Array {
+  const b64 = input.replace(/-/g, "+").replace(/_/g, "/");
+  const pad = b64.length % 4 === 0 ? "" : "=".repeat(4 - (b64.length % 4));
+  const bin = atob(b64 + pad);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+----
+
+Next, we append the `TokenV4` encoders (`cashuB` and `crawB`) and decoders to `src/cbor.ts`:
+
+[source,typescript,file="ts-wallet-poc/src/cbor.ts",mode="append"]
+----
+export interface TokenV4Proof {
+  amount: number;
+  id: string;
+  secret: string;
+  C: string;
+  dleq?: ProofDleq;
+  witness?: string;
+}
+
+export interface TokenV4 {
+  mint: string;
+  unit: string;
+  memo?: string;
+  proofs: TokenV4Proof[];
+}
+
+const CRAWB_PREFIX = new Uint8Array([0x63, 0x72, 0x61, 0x77, 0x42]); // "crawB"
+
+function validateKeysetIdBytes(bytes: Uint8Array): string {
+  const version = bytes[0];
+  if (version === 0x00 && bytes.length === 8) return bytesToHex(bytes);
+  if (version === 0x01 && (bytes.length === 8 || bytes.length === 33)) {
+    return bytesToHex(bytes);
+  }
+  throw new Error(`Invalid Token V4 keyset ID length/version: ${bytes.length}`);
+}
+
+function tokenToCborMap(token: TokenV4, useShortIds: boolean): CborValue {
+  if (token.proofs.length === 0) {
+    throw new Error("Token V4 must contain at least one proof");
+  }
+  const byId = new Map<string, TokenV4Proof[]>();
+  for (const p of token.proofs) {
+    const idNorm = p.id.toLowerCase();
+    const idHex =
+      useShortIds && idNorm.startsWith("01") && idNorm.length === 66
+        ? idNorm.slice(0, 16)
+        : idNorm;
+    const list = byId.get(idHex) ?? [];
+    list.push(p);
+    byId.set(idHex, list);
+  }
+  const groups: CborValue[] = [];
+  for (const [idHex, proofs] of byId) {
+    const idBytes = hexToBytes(idHex);
+    validateKeysetIdBytes(idBytes);
+    const cborProofs: CborValue[] = proofs.map((p) => {
+      const entry: { [key: string]: CborValue } = {
+        a: p.amount,
+        s: p.secret,
+        c: hexToBytes(p.C),
+      };
+      if (p.dleq !== undefined) {
+        entry["d"] = {
+          e: hexToBytes(p.dleq.e),
+          s: hexToBytes(p.dleq.s),
+          r: hexToBytes(p.dleq.r),
+        };
+      }
+      if (p.witness !== undefined) {
+        entry["w"] = p.witness;
+      }
+      return entry;
+    });
+    groups.push({ i: idBytes, p: cborProofs });
+  }
+  const root: { [key: string]: CborValue } = {
+    t: groups,
+    m: token.mint.replace(/\/+$/, ""),
+    u: token.unit,
+  };
+  if (token.memo !== undefined && token.memo.length > 0) {
+    root["d"] = token.memo;
+  }
+  return root;
+}
+
+function cborMapToToken(val: CborValue, keyChain?: KeyChain): TokenV4 {
+  if (!val || typeof val !== "object" || Array.isArray(val) || val instanceof Uint8Array) {
+    throw new Error("Token V4 CBOR root must be a map");
+  }
+  const mint = val["m"];
+  const unit = val["u"];
+  const groups = val["t"];
+  const memo = val["d"];
+  if (typeof mint !== "string" || typeof unit !== "string" || !Array.isArray(groups)) {
+    throw new Error("Token V4 missing required m, u, or t fields");
+  }
+  const proofs: TokenV4Proof[] = [];
+  for (const g of groups) {
+    if (!g || typeof g !== "object" || Array.isArray(g) || g instanceof Uint8Array) {
+      throw new Error("Invalid Token V4 keyset group");
+    }
+    const idBytes = g["i"];
+    const pArr = g["p"];
+    if (!(idBytes instanceof Uint8Array) || !Array.isArray(pArr)) {
+      throw new Error("Invalid Token V4 group i or p field");
+    }
+    let idHex = validateKeysetIdBytes(idBytes);
+    if (keyChain !== undefined) {
+      idHex = keyChain.resolveKeyset(idHex).id;
+    }
+    for (const item of pArr) {
+      if (!item || typeof item !== "object" || Array.isArray(item) || item instanceof Uint8Array) {
+        throw new Error("Invalid Token V4 proof entry");
+      }
+      const a = item["a"];
+      const s = item["s"];
+      const c = item["c"];
+      if (
+        typeof a !== "number" ||
+        !Number.isSafeInteger(a) ||
+        a <= 0 ||
+        typeof s !== "string" ||
+        !(c instanceof Uint8Array) ||
+        c.length !== 33
+      ) {
+        throw new Error("Invalid Token V4 proof a, s, or c field");
+      }
+      const proof: TokenV4Proof = {
+        amount: a,
+        id: idHex,
+        secret: s,
+        C: bytesToHex(c),
+      };
+      const d = item["d"];
+      if (d !== undefined && d !== null) {
+        if (typeof d !== "object" || Array.isArray(d) || d instanceof Uint8Array) {
+          throw new Error("Invalid Token V4 proof dleq");
+        }
+        const eB = d["e"];
+        const sB = d["s"];
+        const rB = d["r"];
+        if (!(eB instanceof Uint8Array) || !(sB instanceof Uint8Array) || !(rB instanceof Uint8Array)) {
+          throw new Error("Incomplete Token V4 proof dleq");
+        }
+        proof.dleq = {
+          e: bytesToHex(eB),
+          s: bytesToHex(sB),
+          r: bytesToHex(rB),
+        };
+      }
+      const w = item["w"];
+      if (typeof w === "string") {
+        proof.witness = w;
+      }
+      proofs.push(proof);
+    }
+  }
+  if (proofs.length === 0) {
+    throw new Error("Token V4 must contain at least one proof");
+  }
+  const token: TokenV4 = { mint: mint.replace(/\/+$/, ""), unit, proofs };
+  if (typeof memo === "string") token.memo = memo;
+  return token;
+}
+
+export function encodeTokenV4(token: TokenV4, useShortIds = true): string {
+  return "cashuB" + encodeBase64Url(encodeCbor(tokenToCborMap(token, useShortIds)));
+}
+
+export function decodeTokenV4(encoded: string, keyChain?: KeyChain): TokenV4 {
+  const stripped = encoded.trim().replace(/^cashu:/i, "");
+  if (!stripped.startsWith("cashuB")) {
+    throw new Error("Expected cashuB Token V4 prefix");
+  }
+  const cborBytes = decodeBase64Url(stripped.slice(6));
+  return cborMapToToken(decodeCbor(cborBytes), keyChain);
+}
+
+export function encodeTokenV4Binary(token: TokenV4, useShortIds = true): Uint8Array {
+  const cbor = encodeCbor(tokenToCborMap(token, useShortIds));
+  const out = new Uint8Array(CRAWB_PREFIX.length + cbor.length);
+  out.set(CRAWB_PREFIX, 0);
+  out.set(cbor, CRAWB_PREFIX.length);
+  return out;
+}
+
+export function decodeTokenV4Binary(bytes: Uint8Array, keyChain?: KeyChain): TokenV4 {
+  if (bytes.length <= CRAWB_PREFIX.length) {
+    throw new Error("Truncated crawB payload");
+  }
+  for (let i = 0; i < CRAWB_PREFIX.length; i++) {
+    if (bytes[i] !== CRAWB_PREFIX[i]) {
+      throw new Error("Expected crawB binary Token V4 prefix");
+    }
+  }
+  return cborMapToToken(decodeCbor(bytes.subarray(CRAWB_PREFIX.length)), keyChain);
+}
+----
+
+Next, we update `src/mint.ts` to support `POST /v1/swap` and `POST /v1/checkstate` (surfacing `NUT-00` `{detail, code}` errors clearly in `MintHttpError`), and implement fee-aware coin selection, swapping, sending, receiving, and state checking in `src/swap.ts`:
+
+[source,typescript,file="ts-wallet-poc/src/mint.ts"]
+----
+import type {
+  GetKeysResponse,
+  GetKeysetsResponse,
+  MintInfo,
+} from "./keyset.js";
+
+export type FetchFn = typeof fetch;
+
+export interface HealthResponse {
+  status: string;
+  name: string;
+  version: string;
+}
+
+export type MintInfoStub = MintInfo;
+
+export interface SwapInputProof {
+  amount: number;
+  id: string;
+  secret: string;
+  C: string;
+}
+
+export interface SwapOutputMessage {
+  amount: number;
+  id: string;
+  B_: string;
+}
+
+export interface SwapBlindSignature {
+  amount: number;
+  id: string;
+  C_: string;
+  dleq?: { e: string; s: string };
+}
+
+export interface PostSwapRequest {
+  inputs: SwapInputProof[];
+  outputs: SwapOutputMessage[];
+}
+
+export interface PostSwapResponse {
+  signatures: SwapBlindSignature[];
+}
+
+export interface CheckStateResponse {
+  states: Array<{
+    Y: string;
+    state: "UNSPENT" | "PENDING" | "SPENT";
+    witness: string | null;
+  }>;
+}
+
+export class MintHttpError extends Error {
+  readonly status: number;
+  readonly code?: number;
+  constructor(status: number, message: string, code?: number) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export class MintClient {
+  readonly mintUrl: string;
+  private readonly fetchFn: FetchFn;
+
+  constructor(mintUrl: string, fetchFn: FetchFn = fetch) {
+    this.mintUrl = mintUrl.replace(/\/+$/, "");
+    this.fetchFn = fetchFn;
+  }
+
+  private async requestJson<T>(
+    method: "GET" | "POST",
+    path: string,
+    body?: unknown
+  ): Promise<T> {
+    const init: RequestInit =
+      method === "POST"
+        ? {
+            method,
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          }
+        : { method };
+    const res = await this.fetchFn(`${this.mintUrl}${path}`, init);
+    if (!res.ok) {
+      let code: number | undefined;
+      let detail = `Mint HTTP ${res.status} on ${method} ${path}`;
+      try {
+        const err = (await res.json()) as { detail?: string; code?: number };
+        if (typeof err.detail === "string") detail = err.detail;
+        if (typeof err.code === "number") code = err.code;
+      } catch {
+        // non-JSON error body
+      }
+      throw new MintHttpError(res.status, detail, code);
+    }
+    return (await res.json()) as T;
+  }
+
+  async checkHealth(): Promise<HealthResponse> {
+    return this.requestJson<HealthResponse>("GET", "/health");
+  }
+
+  async getInfo(): Promise<MintInfo> {
+    return this.requestJson<MintInfo>("GET", "/v1/info");
+  }
+
+  async getKeys(): Promise<GetKeysResponse> {
+    return this.requestJson<GetKeysResponse>("GET", "/v1/keys");
+  }
+
+  async getKeysById(keysetId: string): Promise<GetKeysResponse> {
+    return this.requestJson<GetKeysResponse>(
+      "GET",
+      `/v1/keys/${encodeURIComponent(keysetId)}`
+    );
+  }
+
+  async getKeysets(): Promise<GetKeysetsResponse> {
+    return this.requestJson<GetKeysetsResponse>("GET", "/v1/keysets");
+  }
+
+  async postSwap(req: PostSwapRequest): Promise<PostSwapResponse> {
+    return this.requestJson<PostSwapResponse>("POST", "/v1/swap", req);
+  }
+
+  async checkState(ys: readonly string[]): Promise<CheckStateResponse> {
+    return this.requestJson<CheckStateResponse>("POST", "/v1/checkstate", {
+      Ys: ys,
+    });
+  }
+}
+----
+
+[source,typescript,file="ts-wallet-poc/src/swap.ts"]
+----
+import {
+  bytesToHex,
+  compressPoint,
+  decompressPoint,
+  hashSecretToCurve,
+  SECP256K1_N,
+} from "./curve.js";
+import {
+  blindMessage,
+  unblindSignature,
+  verifyDleq,
+  verifyProofDleq,
+} from "./dhke.js";
+import type { KeyChain } from "./keyset.js";
+import {
+  decodeTokenV4,
+  encodeTokenV4,
+  type TokenV4Proof,
+} from "./cbor.js";
+import type {
+  CheckStateResponse,
+  MintClient,
+  SwapInputProof,
+  SwapOutputMessage,
+} from "./mint.js";
+import { splitAmount } from "./model.js";
+
+function randomBytes32(): Uint8Array {
+  const buf = new Uint8Array(32);
+  crypto.getRandomValues(buf);
+  return buf;
+}
+
+function randomScalar(): bigint {
+  while (true) {
+    const k = BigInt("0x" + bytesToHex(randomBytes32()));
+    if (k > 0n && k < SECP256K1_N) return k;
+  }
+}
+
+/**
+ * Fee-aware coin selection: rejects duplicate secrets, filters to eligible
+ * (unexpired, matching-unit) proofs, checks for a zero-fee exact single-proof
+ * match, then drains inactive keysets first and smallest-first while
+ * recomputing `fee(selected)` after every added proof.
+ */
+export function selectProofsForAmount(
+  proofs: readonly TokenV4Proof[],
+  targetAmount: number,
+  keyChain: KeyChain,
+  unit = "sat",
+  nowUnix = Math.floor(Date.now() / 1000)
+): { selected: TokenV4Proof[]; remaining: TokenV4Proof[]; fee: number } {
+  if (!Number.isSafeInteger(targetAmount) || targetAmount <= 0) {
+    throw new Error(`Target amount must be a positive integer: ${targetAmount}`);
+  }
+  const seenSecrets = new Set<string>();
+  for (const p of proofs) {
+    if (seenSecrets.has(p.secret)) {
+      throw new Error("Duplicate proof secret in wallet set");
+    }
+    seenSecrets.add(p.secret);
+  }
+
+  const lowerUnit = unit.toLowerCase();
+  const eligible = proofs
+    .map((proof, idx) => ({
+      proof,
+      idx,
+      ks: keyChain.resolveKeyset(proof.id),
+    }))
+    .filter(
+      ({ ks }) =>
+        ks.unit === lowerUnit &&
+        (ks.final_expiry === null || ks.final_expiry > nowUnix)
+    );
+
+  const exactFree = eligible.find(
+    ({ proof, ks }) => proof.amount === targetAmount && ks.input_fee_ppk === 0
+  );
+  if (exactFree) {
+    return {
+      selected: [exactFree.proof],
+      remaining: proofs.filter((_, i) => i !== exactFree.idx),
+      fee: 0,
+    };
+  }
+
+  eligible.sort((a, b) => {
+    if (a.ks.active !== b.ks.active) return a.ks.active ? 1 : -1;
+    return a.proof.amount - b.proof.amount;
+  });
+
+  const selected: TokenV4Proof[] = [];
+  const chosenIdx = new Set<number>();
+  let total = 0;
+  let fee = 0;
+
+  for (const item of eligible) {
+    selected.push(item.proof);
+    chosenIdx.add(item.idx);
+    total += item.proof.amount;
+    fee = keyChain.feeForProofIds(selected.map((p) => p.id));
+    if (total >= targetAmount + fee) {
+      const remaining = proofs.filter((_, i) => !chosenIdx.has(i));
+      return { selected, remaining, fee };
+    }
+  }
+
+  throw new Error(
+    `Insufficient funds: have ${total}, need ${targetAmount} + ${fee} fee`
+  );
+}
+
+/**
+ * Execute a NUT-03 blind swap: strips `dleq` from inputs (NUT-12), sorts
+ * outputs ascending (NUT-03), verifies returned DLEQ proofs, and unblinds.
+ */
+export async function swapProofs(
+  client: MintClient,
+  keyChain: KeyChain,
+  inputs: readonly TokenV4Proof[],
+  outputAmounts: readonly number[],
+  unit = "sat"
+): Promise<TokenV4Proof[]> {
+  const active = keyChain.getActiveKeyset(unit);
+  if (!active) {
+    throw new Error(`No active unexpired keyset for unit ${unit}`);
+  }
+  const sortedAmounts = [...outputAmounts].sort((a, b) => a - b);
+  const secrets: string[] = [];
+  const factors: bigint[] = [];
+  const blindedPoints: ReturnType<typeof blindMessage>[] = [];
+  const outputs: SwapOutputMessage[] = [];
+  const encoder = new TextEncoder();
+
+  for (const amount of sortedAmounts) {
+    const secret = bytesToHex(randomBytes32());
+    const r = randomScalar();
+    const B_ = blindMessage(encoder.encode(secret), r);
+    secrets.push(secret);
+    factors.push(r);
+    blindedPoints.push(B_);
+    outputs.push({ amount, id: active.id, B_: compressPoint(B_) });
+  }
+
+  // Strip `dleq` and wallet-only fields before sending inputs to the Mint.
+  const wireInputs: SwapInputProof[] = inputs.map((p) => ({
+    amount: p.amount,
+    id: keyChain.resolveKeyset(p.id).id,
+    secret: p.secret,
+    C: p.C,
+  }));
+
+  const { signatures } = await client.postSwap({
+    inputs: wireInputs,
+    outputs,
+  });
+  if (signatures.length !== outputs.length) {
+    throw new Error("Mint returned mismatched signature count");
+  }
+
+  const fresh: TokenV4Proof[] = [];
+  for (let i = 0; i < signatures.length; i++) {
+    const sig = signatures[i];
+    const out = outputs[i];
+    const secret = secrets[i];
+    const r = factors[i];
+    const bPt = blindedPoints[i];
+    if (!sig || !out || secret === undefined || r === undefined || !bPt) {
+      throw new Error("Missing swap output state");
+    }
+    if (sig.amount !== out.amount || sig.id.toLowerCase() !== active.id) {
+      throw new Error("Mint returned signature for unexpected amount or keyset");
+    }
+    const pubHex = active.keys[String(sig.amount)];
+    if (!pubHex) {
+      throw new Error(`Missing Mint pubkey for amount ${sig.amount}`);
+    }
+    const K = decompressPoint(pubHex);
+    const C_ = decompressPoint(sig.C_);
+    if (sig.dleq) {
+      if (!verifyDleq(bPt, C_, sig.dleq, K)) {
+        throw new Error(`Mint DLEQ verification failed for output ${i}`);
+      }
+    }
+    const C = unblindSignature(C_, r, K);
+    const proof: TokenV4Proof = {
+      amount: sig.amount,
+      id: active.id,
+      secret,
+      C: compressPoint(C),
+    };
+    if (sig.dleq) {
+      proof.dleq = {
+        e: sig.dleq.e,
+        s: sig.dleq.s,
+        r: r.toString(16).padStart(64, "0"),
+      };
+    }
+    fresh.push(proof);
+  }
+  return fresh;
+}
+
+/** Send `amount` by exact match or fee-aware swap, returning a `cashuB` token. */
+export async function sendTokens(
+  client: MintClient,
+  keyChain: KeyChain,
+  walletProofs: readonly TokenV4Proof[],
+  amount: number,
+  unit = "sat",
+  memo?: string
+): Promise<{ token: string; keep: TokenV4Proof[] }> {
+  const { selected, remaining, fee } = selectProofsForAmount(
+    walletProofs,
+    amount,
+    keyChain,
+    unit
+  );
+  const selectedSum = selected.reduce((s, p) => s + p.amount, 0);
+  if (selectedSum === amount && fee === 0) {
+    const token = encodeTokenV4({
+      mint: client.mintUrl,
+      unit,
+      memo,
+      proofs: selected,
+    });
+    return { token, keep: remaining };
+  }
+  const changeAmount = selectedSum - amount - fee;
+  const sendSplit = splitAmount(amount);
+  const changeSplit = splitAmount(changeAmount);
+  const fresh = await swapProofs(
+    client,
+    keyChain,
+    selected,
+    [...sendSplit, ...changeSplit],
+    unit
+  );
+  // Partition fresh outputs into send vs. change matching sendSplit counts.
+  const need = new Map<number, number>();
+  for (const a of sendSplit) need.set(a, (need.get(a) ?? 0) + 1);
+  const toSend: TokenV4Proof[] = [];
+  const change: TokenV4Proof[] = [];
+  for (const p of fresh) {
+    const left = need.get(p.amount) ?? 0;
+    if (left > 0) {
+      toSend.push(p);
+      need.set(p.amount, left - 1);
+    } else {
+      change.push(p);
+    }
+  }
+  const token = encodeTokenV4({
+    mint: client.mintUrl,
+    unit,
+    memo,
+    proofs: toSend,
+  });
+  return { token, keep: [...remaining, ...change] };
+}
+
+/** Decode a `cashuB` token, verify its Mint URL and any offline DLEQ, then swap. */
+export async function receiveToken(
+  client: MintClient,
+  keyChain: KeyChain,
+  encoded: string
+): Promise<TokenV4Proof[]> {
+  const decoded = decodeTokenV4(encoded, keyChain);
+  if (decoded.mint !== client.mintUrl) {
+    throw new Error(
+      `Token mint ${decoded.mint} does not match client ${client.mintUrl}`
+    );
+  }
+  // NUT-12: verify any included offline DLEQ before contacting the Mint.
+  for (const proof of decoded.proofs) {
+    if (proof.dleq !== undefined) {
+      const ks = keyChain.resolveKeyset(proof.id);
+      const pubHex = ks.keys[String(proof.amount)];
+      if (!pubHex) {
+        throw new Error(`Missing Mint pubkey for amount ${proof.amount}`);
+      }
+      const K = decompressPoint(pubHex);
+      const C = decompressPoint(proof.C);
+      const secretBytes = new TextEncoder().encode(proof.secret);
+      if (!verifyProofDleq(secretBytes, C, proof.dleq, K)) {
+        throw new Error("Incoming token failed NUT-12 offline DLEQ verification");
+      }
+    }
+  }
+  const total = decoded.proofs.reduce((s, p) => s + p.amount, 0);
+  const fee = keyChain.feeForProofIds(decoded.proofs.map((p) => p.id));
+  if (total <= fee) {
+    throw new Error(`Token value ${total} does not cover receive fee ${fee}`);
+  }
+  return swapProofs(
+    client,
+    keyChain,
+    decoded.proofs,
+    splitAmount(total - fee),
+    decoded.unit
+  );
+}
+
+/** Query NUT-07 proof states by computing `Y = hash_to_curve(secret)` locally. */
+export async function checkProofsStates(
+  client: MintClient,
+  proofs: readonly TokenV4Proof[]
+): Promise<CheckStateResponse> {
+  const ys = proofs.map((p) => compressPoint(hashSecretToCurve(p.secret)));
+  return client.checkState(ys);
+}
+----
+
+[source,typescript,file="ts-wallet-poc/src/index.ts",mode="append"]
+----
+export {
+  MintHttpError,
+  type SwapInputProof,
+  type SwapOutputMessage,
+  type SwapBlindSignature,
+  type PostSwapRequest,
+  type PostSwapResponse,
+  type CheckStateResponse,
+} from "./mint.js";
+
+export {
+  type CborValue,
+  type TokenV4Proof,
+  type TokenV4,
+  encodeCbor,
+  decodeCbor,
+  encodeBase64Url,
+  decodeBase64Url,
+  encodeTokenV4,
+  decodeTokenV4,
+  encodeTokenV4Binary,
+  decodeTokenV4Binary,
+} from "./cbor.js";
+
+export {
+  selectProofsForAmount,
+  swapProofs,
+  sendTokens,
+  receiveToken,
+  checkProofsStates,
+} from "./swap.js";
+----
+
+=== Hands-On Exercises
+
+1. **Dissecting a `crawB` header:** Look at the first 10 bytes of the official `crawB` vector: `63 72 61 77 42 a4 61 74 81 a2`. Decode the first five bytes as ASCII, then decode `0xa4` (`10100100` in binary, where CBOR splits the initial byte into a 3-bit major type and a 5-bit length; major type `4` is an array and `5` is a map). What CBOR container does `0xa4` begin, how many entries does it hold, and what do `61 74` and `81` encode?
+2. **Swap error-code diagnosis:** A Mint has an active `sat` keyset charging `100 ppk`. Alice submits two valid `4`-sat inputs (total `8` sats) and requests outputs `[4, 4]`. Which error code does the Mint return, and why? What error code does it return if she instead requests outputs `[1, 2, 4]` where the `1`-sat and `2`-sat outputs accidentally reuse the exact same `B_` point?
+3. **Check-then-act race:** Suppose a Mint checks `SELECT state FROM proofs WHERE y = ?` in one transaction, signs outputs, and then inserts `SPENT` (with a `UNIQUE(y)` constraint) in a second transaction without a `PENDING` reservation in between. Explain how two concurrent swaps on the same `Y` can both pass the initial read, and compare what happens when signatures are returned *before* the final commit versus *after* the final commit.
+4. **Inactive-keyset rotation (coding):** Using `MintConfig::rotate_keyset` in `rust-mint-poc`, write a test that issues proofs on the initial keyset, rotates to a second active keyset, and verifies that (a) swapping the *inactive*-keyset proofs into outputs on the *new* active keyset returns `Ok`, while (b) requesting outputs on the *inactive* keyset returns a `SwapError` with `code == 12002`.
+
+include::snippets/quiz-ch06.adoc[]
+
+=== What Comes Next
+
+Our Mint can now swap proofs, track spent `Y` points in SQLite, and answer `NUT-07` state queries, while our wallet encodes and decodes compact `cashuB`/`crawB` tokens and selects coins with exact integer fees.
+Right now, however, our Mint's initial proofs only exist inside unit tests.
+In <<ch07_minting_and_melting>>, we cover Lightning mint and melt quotes (`NUT-04`, `NUT-05`, `NUT-23` BOLT11, `NUT-25` BOLT12), quote-locking signatures (`NUT-20`), overpaid fee return via blank outputs (`NUT-08`), and implement BOLT11 minting and melting against a fake Lightning backend in our PoC.

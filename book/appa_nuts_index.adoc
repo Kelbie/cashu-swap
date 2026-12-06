@@ -1,0 +1,214 @@
+[appendix]
+[[appa_nuts_index]]
+== NUTs Specification Index
+
+This appendix cross-references all 31 merged specification documents in `cashubtc/nuts` (`NUT-00` through `NUT-30`)—plus the active draft v3 and Proof of Liabilities proposals discussed in Chapters 12–14—against the chapters where each is taught and the Book-as-Source-of-Truth proof-of-concept modules where it is implemented.
+
+Unless noted otherwise, `.rs` modules live in `generated/ch14/rust-mint-poc/src/` and `.ts` modules live in `generated/ch14/ts-wallet-poc/src/` (extracted directly from the chapter listings by `./tools/verify-book-code.sh`; see <<appb_minimal_poc_architecture>> for the full architecture and test map). <<ch03_cryptographic_foundations>> implements real `secp256k1` point arithmetic and `NUT-00` `hash_to_curve` directly (`curve.rs` / `curve.ts`). The *README Title* column preserves `cashubtc/nuts/README.md` wording and casing verbatim.
+
+=== Mandatory Specifications (`NUT-00`–`NUT-06`)
+
+Wallets and Mints **MUST** implement all seven mandatory specifications.
+
+[cols="1,3,2,3",options="header"]
+|===
+| NUT | README Title | Chapters | PoC Modules
+
+| `NUT-00`
+| Cryptography and Models
+| <<ch02_how_cashu_works,Ch. 2>>, <<ch03_cryptographic_foundations,Ch. 3>>, <<ch04_blind_signatures,Ch. 4>>, <<ch06_tokens_and_swaps,Ch. 6>>
+| `curve.rs`, `dhke.rs`, `model.rs`, `curve.ts`, `dhke.ts`, `model.ts`, `cbor.ts`
+
+| `NUT-01`
+| Mint public keys
+| <<ch05_keysets_and_mints,Ch. 5>>
+| `keyset.rs`, `http.rs`, `keyset.ts`, `mint.ts`
+
+| `NUT-02`
+| Keysets and fees
+| <<ch05_keysets_and_mints,Ch. 5>>, <<ch06_tokens_and_swaps,Ch. 6>>
+| `keyset.rs`, `keyset.ts`
+
+| `NUT-03`
+| Swapping tokens
+| <<ch06_tokens_and_swaps,Ch. 6>>, <<ch14_security_and_applications,Ch. 14>>
+| `swap.rs`, `store.rs`, `swap.ts`
+
+| `NUT-04`
+| Minting tokens
+| <<ch07_minting_and_melting,Ch. 7>>, <<ch14_security_and_applications,Ch. 14>>
+| `quotes.rs`, `http.rs`, `store.rs`, `quotes.ts`, `mint.ts` (simulated backend)
+
+| `NUT-05`
+| Melting tokens
+| <<ch07_minting_and_melting,Ch. 7>>, <<ch11_authentication_and_ops,Ch. 11>>
+| `quotes.rs`, `http.rs`, `store.rs`, `quotes.ts`, `mint.ts` (simulated backend)
+
+| `NUT-06`
+| Mint info
+| <<ch01_intro,Ch. 1>>, <<ch05_keysets_and_mints,Ch. 5>>
+| `lib.rs`, `http.rs`, `mint.ts`, `wallet.ts`
+|===
+
+=== Optional Specifications (`NUT-07`–`NUT-30`)
+
+Wallets and Mints **CAN** implement optional specifications; Mints advertise supported capabilities in `GET /v1/info` (`NUT-06`).
+
+[cols="1,3,2,3",options="header"]
+|===
+| NUT | README Title | Chapters | PoC Modules
+
+| `NUT-07`
+| Token state check
+| <<ch06_tokens_and_swaps,Ch. 6>>, <<ch08_wallets_and_recovery,Ch. 8>>, <<ch14_security_and_applications,Ch. 14>>
+| `swap.rs`, `store.rs`, `swap.ts`
+
+| `NUT-08`
+| Overpaid Lightning fees
+| <<ch07_minting_and_melting,Ch. 7>>
+| `quotes.rs`, `quotes.ts`
+
+| `NUT-09`
+| Signature restore
+| <<ch08_wallets_and_recovery,Ch. 8>>
+| `restore.rs`, `http.rs`, `store.rs`, `nut13.ts`
+
+| `NUT-10`
+| Spending conditions
+| <<ch09_spending_conditions,Ch. 9>>, <<ch13_v3_nutroot_and_blinding,Ch. 13>>, <<ch14_security_and_applications,Ch. 14>>
+| `conditions.rs`, `nutroot.rs`, `conditions.ts`, `nutroot.ts`, `http402.ts`
+
+| `NUT-11`
+| Pay-To-Pubkey (P2PK)
+| <<ch09_spending_conditions,Ch. 9>>, <<ch14_security_and_applications,Ch. 14>>
+| `conditions.rs`, `conditions.ts`
+
+| `NUT-12`
+| DLEQ proofs
+| <<ch04_blind_signatures,Ch. 4>>, <<ch06_tokens_and_swaps,Ch. 6>>, <<ch14_security_and_applications,Ch. 14>>
+| `dhke.rs`, `dhke.ts`, `http402.ts`
+
+| `NUT-13`
+| Deterministic secrets
+| <<ch08_wallets_and_recovery,Ch. 8>>
+| `nut13.ts` (wallet-side BIP-32/HMAC-SHA256)
+
+| `NUT-14`
+| Hashed Timelock Contracts (HTLCs)
+| <<ch09_spending_conditions,Ch. 9>>, <<ch14_security_and_applications,Ch. 14>>
+| `conditions.rs`, `conditions.ts`
+
+| `NUT-15`
+| Partial multi-path payments (MPP)
+| <<ch10_payment_requests_and_transport,Ch. 10>>, <<ch14_security_and_applications,Ch. 14>>
+| `mpp.rs`, `quotes.rs`, `payment_request.ts`
+
+| `NUT-16`
+| Animated QR codes
+| Listed for completeness
+| Reference only (not implemented in PoC)
+
+| `NUT-17`
+| WebSocket subscriptions
+| <<ch10_payment_requests_and_transport,Ch. 10>>, <<ch14_security_and_applications,Ch. 14>>
+| `ws.rs` (standalone module), `payment_request.ts`
+
+| `NUT-18`
+| Payment requests
+| <<ch10_payment_requests_and_transport,Ch. 10>>, <<ch14_security_and_applications,Ch. 14>>
+| `payment_request.ts`, `http402.ts`
+
+| `NUT-19`
+| Cached Responses
+| <<ch10_payment_requests_and_transport,Ch. 10>>
+| `cache.rs` (standalone module)
+
+| `NUT-20`
+| Signature on Mint Quote
+| <<ch07_minting_and_melting,Ch. 7>>, <<ch14_security_and_applications,Ch. 14>>
+| `quotes.rs`, `quotes.ts`
+
+| `NUT-21`
+| Clear authentication
+| <<ch11_authentication_and_ops,Ch. 11>>, <<ch14_security_and_applications,Ch. 14>>
+| `auth.rs` (standalone module), `auth.ts`
+
+| `NUT-22`
+| Blind authentication
+| <<ch11_authentication_and_ops,Ch. 11>>, <<ch14_security_and_applications,Ch. 14>>
+| `auth.rs`, `signatory.rs`, `auth.ts`
+
+| `NUT-23`
+| Payment Method: BOLT11
+| <<ch07_minting_and_melting,Ch. 7>>
+| `quotes.rs`, `http.rs`, `quotes.ts`, `mint.ts` (simulated backend)
+
+| `NUT-24`
+| HTTP 402 Payment Required
+| <<ch14_security_and_applications,Ch. 14>>
+| `http402.ts` + live HTTP `402` harmony test (`code/book-tests/ch14/harmony/`)
+
+| `NUT-25`
+| Payment Method: BOLT12
+| <<ch07_minting_and_melting,Ch. 7>>
+| Conceptual coverage (reusable Lightning offers)
+
+| `NUT-26`
+| Payment Request Bech32m Encoding
+| <<ch10_payment_requests_and_transport,Ch. 10>>, <<ch14_security_and_applications,Ch. 14>>
+| `payment_request.ts`, `http402.ts`
+
+| `NUT-27`
+| Nostr Mint Backup
+| <<ch14_security_and_applications,Ch. 14>>
+| Conceptual coverage (Nostr Mint list backup)
+
+| `NUT-28`
+| Pay to Blinded Key (P2BK)
+| <<ch13_v3_nutroot_and_blinding,Ch. 13>>, <<ch14_security_and_applications,Ch. 14>>
+| `nutroot.rs`, `nutroot.ts` (slot blinding), `http402.ts` (`stripProofMetadata`)
+
+| `NUT-29`
+| Batched Mint
+| Listed for completeness
+| Reference only (not implemented in PoC)
+
+| `NUT-30`
+| Payment Method: Onchain
+| <<ch14_security_and_applications,Ch. 14>>
+| Conceptual coverage (`fee_index` security analysis; draft `fee_index` helper in `v3_transcript.rs`/`.ts`; no onchain backend)
+|===
+
+=== Draft Proposals Covered in This Book
+
+The proposals below are **not merged** in the `cashubtc/nuts` snapshot used for this book (`8f83a97`) and are labeled as drafts in their respective chapters.
+
+[cols="2,3,2,2",options="header"]
+|===
+| Proposal | Scope | Chapters | PoC Modules
+
+| `cashubtc/nuts#443` (Draft Keysets v3)
+| BLS12-381 blind signatures, v3 Keyset IDs (`02` prefix), canonical TLV transcripts, Nutroot Merkle trees, and v3-adapted P2BK slot blinding.
+| <<ch12_v3_bls_and_transcripts,Ch. 12>>, <<ch13_v3_nutroot_and_blinding,Ch. 13>>
+| `v3_transcript.rs`, `v3_transcript.ts`, `nutroot.rs`, `nutroot.ts`
+
+| `cashubtc/nuts#445` (Transactions)
+| Unified `POST /v1/transaction` container binding inputs and outputs under one TLV transcript.
+| <<ch12_v3_bls_and_transcripts,Ch. 12>>
+| `v3_transcript.rs`, `v3_transcript.ts` (transcript helpers; no `/v1/transaction` HTTP route)
+
+| `cashubtc/nuts#464` (`nutspA`)
+| Multi-party signing package format and leaf-bound `Cashu_NutrootScript` digest.
+| <<ch13_v3_nutroot_and_blinding,Ch. 13>>
+| `nutroot.rs` (`script_digest`), `nutroot.ts` (`scriptDigest` + `nutspA` codec)
+
+| `cashubtc/nuts#388` & `#451` (PoL)
+| Proof of Liabilities sum-MMR epoch manifests (draft PR `#388`) and transparency logs with signed receipts (open issue `#451`).
+| <<ch14_security_and_applications,Ch. 14>>
+| Conceptual analysis
+
+| `cashubtc/nuts#498` (`NUT-24` Fees)
+| Aligning `NUT-24` HTTP 402 face-value checks with `NUT-18` net-of-input-fee semantics.
+| <<ch14_security_and_applications,Ch. 14>>
+| `http402.ts` (`feePpkByKeyset` server policy)
+|===

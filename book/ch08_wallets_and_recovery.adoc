@@ -1,0 +1,1448 @@
+[[ch08_wallets_and_recovery]]
+== Deterministic Wallets, Counters, and Recovery
+
+In Chapters 06 and 07, every mint, swap, and melt change Alice executed generated fresh random secrets `x` (called `secret` on the wire) and blinding factors `r`.
+That works until Alice's phone breaks or gets wiped.
+Because Cashu proofs are bearer instruments with no public blockchain, losing those random secrets loses every satoshi immediately: the Mint does not hold an account balance for her, and it cannot tell her which proofs belong to her.
+
+This chapter solves catastrophic wallet loss without sacrificing blindness.
+Using **NUT-13** (deterministic secret derivation) and **NUT-09** (signature restore), a wallet derives every `(x, r)` pair from a 12-word recovery phrase and a per-keyset counter.
+If Alice's phone dies, a fresh wallet with the same 12 words re-derives the exact same blinded messages `B_`, asks the Mint for any signatures it previously issued on those `B_` points, unblinds them back into valid proofs, and filters out the ones already spent via **NUT-07**.
+
+=== The Two-Part Recovery Contract
+
+Deterministic recovery splits responsibility between the wallet and the Mint (<<fig_ch08_recovery_pipeline>>):
+
+* **The wallet** replaces random number generation with a deterministic **Key Derivation Function (KDF)**. Given a master seed, a keyset ID, and a counter `+0, 1, 2, ...+`, it always produces the same `(secret, r)` pair—and therefore the same blinded point `B_[i] = hash_to_curve(secret[i]) + r[i] * G`.
+* **The Mint** keeps an archive of every blind signature it ever issued, indexed by `B_`. When a wallet calls `POST /v1/restore` with a batch of `B_` points, the Mint returns the matching signatures, paired with the echoed request outputs.
+
+The Mint still never learns Alice's seed, never learns `r`, and cannot unblind `C_` into `C`.
+During normal day-to-day spending, her proofs remain unlinkable.
+The privacy cost appears only when she actually runs a restore scan (covered in <<ch08_privacy_scaling>>).
+
+[[fig_ch08_recovery_pipeline]]
+.End-to-end deterministic recovery pipeline across NUT-13, NUT-09, and NUT-07
+image::images/ch08-recovery-pipeline.svg[End-to-end deterministic recovery pipeline,width=100%]
+
+=== From 12 Words to a 64-Byte Seed
+
+Humans are bad at copying 64 random bytes of hex, so wallets encode backup randomness (entropy) as a 12-word (or 24-word) **BIP-39 mnemonic**.
+Cryptographic functions, however, need fixed-length uniform bytes rather than English words.
+BIP-39 bridges the two with a password-stretching function (`PBKDF2-HMAC-SHA512`) that runs 2,048 rounds over the mnemonic and a *salt* (`"mnemonic" + optional_passphrase`) to produce a **64-byte binary seed**:
+
+* The 2,048 rounds slow down brute-force guessing if an attacker steals a passphrase-protected backup.
+* The optional passphrase acts like a 13th secret word; a wallet restoring from a mnemonic must reproduce the exact passphrase used at issuance, or it will derive a completely different seed.
+* Both strings are NFKD-normalized and then UTF-8 encoded so accented characters produce identical bytes on every operating system.
+
+Every `NUT-13` derivation function takes that 64-byte BIP-39 seed as its root input; our PoC KDF rejects any seed length other than 64 bytes.
+
+=== Deterministic Derivation (`NUT-13`): V2 and V1
+
+A wallet inspects the version byte of the keyset ID (`NUT-02`, <<ch05_keysets_and_mints>>) to choose the derivation algorithm (<<fig_ch08_v2_vs_v1>>):
+
+* Version 2 (`+01...+`, 66-character hex / 33 bytes): uses **HMAC-SHA256** over the full 33-byte keyset ID.
+* Version 1 (`+00...+`, 16-character hex): uses **BIP-32** hierarchical key derivation (deprecated for new keysets, still required to restore older `00` keysets).
+
+[[fig_ch08_v2_vs_v1]]
+.NUT-13 derivation dispatch: V2 HMAC-SHA256 versus legacy V1 BIP-32
+image::images/ch08-nut13-v2-vs-v1.svg[NUT-13 V2 HMAC-SHA256 vs V1 BIP-32,width=100%]
+
+[NOTE]
+====
+Early drafts of `NUT-13` V2 asked wallets to try *both* HMAC-SHA256 and BIP-32 when restoring `01` keysets.
+That dual-scan rule was removed from the specification: `01` keysets use HMAC-SHA256 exclusively, and `00` keysets use BIP-32 exclusively.
+====
+
+==== V2 Derivation (`+01...+` Keysets): HMAC-SHA256 KDF
+
+Think of `HMAC-SHA256(key, label)` as a keyed cryptographic blender: it mixes your secret 64-byte seed with a public label to produce 32 repeatable but unguessable bytes.
+Change a single bit of the label—the keyset ID, the counter, or the output type—and the blender outputs a completely unrelated 32-byte value.
+
+For any modern V2 keyset, `NUT-13` builds a fixed-layout 63-byte label beginning with a 21-byte **domain separation tag (DST)** (`"Cashu_KDF_HMAC_SHA256"`—prepended so the same seed can never accidentally produce identical keys for a different protocol), followed by the full 33-byte keyset ID, the counter encoded as an 8-byte unsigned big-endian integer (`uint64_be`), and a 1-byte `type_byte` so one counter yields two independent outputs:
+
+[source,text]
+----
+// Fixed-layout message for NUT-13 V2 HMAC-SHA256 (63 bytes):
+//   21 ASCII bytes DST
+//   || 33 raw bytes keyset_id (0x01 || 32-byte hash)
+//   || 8 bytes uint64_be(counter)
+//   || 1 byte type_byte (0x00 = secret, 0x01 = blinding factor r)
+msg(type_byte) = "Cashu_KDF_HMAC_SHA256"
+               || keyset_id_bytes
+               || uint64_be(counter)
+               || type_byte
+----
+
+* **Secret (`type_byte = 0x00`):** Compute `secret_bytes = HMAC-SHA256(seed, msg(0x00))`. Encode all 32 bytes as a 64-character lowercase hex string `secret`. Because `secret` is a text string rather than an elliptic-curve scalar, do *not* reduce it modulo the curve order `n`. When blinding, feed the 64 UTF-8 bytes of that hex string into `hash_to_curve(secret)`—not the raw 32 bytes.
+* **Blinding factor (`type_byte = 0x01`):** Interpret the 32-byte `HMAC-SHA256(seed, msg(0x01))` output as a big-endian integer `r_raw`. Because a secp256k1 scalar must satisfy `+1 <= r < n+`, reduce `r_raw` modulo `n`. Because `n` is more than half of `2^256` (`2^256 < 2 * n`), at most a single subtraction (`+r = r_raw >= n ? r_raw - n : r_raw+`) brings `r_raw` into range. If `r == 0`, reject the counter rather than sending an unblinded point `B_ = Y` (since `0 * G` adds nothing, leaving `Y` unmasked).
+
+Why did `NUT-13` switch from BIP-32 to `HMAC-SHA256` for V2 keysets? Three engineering reasons drove the designfootnote:[`cashubtc/nuts#182` (introducing V2 `HMAC-SHA256` deterministic derivation for `01` keysets).]:
+
+1. No keyset-ID collisions: feeding all 33 keyset ID bytes into the HMAC eliminates V1's 31-bit integer truncation collisions.
+2. No 31-bit counter cap: the wire format encodes the counter as an unsigned 64-bit integer instead of a 31-bit BIP-32 index (our TypeScript PoC accepts `number`, so it caps at `2^53 - 1`).
+3. Single-step simplicity: deriving each `(secret, r)` pair requires only two `HMAC-SHA256` calls instead of walking a five-level BIP-32 tree with elliptic-curve point multiplication at unhardened leaves.
+
+===== Official V2 Test Vector (`+tests/13-tests.md+`)
+
+Using the official test mnemonic (empty passphrase):
+
+[source,text]
+----
+half depart obvious quality work element
+tank gorilla view sugar picture humble
+----
+
+with V2 keyset ID `015ba18a8adcd02e715a58358eb618da4a4b3791151a4bee5e968bb88406ccf76a`, counter `0` derives:
+
+[source,text]
+----
+secret_0 = db5561a07a6e6490f8dadeef5be4e92f7cebaecf2f245356b5b2a4ec40687298
+r_0      = 6d26181a3695e32e9f88b80f039ba1ae2ab5a200ad4ce9dbc72c6d3769f2b035
+----
+
+Counter `1` derives:
+
+[source,text]
+----
+secret_1 = b70e7b10683da3bf1cdf0411206f8180c463faa16014663f39f2529b2fda922e
+r_1      = bde4354cee75545bea1a2eee035a34f2d524cee2bb01613823636e998386952e
+----
+
+==== V1 Derivation (`+00...+` Legacy Keysets): BIP-32 Path
+
+Before V2 existed, `NUT-13` borrowed **BIP-32**, Bitcoin's standard tree-shaped key hierarchy.
+Think of a BIP-32 tree like nested folders branching from a single root master key `m` (computed as `HMAC-SHA512("Bitcoin seed", seed)`).
+Each slash-separated number picks a child folder.
+An apostrophe (`'`) marks a **hardened** branch: it mixes in the parent private key so a leaked child private key—even combined with the parent's extended public key—cannot be used to work back to the parent private key.
+That hardening splits the 32-bit index space in half, leaving `2^31` hardened slots (`0` through `2^31 - 1`).
+
+Older `00` keysets derive secrets along this path:
+
+[source,text]
+----
+secret:  m / 129372' / 0' / {keyset_id_int}' / {counter}' / 0
+r:       m / 129372' / 0' / {keyset_id_int}' / {counter}' / 1
+----
+
+Notice two details that trip up implementations:
+
+* **Hardened vs. unhardened levels:** `+129372'+` (Cashu's purpose index), `+0'+`, `+{keyset_id_int}'+`, and `+{counter}'+` are hardened (`index + 2^31`), while the final leaf `0` (secret) and `1` (blinding factor `r`) are **unhardened**. Because `+{counter}'+` is hardened, V1 counters must satisfy `+0 <= counter < 2^31+`. Both leaves use the derived BIP-32 child private key directly (a 32-byte scalar in `[1, n - 1]`), and the 32-byte secret leaf is hex-encoded to 64 ASCII characters before hashing to the curve.
+* **Exact keyset-ID modulus:** The 8-byte `00` keyset ID is interpreted as an unsigned big-endian integer and reduced modulo **`2^31 - 1` (`2147483647`)**—*not* masked with `& 0x7FFFFFFF` (a bitwise mask keeping the lower 31 bits, equivalent to `mod 2^31`):
+
+[source,text]
+----
+keyset_id_int = int(keyset_id_hex, 16) mod (2^31 - 1)
+----
+
+For the official V1 vector `keyset_id = 009a1f293253e41e`:
+
+[source,text]
+----
+0x009a1f293253e41e = 43381408211919902
+43381408211919902 mod 2147483647 = 864559728
+
+path(counter=0) -> m/129372'/0'/864559728'/0'/{0|1}
+secret_0 = 485875df74771877439ac06339e284c3acfcd9be7abf3bc20b516faeadfe77ae
+r_0      = ad00d431add9c673e843d4c2bf9a778a5f402b985b8da2d5550bf39cda41d679
+----
+
+[NOTE]
+====
+Because V1 compresses an 8-byte keyset ID into 31 bits, two distinct `00` keysets can collide on the same `keyset_id_int`.
+If a wallet encounters two `00` keysets with identical `keyset_id_int`, both would derive the same `(secret, r)` sequence—merging their counters and linking outputs across keysets.
+Production wallets detect legacy collisions explicitly rather than silently reusing counters.
+====
+
+[TIP%unbreakable]
+====
+`NUT-13` also defines a separate BIP-32 path for deterministic **Pay-to-Public-Key (P2PK)** receiving keys: `+m/129373'/10'/0'/0'/{counter}+` (notice purpose `+129373'+`, distinct from `+129372'+`, with a non-hardened 31-bit leaf index).
+For the official mnemonic above, `counter = 0` derives compressed public key:
+
+[source,text]
+----
+021693d45f4fdf610ae641fedb0944fb460fbb8264f21c19d2626c3da755fcbbcb
+----
+
+Keep the recovery boundary clear: that path recovers the *private key* needed to sign and spend a P2PK-locked proof, **not** the locked proof itself.
+Because someone else created the locked proof's secret and signature, Alice's seed-only `/v1/restore` scan cannot regenerate it—she still needs the locked token itself, or must already have swapped it into her own deterministic outputs.
+<<ch09_spending_conditions>> explains how P2PK locks work on Cashu proofs.
+====
+
+=== Counter Discipline and Operational Footguns
+
+Deterministic derivation shifts the wallet's backup problem from "back up every proof forever" to "back up 12 words and your Mint URLs once, and never reuse a counter" (BIP-39 does not encode which Mints hold your funds, so recovery always needs the Mint URL list).
+Counter handling is a frequent source of bugs in Cashu wallets.
+
+==== Rule 1: Reserve Before Sending, Never Roll Back on Uncertainty
+
+Think of counter allocation like tearing numbered tickets off a roll and writing down the new count *before* mailing an order.
+Every keyset ID gets its own independent counter starting at `0`.
+Before sending *any* `POST /v1/mint`, `POST /v1/swap`, or `POST /v1/melt` (including `NUT-08` blank outputs), a wallet should reserve the next `n` counters (indexes `start` through `start + n - 1`) in one indivisible step and save `next = start + n` to disk before bytes leave the device.
+
+**Never roll back a counter after an uncertain network error or timeout.** Suppose Alice's wallet reserves counters `+10..13+`, sends `POST /v1/swap`, and the Wi-Fi drops before the response arrives. Three outcomes are possible:
+
+* **The Mint signed `+B_[10..13]+`:** Alice's input proofs are already spent, and those outputs hold her ecash. Rolling the counter back to `10` for a new request collides with the Mint's `blinded_messages` table and fails with `NUT-00` error `11003` ("Outputs already signed"). Keeping the counter advanced lets her recover `+10..13+` via `POST /v1/restore`.
+* **The Mint reserved `+B_[10..13]+` without recording signatures yet:** The Mint rejects reuse with `11004` ("Outputs are pending") or `11003` depending on whether it has recorded the signature, yet `POST /v1/restore` hides unsigned rows. Keep the counter advanced and rescan later in case the pending operation settles.
+* **The request never reached the Mint (or rolled back cleanly):** Leaving counters `+10..13+` unused simply creates a 4-counter gap that future recovery scans skip over.
+
+Notice an important boundary for **seed-only recovery**: a fresh wallet restoring from 12 words can only see counters the Mint actually *signed*.
+Any trailing counters that were reserved on the Mint without being signed (such as an interrupted request or unused `NUT-08` blank outputs past the last signed coin) are invisible to `/v1/restore`.
+Therefore, `highest_found + 1` is a **lower bound** on safe counters, not a guarantee that the next point was never reserved—if a fresh wallet immediately hits `11003`/`11004` on its first new request, it should advance past the colliding counter rather than failing permanently.
+
+==== Rule 2: Blank Outputs Consume Counters Too
+
+When melting a Lightning invoice with `NUT-08` fee return (<<ch07_minting_and_melting>>), the wallet derives `n_blank` deterministic outputs from the same per-keyset counter stream.
+If `n_blank = 4` and the Mint returns only 1 sat of change, only the first blank output gets signed; the remaining 3 counters stay unsigned.
+During recovery, the Mint returns the 1 signed change output and hides the 3 unsigned blanks.
+
+==== Rule 3: Never Share One Seed Across Concurrent Unsynchronized Devices
+
+`NUT-13` assumes a single monotonic allocator (a counter that only ever counts upward) per keyset.
+If two phones load the same 12-word seed independently, both start at the same counter, derive identical `B_` points, and collide with `11003` errors on the Mint—or spend each other's proofs out from under local wallet state.
+Multi-device Cashu requires either separate seeds or a synchronized counter coordinator.
+
+=== Mint-Side Persistence and `POST /v1/restore` (`NUT-09`)
+
+On the Mint side, supporting `NUT-09` has strict edge-case rules.
+A Mint advertises support in `GET /v1/info` with `"9": {"supported": true}`.
+
+Whenever the Mint signs a `BlindedMessage`—during minting (`NUT-04`), swapping (`NUT-03`), or melt change (`NUT-08`)—it persists `(B_, amount, id, C_, dleq)` keyed by the 33-byte compressed point `B_`. Three operational rules govern restore:
+
+1. **Pending or unsigned rows stay invisible (implementation practice):** While a swap or melt is in flight (`B_` reserved, signature not yet recorded), or for unused `NUT-08` blank outputs that were never signed, `POST /v1/restore` must *not* return them.
+2. **Inactive and expired keysets stay restorable (implementation practice):** Rotating or retiring a keyset stops new issuance, but wallets restoring months later still need their old blind signatures back. `POST /v1/restore` looks up across *all* keysets, active or inactive.
+3. **Equal-length filtered subset (`NUT-09`):** `POST /v1/restore` returns two equal-length arrays `{outputs, signatures}` paired by response index, omitting unrecognized `B_` entries. During seed recovery, Alice's wallet does not know which denomination was originally signed at counter `i`, so it sends a placeholder `amount: 0`; our PoC looks up by `B_` alone, echoes the matched request outputs in order, and returns the stored `BlindSignature` carrying the real `amount` and `id`:
+
+[source%unbreakable,text]
+----
+POST /v1/restore  (placeholder amount: 0)
+{
+  "outputs": [
+    { "amount": 0, "id": "015ba18a...", "B_": "02aaaa..." },
+    { "amount": 0, "id": "015ba18a...", "B_": "03bbbb..." },
+    { "amount": 0, "id": "015ba18a...", "B_": "02cccc..." }
+  ]
+}
+----
+
+[source%unbreakable,text]
+----
+200 OK  (unknown B_ "02aaaa..." omitted; array lengths always match)
+{
+  "outputs": [
+    { "amount": 0, "id": "015ba18a...", "B_": "03bbbb..." },
+    { "amount": 0, "id": "015ba18a...", "B_": "02cccc..." }
+  ],
+  "signatures": [
+    {
+      "amount": 8,
+      "id": "015ba18a...",
+      "C_": "02dddd...",
+      "dleq": { "e": "...", "s": "..." }
+    },
+    {
+      "amount": 4,
+      "id": "015ba18a...",
+      "C_": "03eeee...",
+      "dleq": { "e": "...", "s": "..." }
+    }
+  ]
+}
+----
+
+[IMPORTANT%unbreakable]
+====
+When processing a `POST /v1/restore` response, wallets must enforce four rules:
+
+* **Key by `B_`:** Match every returned signature back to its local `(secret, r, counter)` using a map keyed by `output.B_`, never by positional index against the request array.
+* **Reject duplicates:** Reject any response that repeats the same `B_` twice, so a buggy or hostile Mint cannot inflate your balance with duplicate proofs.
+* **Unblind with `sig.id` and `sig.amount`:** Look up the Mint's public key using the `id` and `amount` from the returned `BlindSignature`, never the placeholder `amount: 0` from the request.
+* **Verify optional DLEQ:** If `sig.dleq` is present, verify it before trusting the unblinded proof (in practice, some Mints omit `dleq` on restore if they do not store or reconstruct it).
+====
+
+=== The Recovery Scan Loop (`NUT-13` + `NUT-09` + `NUT-07`)
+
+How does a fresh wallet restoring Alice's 12 words know when to stop counting `+0, 1, 2, ...+`?
+Because failed network retries and unused `NUT-08` blank outputs leave empty holes in the counter sequence, the wallet cannot stop at the very first blank counter.
+Instead, it scans forward in fixed-size batches and stops only after seeing a streak of completely empty batches—a stopping threshold called the **gap limit**.
+
+`NUT-13` recommends a batch size of `B = 100` and stopping after `3` consecutive empty batches (implementations vary: `nutshell` defaults to `batch = 25` and `to = 2`, while `cashu-ts` and `coco` parameterize `gapLimit = 300` in counters).
+Because stopping depends on where the last hit lands inside its batch, three boundary behaviors matter:
+
+* **Worst-case guarantee (`3B - 1 = 299`):** If the last hit lands at counter `99` (the very end of batch `+0..99+`), the next three batches cover `+100..399+`, so a hit at `399` (`299` blank counters later) is still caught while `400` is missed. The same boundary applies at startup: three empty batches (`+0..299+`) stop before a first signed output at counter `300`.
+* **Best-case reach (`398` bridged / `399` scanned):** If the last hit lands at index `0` of its batch, the scan checks `+1..399+`—bridging up to `398` consecutive blank counters before hitting `399`, or scanning `399` empty slots past `0` if nothing else was signed.
+* **Clamping to Mint limits:** If a wallet shrinks `B` to fit a Mint's smaller `max_array_length` while keeping `3` empty batches, its guaranteed gap shrinks to `3B - 1` accordingly.
+
+To restore a wallet from its 12-word mnemonic against a Mint, first fetch **all** keysets from `GET /v1/keysets` (including `active: false` keysets) and download their public keys from `GET /v1/keys/{id}`.
+Before scanning legacy `00` keysets independently, check whether any two `00` keysets share the same `keyset_id_int`: because colliding aliases derive identical `B_` sequences, scanning both independently can return the same proof twice unless results are deduplicated by `Y` and counters are reconciled across the colliding keysets.
+Then, for each keyset:
+
+1. Initialize `counter = 0`, `empty_batches = 0`, `highest_found = -1`, and set `max_counter` to the keyset's derivation ceiling (`2^31 - 1` for V1; up to `2^64 - 1` for V2, or the wallet's safe integer limit). Use `batch_size = 100` (or the Mint's `max_array_length` if smaller) and `max_empty_batches = 3`.
+2. Stop if `counter > max_counter`. Otherwise set `count = min(batch_size, max_counter - counter + 1)` so the final batch never crosses the derivation ceiling, and derive `(secret[i], r[i], B_[i])` for `i` in `+counter .. counter + count - 1+` using V2 (`01`) or V1 (`00`) according to the keyset ID prefix.
+3. Call `POST /v1/restore` with those `count` blinded messages (placeholder `amount: 0`). Verify `response.outputs.length == response.signatures.length`.
+4. If `response.signatures` is empty, increment `empty_batches`. If `+empty_batches >= max_empty_batches+`, stop scanning this keyset.
+5. Otherwise, reset `empty_batches = 0`. For each returned `(output, sig)` pair:
+   * Look up `(secret[i], r[i], i)` by `output.B_` (reject unrecognized or duplicate `B_` points).
+   * Update `highest_found = max(highest_found, i)`.
+   * Verify `sig.dleq` if present, then unblind `C[i] = sig.C_ - r[i] * K(sig.id, sig.amount)` to recover candidate proof `(sig.id, sig.amount, secret[i], C[i])`.
+6. Advance `counter += count` and loop back to Step 2.
+7. **After the scan stops,** run `POST /v1/checkstate` (`NUT-07`) in chunks of at most `batch_size` (respecting `max_array_length`) on `Y[i] = hash_to_curve(secret[i])` for every recovered candidate proof, verifying each returned `Y` matches the requested `Y[i]` and rejecting unknown state values:
+   * Keep `UNSPENT` proofs whose keyset is not expired as spendable balance—note that `POST /v1/checkstate` reports proof state, not keyset expiry, so proofs from an expired keyset can still return `UNSPENT` even though the Mint will reject spending them with `12003`.
+   * Preserve local outgoing reservations in a live wallet: if restoring into an *existing* wallet, never overwrite a locally tracked outgoing send back to spendable—whether the Mint reports `PENDING` or `UNSPENT` (an exported bearer token still held by its recipient remains `UNSPENT` at the Mint until claimed).
+   * Discard `SPENT` proofs from spendable balance—**but do NOT exclude them from `highest_found`**.
+8. If `highest_found == max_counter`, mark the keyset exhausted (no next issuable counter). Otherwise set the local counter for this keyset to `max(existing_counter, highest_found + 1)`.
+
+==== Worked Numerical Trace
+
+Suppose Alice's wallet scans with `batch_size = 10` and `max_empty_batches = 3` (guaranteeing recovery across any gap up to `3 * 10 - 1 = 29` unsigned counters).
+Because of earlier retries and unused melt blanks, counters `+1..4+` and `+6..17+` were never signed; the Mint signed only three counters on keyset `ks`:
+
+* `counter = 0`: `4` sats (`SPENT`)
+* `counter = 5`: `8` sats (`UNSPENT`)
+* `counter = 18`: `2` sats (`SPENT`)
+
+<<fig_ch08_gap_limit_scan>> shows how the scan progresses (`empty_batches` counts whole empty batches, not individual blank counters):
+
+[[fig_ch08_gap_limit_scan]]
+.Worked gap-limit scan across sparse counters with a spent tail
+image::images/ch08-gap-limit-scan.svg[Worked gap-limit scan across sparse counters,width=100%]
+
+After the scan stops, `POST /v1/checkstate` checks the three candidate `Y` points: `0` and `18` return `SPENT`, while `5` returns `UNSPENT`.
+Alice's wallet restores **`8` sats** of spendable balance and sets its local counter to **`19`** (`highest_found + 1`).
+If it had ignored spent counter `18` and set the counter to `6`, future outputs at counter `18` would collide with the Mint's `blinded_messages` table and fail with `11003`.
+
+
+[[ch08_privacy_scaling]]
+==== Privacy and Rate-Limit Trade-Offs
+
+The linear batch scan is simple and reliable, but it comes with real-world trade-offs:
+
+* **Privacy leak (`B_` and `Y` disclosure):** Sending batches of deterministic `B_` points in one session lets the Mint link every restored output back to the same wallet—undoing the unlinkability of past withdrawals—and exposes up to `399` unused future `B_` points past `highest_found` at the default `100 * 3` settings. Following up with `POST /v1/checkstate` also discloses recovered `Y` points in the same session (and `cashu-ts`'s `restoreUnspent` pre-check trades away revealing fewer spent `B_` points by querying `Y` across the scanned range, including unused future counters).
+* **Mint rate limits:** A heavy wallet with 10,000 used counters needs over 100 `/v1/restore` calls per keyset, which can trip Mint rate limits. Production wallets pace requests and split batches to stay within `max_array_length`.
+* **Why `/v1/checkstate` cannot replace `/v1/restore`:** Because `POST /v1/checkstate` returns `UNSPENT` for *any* `Y` the Mint has never seen, it cannot distinguish a live issued proof from a never-used counter.
+
+=== Contributor Map: Deterministic Recovery in Production Codebases
+
+Use the map below to navigate `NUT-09` and `NUT-13` across the four production repositories:
+
+[[tbl_ch08_contributor_map]]
+.Where to find NUT-09 restore, NUT-13 derivation, and counter management across production Cashu repositories
+[%unbreakable,cols="2,5", options="header"]
+|===
+| Concept | Production Implementations
+
+| `NUT-13` V1 & V2 KDF
+| *`cdk`:* `crates/cashu/src/nuts/nut13.rs` +
+*`cashu-ts`:* `src/crypto/NUT13.ts` +
+*`nutshell`:* `cashu/wallet/secrets.py` +
+*`coco`:* delegates to `@cashu/cashu-ts` (`NUT13.ts`)
+
+| `NUT-09` restore endpoint / client
+| *`cdk` (mint):* `crates/cdk/src/mint/mod.rs` (`Mint::restore`) +
+*`nutshell` (mint):* `cashu/mint/router.py`, `cashu/mint/ledger.py` +
+*`cashu-ts` (client):* `src/mint/Mint.ts` (`restore`) +
+*`coco` (client):* `packages/core/infra/ProofRestore.ts`
+
+| Wallet restore scan
+| *`cdk`:* `crates/cdk/src/wallet/mod.rs` (`restore_with_opts`) +
+*`cashu-ts`:* `src/wallet/Wallet.ts` (`batchRestore`, `restoreUnspent`) +
+*`nutshell`:* `cashu/wallet/wallet.py` (`restore_tokens_for_keyset`) +
+*`coco`:* `packages/core/services/WalletRestoreService.ts`
+
+| Counter storage
+| *`cdk`:* `crates/cdk-sql-common/src/wallet/mod.rs` +
+*`cashu-ts`:* `src/wallet/CounterSource.ts` +
+*`nutshell`:* `cashu/wallet/crud.py` +
+*`coco`:* `packages/core/transactions/outputs/ScopedOutputs.ts`
+|===
+
+=== Minimal Proof of Concept: Rust Mint and Browser-Native TypeScript Wallet
+
+Our educational PoC implements both halves of deterministic recovery with **zero third-party dependencies** on the wallet side (100% browser-native Web Crypto `crypto.subtle` PBKDF2-HMAC-SHA512 and HMAC-SHA256/SHA512) and SQLite signature persistence on the Mint side.
+
+==== Rust Mint: Persisting Blind Signatures & `POST /v1/restore`
+
+We extend `MintStore` in `rust-mint-poc/src/store.rs` with a `signed_outputs` table keyed by normalized `B_` (so unsigned pending reservations in `blinded_messages` remain invisible to `/v1/restore`), implement `POST /v1/restore` in `src/restore.rs`, export it in `src/lib.rs`, and wire signature persistence + `/v1/restore` + `"9": {"supported": true}` in `src/http.rs`:
+
+.rust-mint-poc/src/store.rs (appended NUT-09 signature storage)
+[source,rust,file="rust-mint-poc/src/store.rs",mode="append"]
+----
+
+#[derive(Debug, Clone)]
+pub struct StoredSignature {
+    pub b_: String,
+    pub amount: u64,
+    pub id: String,
+    pub c_: String,
+    pub dleq_e: String,
+    pub dleq_s: String,
+}
+
+impl MintStore {
+    fn ensure_signed_outputs_table(conn: &Connection) -> Result<(), StoreError> {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS signed_outputs (
+                b_ TEXT PRIMARY KEY,
+                amount INTEGER NOT NULL,
+                keyset_id TEXT NOT NULL,
+                c_ TEXT NOT NULL,
+                dleq_e TEXT NOT NULL,
+                dleq_s TEXT NOT NULL
+             );",
+        )?;
+        Ok(())
+    }
+
+    /// Persist signed `(B_, BlindSignature)` records for NUT-09 restore.
+    pub fn save_blind_signatures(
+        &self,
+        records: &[StoredSignature],
+    ) -> Result<(), StoreError> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock().expect("store mutex poisoned");
+        Self::ensure_signed_outputs_table(&conn)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for rec in records {
+            tx.execute(
+                "INSERT OR IGNORE INTO signed_outputs
+                 (b_, amount, keyset_id, c_, dleq_e, dleq_s)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    rec.b_,
+                    rec.amount as i64,
+                    rec.id,
+                    rec.c_,
+                    rec.dleq_e,
+                    rec.dleq_s,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Look up stored blind signatures by normalized `B_` in request order.
+    pub fn get_blind_signatures(
+        &self,
+        bs: &[String],
+    ) -> Result<Vec<Option<StoredSignature>>, StoreError> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        Self::ensure_signed_outputs_table(&conn)?;
+        let mut out = Vec::with_capacity(bs.len());
+        for b_ in bs {
+            let row = conn
+                .query_row(
+                    "SELECT b_, amount, keyset_id, c_, dleq_e, dleq_s
+                     FROM signed_outputs WHERE b_ = ?1",
+                    params![b_],
+                    |r| {
+                        Ok(StoredSignature {
+                            b_: r.get(0)?,
+                            amount: r.get::<_, i64>(1)? as u64,
+                            id: r.get(2)?,
+                            c_: r.get(3)?,
+                            dleq_e: r.get(4)?,
+                            dleq_s: r.get(5)?,
+                        })
+                    },
+                )
+                .optional()?;
+            out.push(row);
+        }
+        Ok(out)
+    }
+}
+----
+
+.rust-mint-poc/src/restore.rs
+[source,rust,file="rust-mint-poc/src/restore.rs"]
+----
+use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
+
+use crate::curve::parse_compressed_pubkey;
+use crate::store::MintStore;
+use crate::swap::{SwapBlindedMessage, SwapError, WireBlindSignature, WireDleq};
+use crate::MintConfig;
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PostRestoreRequest {
+    pub outputs: Vec<SwapBlindedMessage>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PostRestoreResponse {
+    pub outputs: Vec<SwapBlindedMessage>,
+    pub signatures: Vec<WireBlindSignature>,
+}
+
+/// Process a NUT-09 `POST /v1/restore` request across all keysets.
+pub fn process_restore(
+    req: &PostRestoreRequest,
+    config: &MintConfig,
+    store: &MintStore,
+) -> Result<PostRestoreResponse, SwapError> {
+    if req.outputs.is_empty() {
+        return Ok(PostRestoreResponse {
+            outputs: Vec::new(),
+            signatures: Vec::new(),
+        });
+    }
+    if req.outputs.len() > config.max_array_length {
+        return Err(SwapError::new(11015, "max outputs exceeded"));
+    }
+
+    let mut normalized_bs = Vec::with_capacity(req.outputs.len());
+    let mut seen_bs = HashSet::with_capacity(req.outputs.len());
+    for out in &req.outputs {
+        let point = parse_compressed_pubkey(&out.b_)
+            .map_err(|_| SwapError::new(10000, "invalid B_ point"))?;
+        let b_hex = hex::encode(point.serialize());
+        if !seen_bs.insert(b_hex.clone()) { // <1>
+            return Err(SwapError::new(11008, "duplicate outputs provided"));
+        }
+        normalized_bs.push(b_hex);
+    }
+
+    let found = store
+        .get_blind_signatures(&normalized_bs)
+        .map_err(|e| SwapError::new(10000, format!("restore failed: {e:?}")))?;
+
+    let mut outputs = Vec::new();
+    let mut signatures = Vec::new();
+    for (orig_out, maybe_sig) in req.outputs.iter().zip(found.into_iter()) {
+        if let Some(sig) = maybe_sig { // <2>
+            outputs.push(orig_out.clone());
+            signatures.push(WireBlindSignature {
+                amount: sig.amount,
+                id: sig.id,
+                c_: sig.c_,
+                dleq: WireDleq {
+                    e: sig.dleq_e,
+                    s: sig.dleq_s,
+                },
+            });
+        }
+    }
+
+    Ok(PostRestoreResponse {
+        outputs,
+        signatures,
+    })
+}
+----
+<1> Reject duplicate `B_` points in a single restore request so the response never duplicates pairs.
+<2> Filter misses (`None`, including unsigned pending rows) while preserving exact request order for hits.
+
+.rust-mint-poc/src/lib.rs
+[source,rust,file="rust-mint-poc/src/lib.rs"]
+----
+pub mod curve;
+pub mod dhke;
+pub mod http;
+pub mod keyset;
+pub mod model;
+pub mod quotes;
+pub mod restore;
+pub mod store;
+pub mod swap;
+
+use std::sync::Arc;
+
+use keyset::MintKeyset;
+use secp256k1::{PublicKey, Secp256k1, SecretKey};
+use sha2::{Digest, Sha256};
+use store::MintStore;
+
+/// Configuration, live keysets, and SQLite state for this minimal Mint.
+#[derive(Debug, Clone)]
+pub struct MintConfig {
+    pub name: String,
+    pub pubkey: String,
+    pub version: String,
+    pub description: String,
+    pub motd: Option<String>,
+    pub max_array_length: usize,
+    pub keysets: Vec<MintKeyset>,
+    pub store: Arc<MintStore>,
+}
+
+fn derive_identity_pubkey(seed: &[u8]) -> String {
+    let secp = Secp256k1::new();
+    let digest = Sha256::digest([seed, b"|mint-identity"].concat());
+    let sk = SecretKey::from_slice(&digest).expect("valid identity scalar");
+    hex::encode(PublicKey::from_secret_key(&secp, &sk).serialize())
+}
+
+impl MintConfig {
+    /// Deactivate existing keysets for `unit` and activate a new V2 keyset.
+    pub fn rotate_keyset(
+        &mut self,
+        seed: &[u8],
+        unit: &str,
+        max_order: u32,
+        input_fee_ppk: u64,
+        final_expiry: Option<u64>,
+    ) -> String {
+        let unit_lc = unit.to_ascii_lowercase();
+        for ks in &mut self.keysets {
+            if ks.unit == unit_lc {
+                ks.active = false;
+            }
+        }
+        let next = MintKeyset::generate(
+            seed,
+            &unit_lc,
+            max_order,
+            input_fee_ppk,
+            final_expiry,
+        );
+        let id = next.id.clone();
+        self.keysets.push(next);
+        id
+    }
+}
+
+impl Default for MintConfig {
+    fn default() -> Self {
+        let seed = b"mastering-cashu-poc-seed-v1";
+        let default_sat = MintKeyset::generate(seed, "sat", 20, 0, None);
+        let pubkey = derive_identity_pubkey(seed);
+        let store = Arc::new(
+            MintStore::in_memory().expect("failed to init in-memory SQLite"),
+        );
+        Self {
+            name: "mastering-cashu-mint".to_string(),
+            pubkey,
+            version: format!("mastering-cashu/{}", env!("CARGO_PKG_VERSION")),
+            description: "Minimal educational Cashu Mint".to_string(),
+            motd: Some("Educational PoC Mint — do not store real value.".into()),
+            max_array_length: 1000,
+            keysets: vec![default_sat],
+            store,
+        }
+    }
+}
+----
+
+.rust-mint-poc/src/http.rs
+[source,rust,file="rust-mint-poc/src/http.rs"]
+----
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::curve::parse_compressed_pubkey;
+use crate::quotes::{
+    create_melt_quote_bolt11, create_mint_quote_bolt11, get_melt_quote_bolt11,
+    get_mint_quote_bolt11, process_melt_bolt11, process_mint_bolt11,
+    PostMeltBolt11Request, PostMeltQuoteBolt11Request, PostMintBolt11Request,
+    PostMintQuoteBolt11Request,
+};
+use crate::restore::{process_restore, PostRestoreRequest};
+use crate::store::StoredSignature;
+use crate::swap::{
+    process_checkstate, process_swap, CheckStateRequest, PostSwapRequest,
+    SwapBlindedMessage, WireBlindSignature,
+};
+use crate::MintConfig;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpResponse {
+    pub status_code: u16,
+    pub reason: &'static str,
+    pub body: String,
+}
+
+impl HttpResponse {
+    pub fn ok_json(body: String) -> Self {
+        Self { status_code: 200, reason: "OK", body }
+    }
+
+    pub fn nut00_error(
+        status_code: u16,
+        reason: &'static str,
+        code: u32,
+        detail: &str,
+    ) -> Self {
+        let body = format!(
+            r#"{{"detail":"{}","code":{}}}"#,
+            json_escape(detail),
+            code
+        );
+        Self { status_code, reason, body }
+    }
+
+    pub fn to_wire_bytes(&self) -> Vec<u8> {
+        format!(
+            concat!(
+                "HTTP/1.1 {} {}\r\n",
+                "Content-Type: application/json\r\n",
+                "Access-Control-Allow-Origin: *\r\n",
+                "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n",
+                "Access-Control-Allow-Headers: Content-Type\r\n",
+                "Content-Length: {}\r\n",
+                "Connection: close\r\n\r\n{}"
+            ),
+            self.status_code, self.reason, self.body.len(), self.body
+        )
+        .into_bytes()
+    }
+}
+
+pub fn json_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '"' => out.push_str(r#"\""#),
+            '\\' => out.push_str(r#"\\"#),
+            '\n' => out.push_str(r#"\n"#),
+            '\r' => out.push_str(r#"\r"#),
+            '\t' => out.push_str(r#"\t"#),
+            c if c.is_control() => {
+                out.push_str(&format!(r#"\u{:04x}"#, c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn persist_sigs(
+    config: &MintConfig,
+    outs: &[SwapBlindedMessage],
+    sigs: &[WireBlindSignature],
+) {
+    let mut rows = Vec::with_capacity(sigs.len());
+    for (o, s) in outs.iter().zip(sigs.iter()) {
+        if let Ok(pt) = parse_compressed_pubkey(&o.b_) {
+            rows.push(StoredSignature {
+                b_: hex::encode(pt.serialize()),
+                amount: s.amount,
+                id: s.id.clone(),
+                c_: s.c_.clone(),
+                dleq_e: s.dleq.e.clone(),
+                dleq_s: s.dleq.s.clone(),
+            });
+        }
+    }
+    let _ = config.store.save_blind_signatures(&rows);
+}
+
+fn render_mint_info(config: &MintConfig) -> String {
+    let motd_field = match &config.motd {
+        Some(m) => format!(r#","motd":"{}""#, json_escape(m)),
+        None => String::new(),
+    };
+    format!(
+        concat!(
+            r#"{{"name":"{}","pubkey":"{}","version":"{}","#,
+            r#""description":"{}"{},"time":{},"max_array_length":{},"#,
+            r#""nuts":{{"4":{{"methods":[{{"method":"bolt11","unit":"sat","#,
+            r#""options":{{"description":false}}}}],"disabled":false}},"#,
+            r#""5":{{"methods":[{{"method":"bolt11","unit":"sat"}}],"#,
+            r#""disabled":false}},"7":{{"supported":true}},"#,
+            r#""8":{{"supported":true}},"9":{{"supported":true}},"#,
+            r#""12":{{"supported":true}},"20":{{"supported":true}}}}}}"#
+        ),
+        json_escape(&config.name),
+        json_escape(&config.pubkey),
+        json_escape(&config.version),
+        json_escape(&config.description),
+        motd_field,
+        unix_now(),
+        config.max_array_length,
+    )
+}
+
+fn json_resp<T: serde::Serialize>(
+    res: Result<T, crate::swap::SwapError>,
+) -> HttpResponse {
+    match res {
+        Ok(v) => HttpResponse::ok_json(
+            serde_json::to_string(&v).expect("serialize JSON response"),
+        ),
+        Err(e) => HttpResponse::nut00_error(400, "Bad Request", e.code, &e.detail),
+    }
+}
+
+/// Transport-agnostic HTTP router for the minimal Mint.
+pub fn handle_request(
+    config: &MintConfig,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> HttpResponse {
+    let clean_path = path.split('?').next().unwrap_or(path);
+    match (method, clean_path) {
+        ("OPTIONS", _) => HttpResponse {
+            status_code: 204,
+            reason: "No Content",
+            body: String::new(),
+        },
+        ("GET", "/health") => HttpResponse::ok_json(format!(
+            r#"{{"status":"ok","name":"{}","version":"{}"}}"#,
+            json_escape(&config.name),
+            json_escape(&config.version),
+        )),
+        ("GET", "/v1/info") => HttpResponse::ok_json(render_mint_info(config)),
+        ("GET", "/v1/keys") => {
+            let now = unix_now();
+            let items: Vec<String> = config
+                .keysets
+                .iter()
+                .filter(|k| k.active && !k.is_expired(now))
+                .map(|k| k.to_keys_json())
+                .collect();
+            HttpResponse::ok_json(format!(r#"{{"keysets":[{}]}}"#, items.join(",")))
+        }
+        ("GET", "/v1/keysets") => {
+            let items: Vec<String> = config
+                .keysets
+                .iter()
+                .map(|k| k.to_info_json())
+                .collect();
+            HttpResponse::ok_json(format!(r#"{{"keysets":[{}]}}"#, items.join(",")))
+        }
+        ("GET", p) if p.starts_with("/v1/keys/") => {
+            let id = &p["/v1/keys/".len()..];
+            if id.is_empty() || id.contains('/') {
+                return HttpResponse::nut00_error(
+                    400, "Bad Request", 12001, "keyset not found",
+                );
+            }
+            match config.keysets.iter().find(|k| k.id.eq_ignore_ascii_case(id)) {
+                Some(ks) => HttpResponse::ok_json(format!(
+                    r#"{{"keysets":[{}]}}"#,
+                    ks.to_keys_json()
+                )),
+                None => HttpResponse::nut00_error(
+                    400, "Bad Request", 12001, "keyset not found",
+                ),
+            }
+        }
+        ("POST", "/v1/swap") => match serde_json::from_slice::<PostSwapRequest>(body) {
+            Ok(req) => {
+                let res = process_swap(config, &config.store, &req);
+                if let Ok(ref resp) = res {
+                    persist_sigs(config, &req.outputs, &resp.signatures);
+                }
+                json_resp(res)
+            }
+            Err(_) => HttpResponse::nut00_error(
+                400, "Bad Request", 10000, "invalid swap JSON",
+            ),
+        },
+        ("POST", "/v1/checkstate") => {
+            match serde_json::from_slice::<CheckStateRequest>(body) {
+                Ok(req) => json_resp(process_checkstate(config, &config.store, &req)),
+                Err(_) => HttpResponse::nut00_error(
+                    400, "Bad Request", 10000, "invalid checkstate JSON",
+                ),
+            }
+        }
+        ("POST", "/v1/restore") => {
+            match serde_json::from_slice::<PostRestoreRequest>(body) {
+                Ok(req) => json_resp(process_restore(&req, config, &config.store)),
+                Err(_) => HttpResponse::nut00_error(
+                    400, "Bad Request", 10000, "invalid restore JSON",
+                ),
+            }
+        }
+        ("POST", "/v1/mint/quote/bolt11") => {
+            match serde_json::from_slice::<PostMintQuoteBolt11Request>(body) {
+                Ok(req) => json_resp(create_mint_quote_bolt11(
+                    config, &config.store, &req,
+                )),
+                Err(_) => HttpResponse::nut00_error(
+                    400, "Bad Request", 10000, "invalid mint quote JSON",
+                ),
+            }
+        }
+        ("GET", p) if p.starts_with("/v1/mint/quote/bolt11/") => {
+            let qid = &p["/v1/mint/quote/bolt11/".len()..];
+            json_resp(get_mint_quote_bolt11(&config.store, qid))
+        }
+        ("POST", "/v1/mint/bolt11") => {
+            match serde_json::from_slice::<PostMintBolt11Request>(body) {
+                Ok(req) => {
+                    let res = process_mint_bolt11(config, &config.store, &req);
+                    if let Ok(ref resp) = res {
+                        persist_sigs(config, &req.outputs, &resp.signatures);
+                    }
+                    json_resp(res)
+                }
+                Err(_) => HttpResponse::nut00_error(
+                    400, "Bad Request", 10000, "invalid mint JSON",
+                ),
+            }
+        }
+        ("POST", "/v1/melt/quote/bolt11") => {
+            match serde_json::from_slice::<PostMeltQuoteBolt11Request>(body) {
+                Ok(req) => json_resp(create_melt_quote_bolt11(
+                    config, &config.store, &req,
+                )),
+                Err(_) => HttpResponse::nut00_error(
+                    400, "Bad Request", 10000, "invalid melt quote JSON",
+                ),
+            }
+        }
+        ("GET", p) if p.starts_with("/v1/melt/quote/bolt11/") => {
+            let qid = &p["/v1/melt/quote/bolt11/".len()..];
+            json_resp(get_melt_quote_bolt11(&config.store, qid))
+        }
+        ("POST", "/v1/melt/bolt11") => {
+            match serde_json::from_slice::<PostMeltBolt11Request>(body) {
+                Ok(req) => {
+                    let res = process_melt_bolt11(config, &config.store, &req);
+                    if let Ok(ref resp) = res {
+                        if let (Some(ref blanks), Some(ref ch)) =
+                            (&req.outputs, &resp.change)
+                        {
+                            persist_sigs(config, blanks, ch);
+                        }
+                    }
+                    json_resp(res)
+                }
+                Err(_) => HttpResponse::nut00_error(
+                    400, "Bad Request", 10000, "invalid melt JSON",
+                ),
+            }
+        }
+        _ => HttpResponse::nut00_error(404, "Not Found", 10000, "route not found"),
+    }
+}
+----
+
+==== TypeScript Wallet: Browser-Native `NUT-13` KDF, `CounterStore`, and `restoreKeyset`
+
+In `ts-wallet-poc/src/nut13.ts`, we implement `mnemonicToSeed` (`PBKDF2-HMAC-SHA512`), `deriveNut13V2` (`HMAC-SHA256`), `deriveNut13V1` (full BIP-32), `deriveP2pkKey`, `CounterStore`, `postRestore`, and `restoreKeyset` using only browser-native Web Crypto (`crypto.subtle`) and our pure-BigInt `curve.ts` primitives:
+
+.ts-wallet-poc/src/nut13.ts
+[source,typescript,file="ts-wallet-poc/src/nut13.ts"]
+----
+import type { TokenV4Proof } from "./cbor.js";
+import {
+  bytesToHex,
+  compressPoint,
+  decompressPoint,
+  hashSecretToCurve,
+  scalarMul,
+  SECP256K1_G,
+  SECP256K1_N,
+} from "./curve.js";
+import { blindMessage, unblindSignature, verifyDleq } from "./dhke.js";
+import type { VerifiedKeyset } from "./keyset.js";
+import {
+  MintHttpError,
+  type CheckStateResponse,
+  type FetchFn,
+  type SwapBlindSignature,
+  type SwapOutputMessage,
+} from "./mint.js";
+
+const ENC = new TextEncoder();
+const NUT13_V2_DST = ENC.encode("Cashu_KDF_HMAC_SHA256");
+const BIP32_SEED_KEY = ENC.encode("Bitcoin seed");
+const HARDENED = 0x80000000;
+const V1_MODULUS = 0x7fffffffn; // 2^31 - 1 = 2147483647
+const V1_MAX_COUNTER = 0x7fffffff;
+
+export interface DerivedOutputKeys {
+  secret: string;
+  r: bigint;
+  rHex: string;
+}
+
+export interface PostRestoreResponse {
+  outputs: SwapOutputMessage[];
+  signatures: SwapBlindSignature[];
+}
+
+export interface RestoreClientLike {
+  postRestore(outputs: readonly SwapOutputMessage[]): Promise<PostRestoreResponse>;
+  checkState(ys: readonly string[]): Promise<CheckStateResponse>;
+}
+
+export interface RestoreKeysetResult {
+  unspent: TokenV4Proof[];
+  pending: TokenV4Proof[];
+  spentCount: number;
+  highestFound: number;
+  nextCounter: number | null;
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  if (hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) {
+    throw new Error(`Invalid hex string: ${hex}`);
+  }
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function bytesToBigInt(bytes: Uint8Array): bigint {
+  let n = 0n;
+  for (const b of bytes) n = (n << 8n) | BigInt(b);
+  return n;
+}
+
+function bigIntToBytes32(n: bigint): Uint8Array {
+  return hexToBytes(n.toString(16).padStart(64, "0"));
+}
+
+function assertSeed64(seed: Uint8Array): void {
+  if (seed.length !== 64) {
+    throw new Error(`Expected 64-byte BIP-39 seed, got ${seed.length} bytes`);
+  }
+}
+
+async function hmac(
+  algo: "SHA-256" | "SHA-512",
+  key: Uint8Array,
+  data: Uint8Array
+): Promise<Uint8Array> {
+  const k = await crypto.subtle.importKey(
+    "raw",
+    key.buffer.slice(key.byteOffset, key.byteOffset + key.byteLength) as ArrayBuffer,
+    { name: "HMAC", hash: algo },
+    false,
+    ["sign"]
+  );
+  const sig = await crypto.subtle.sign(
+    "HMAC",
+    k,
+    data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer
+  );
+  return new Uint8Array(sig);
+}
+
+/**
+ * Derive a 64-byte BIP-39 seed via PBKDF2-HMAC-SHA512 (2,048 rounds, NFKD).
+ */
+export async function mnemonicToSeed(
+  mnemonic: string,
+  passphrase = ""
+): Promise<Uint8Array> {
+  const pw = ENC.encode(mnemonic.normalize("NFKD"));
+  const salt = ENC.encode(("mnemonic" + passphrase).normalize("NFKD"));
+  const baseKey = await crypto.subtle.importKey("raw", pw, "PBKDF2", false, [
+    "deriveBits",
+  ]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt, iterations: 2048, hash: "SHA-512" },
+    baseKey,
+    512
+  );
+  return new Uint8Array(bits);
+}
+
+/**
+ * Legacy NUT-13 V1 keyset ID integer mapping: `int(id, 16) mod (2^31 - 1)`.
+ */
+export function keysetIdToInt(keysetId: string): number {
+  const clean = keysetId.toLowerCase();
+  if (!/^00[0-9a-f]{14}$/.test(clean)) {
+    throw new Error(`Expected 16-char hex 00... V1 keyset ID, got: ${keysetId}`);
+  }
+  return Number(BigInt("0x" + clean) % V1_MODULUS);
+}
+
+interface Bip32Node {
+  priv: bigint;
+  chainCode: Uint8Array;
+}
+
+async function bip32Master(seed: Uint8Array): Promise<Bip32Node> {
+  const I = await hmac("SHA-512", BIP32_SEED_KEY, seed);
+  const priv = bytesToBigInt(I.subarray(0, 32));
+  if (priv === 0n || priv >= SECP256K1_N) {
+    throw new Error("Invalid BIP-32 master key");
+  }
+  return { priv, chainCode: I.subarray(32, 64) };
+}
+
+async function bip32Child(node: Bip32Node, index: number): Promise<Bip32Node> {
+  const data = new Uint8Array(37);
+  if (index >= HARDENED) {
+    data[0] = 0x00;
+    data.set(bigIntToBytes32(node.priv), 1);
+  } else {
+    const pub = scalarMul(node.priv, SECP256K1_G);
+    if (!pub) throw new Error("Invalid BIP-32 parent point");
+    data.set(hexToBytes(compressPoint(pub)), 0);
+  }
+  new DataView(data.buffer).setUint32(33, index >>> 0, false);
+  const I = await hmac("SHA-512", node.chainCode, data);
+  const il = bytesToBigInt(I.subarray(0, 32));
+  const priv = (il + node.priv) % SECP256K1_N;
+  if (il >= SECP256K1_N || priv === 0n) {
+    throw new Error(`Invalid BIP-32 child scalar at index ${index}`);
+  }
+  return { priv, chainCode: I.subarray(32, 64) };
+}
+
+async function bip32DerivePath(
+  seed: Uint8Array,
+  indices: readonly number[]
+): Promise<Bip32Node> {
+  assertSeed64(seed);
+  let node = await bip32Master(seed);
+  for (const idx of indices) {
+    node = await bip32Child(node, idx);
+  }
+  return node;
+}
+
+/**
+ * NUT-13 V2 HMAC-SHA256 derivation for `01...` (33-byte) keyset IDs.
+ */
+export async function deriveNut13V2(
+  seed: Uint8Array,
+  keysetId: string,
+  counter: number
+): Promise<DerivedOutputKeys> {
+  assertSeed64(seed);
+  const clean = keysetId.toLowerCase();
+  if (!/^01[0-9a-f]{64}$/.test(clean)) {
+    throw new Error(`Expected 66-char hex V2 keyset ID, got: ${keysetId}`);
+  }
+  if (!Number.isSafeInteger(counter) || counter < 0) {
+    throw new RangeError(`V2 counter must be a safe uint, got ${counter}`);
+  }
+
+  const idBytes = hexToBytes(clean);
+  const offset = NUT13_V2_DST.length + idBytes.length;
+  const msg = new Uint8Array(offset + 8 + 1);
+  msg.set(NUT13_V2_DST, 0);
+  msg.set(idBytes, NUT13_V2_DST.length);
+  new DataView(msg.buffer).setBigUint64(offset, BigInt(counter), false);
+
+  msg[msg.length - 1] = 0x00;
+  const secretBytes = await hmac("SHA-256", seed, msg);
+
+  msg[msg.length - 1] = 0x01;
+  const rRaw = bytesToBigInt(await hmac("SHA-256", seed, msg));
+  const r = rRaw >= SECP256K1_N ? rRaw - SECP256K1_N : rRaw; // <1>
+  if (r === 0n) { // <2>
+    throw new Error(`Zero blinding factor derived at counter ${counter}`);
+  }
+  return {
+    secret: bytesToHex(secretBytes),
+    r,
+    rHex: bytesToHex(bigIntToBytes32(r)),
+  };
+}
+
+/**
+ * Legacy NUT-13 V1 BIP-32 derivation for `00...` keyset IDs.
+ */
+export async function deriveNut13V1(
+  seed: Uint8Array,
+  keysetId: string,
+  counter: number
+): Promise<DerivedOutputKeys> {
+  if (!Number.isInteger(counter) || counter < 0 || counter > V1_MAX_COUNTER) {
+    throw new RangeError(`V1 counter out of 31-bit range: ${counter}`);
+  }
+  const idInt = keysetIdToInt(keysetId);
+  const base = await bip32DerivePath(seed, [
+    129372 + HARDENED,
+    0 + HARDENED,
+    idInt + HARDENED,
+    counter + HARDENED,
+  ]);
+  const secNode = await bip32Child(base, 0);
+  const rNode = await bip32Child(base, 1);
+  return {
+    secret: bytesToHex(bigIntToBytes32(secNode.priv)),
+    r: rNode.priv,
+    rHex: bytesToHex(bigIntToBytes32(rNode.priv)),
+  };
+}
+
+/**
+ * NUT-13 deterministic P2PK receiving key: `m/129373'/10'/0'/0'/{counter}`.
+ */
+export async function deriveP2pkKey(
+  seed: Uint8Array,
+  counter: number
+): Promise<{ privkeyHex: string; pubkeyHex: string }> {
+  if (!Number.isInteger(counter) || counter < 0 || counter > V1_MAX_COUNTER) {
+    throw new RangeError(`P2PK counter out of 31-bit range: ${counter}`);
+  }
+  const node = await bip32DerivePath(seed, [
+    129373 + HARDENED,
+    10 + HARDENED,
+    0 + HARDENED,
+    0 + HARDENED,
+    counter,
+  ]);
+  const pub = scalarMul(node.priv, SECP256K1_G);
+  if (!pub) throw new Error("Invalid P2PK public key");
+  return {
+    privkeyHex: bytesToHex(bigIntToBytes32(node.priv)),
+    pubkeyHex: compressPoint(pub),
+  };
+}
+
+/**
+ * Monotonic per-keyset counter allocator (in-memory PoC).
+ */
+export class CounterStore {
+  private readonly counters = new Map<string, number>();
+
+  get(keysetId: string): number {
+    return this.counters.get(keysetId.toLowerCase()) ?? 0;
+  }
+
+  reserve(keysetId: string, count: number): { start: number; next: number } {
+    if (!Number.isSafeInteger(count) || count < 0) {
+      throw new RangeError(`Invalid reserve count: ${count}`);
+    }
+    const key = keysetId.toLowerCase();
+    const start = this.counters.get(key) ?? 0;
+    const next = start + count;
+    if (!Number.isSafeInteger(next)) {
+      throw new RangeError(`Counter overflow for keyset ${keysetId}`);
+    }
+    this.counters.set(key, next);
+    return { start, next };
+  }
+
+  advanceToAtLeast(keysetId: string, minNext: number): number {
+    const key = keysetId.toLowerCase();
+    const cur = this.counters.get(key) ?? 0;
+    const updated = Math.max(cur, minNext);
+    this.counters.set(key, updated);
+    return updated;
+  }
+}
+
+/**
+ * Call `POST /v1/restore` on a Mint using browser-native `fetch`.
+ */
+export async function postRestore(
+  mintUrl: string,
+  outputs: readonly SwapOutputMessage[],
+  fetchFn: FetchFn = fetch
+): Promise<PostRestoreResponse> {
+  const base = mintUrl.replace(/\/+$/, "");
+  const res = await fetchFn(`${base}/v1/restore`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ outputs }),
+  });
+  if (!res.ok) {
+    let code: number | undefined;
+    let detail = `Mint HTTP ${res.status} on POST /v1/restore`;
+    try {
+      const err = (await res.json()) as { detail?: string; code?: number };
+      if (typeof err.detail === "string") detail = err.detail;
+      if (typeof err.code === "number") code = err.code;
+    } catch {
+      // non-JSON body
+    }
+    throw new MintHttpError(res.status, detail, code);
+  }
+  return (await res.json()) as PostRestoreResponse;
+}
+
+/**
+ * Scan a keyset via `POST /v1/restore` + `POST /v1/checkstate` using NUT-13.
+ */
+export async function restoreKeyset(
+  client: RestoreClientLike,
+  seed: Uint8Array,
+  keyset: VerifiedKeyset,
+  opts: {
+    batchSize?: number;
+    maxEmptyBatches?: number;
+    existingCounter?: number;
+  } = {}
+): Promise<RestoreKeysetResult> {
+  const batchSize = opts.batchSize ?? 100;
+  const maxEmpty = opts.maxEmptyBatches ?? 3;
+  const existing = opts.existingCounter ?? 0;
+  if (!Number.isSafeInteger(batchSize) || batchSize < 1) {
+    throw new RangeError(`batchSize must be >= 1, got ${batchSize}`);
+  }
+  if (!Number.isSafeInteger(maxEmpty) || maxEmpty < 1) {
+    throw new RangeError(`maxEmptyBatches must be >= 1, got ${maxEmpty}`);
+  }
+  const cleanId = keyset.id.toLowerCase();
+  const isV2 = cleanId.startsWith("01");
+  if (!isV2 && !cleanId.startsWith("00")) {
+    throw new Error(`Unsupported NUT-13 keyset version: ${keyset.id}`);
+  }
+  const maxCounter = isV2 ? Number.MAX_SAFE_INTEGER : V1_MAX_COUNTER;
+
+  let counter = 0;
+  let emptyBatches = 0;
+  let highestFound = -1;
+  const candidates: Array<{ proof: TokenV4Proof; yHex: string }> = [];
+
+  while (counter <= maxCounter && emptyBatches < maxEmpty) {
+    const count = Math.min(batchSize, maxCounter - counter + 1);
+    const batchOutputs: SwapOutputMessage[] = [];
+    const byB = new Map<string, { secret: string; r: bigint; idx: number }>();
+
+    for (let i = 0; i < count; i++) {
+      const c = counter + i;
+      const derived = isV2
+        ? await deriveNut13V2(seed, keyset.id, c)
+        : await deriveNut13V1(seed, keyset.id, c);
+      const B_ = await blindMessage(ENC.encode(derived.secret), derived.r);
+      const bHex = compressPoint(B_);
+      batchOutputs.push({ amount: 0, id: keyset.id, B_: bHex });
+      byB.set(bHex, { secret: derived.secret, r: derived.r, idx: c });
+    }
+
+    const resp = await client.postRestore(batchOutputs);
+    if (resp.outputs.length !== resp.signatures.length) {
+      throw new Error("Mismatched outputs/signatures length in /v1/restore");
+    }
+    if (resp.signatures.length === 0) {
+      emptyBatches += 1;
+      counter += count;
+      continue;
+    }
+
+    emptyBatches = 0;
+    const seenResponseB = new Set<string>();
+    for (let i = 0; i < resp.outputs.length; i++) {
+      const out = resp.outputs[i]!;
+      const sig = resp.signatures[i]!;
+      const bKey = out.B_.toLowerCase();
+      if (seenResponseB.has(bKey)) {
+        throw new Error(`Duplicate B_ in /v1/restore response: ${out.B_}`);
+      }
+      seenResponseB.add(bKey);
+      const local = byB.get(bKey);
+      if (!local) {
+        throw new Error(`Unrecognized B_ in /v1/restore response: ${out.B_}`);
+      }
+      if (local.idx > highestFound) highestFound = local.idx;
+      if (sig.id.toLowerCase() !== cleanId) {
+        throw new Error(
+          `Mismatched keyset ID in /v1/restore: expected ${keyset.id}, got ${sig.id}`
+        );
+      }
+
+      const pubHex = keyset.keys[String(sig.amount)];
+      if (!pubHex) {
+        throw new Error(`Missing pubkey for amount ${sig.amount} in ${sig.id}`);
+      }
+      const A = decompressPoint(pubHex);
+      const C_ = decompressPoint(sig.C_);
+      if (sig.dleq) {
+        const B_ = decompressPoint(out.B_);
+        const ok = await verifyDleq(B_, C_, sig.dleq, A);
+        if (!ok) throw new Error(`Invalid DLEQ on restored counter ${local.idx}`);
+      }
+      const C = unblindSignature(C_, local.r, A);
+      const proof: TokenV4Proof = {
+        amount: sig.amount,
+        id: sig.id,
+        secret: local.secret,
+        C: compressPoint(C),
+      };
+      if (sig.dleq) {
+        proof.dleq = {
+          e: sig.dleq.e,
+          s: sig.dleq.s,
+          r: local.r.toString(16).padStart(64, "0"),
+        };
+      }
+      const Y = await hashSecretToCurve(local.secret);
+      candidates.push({ proof, yHex: compressPoint(Y) });
+    }
+    counter += count;
+  }
+
+  const unspent: TokenV4Proof[] = [];
+  const pending: TokenV4Proof[] = [];
+  let spentCount = 0;
+  for (let start = 0; start < candidates.length; start += batchSize) {
+    const chunk = candidates.slice(start, start + batchSize);
+    const ys = chunk.map((c) => c.yHex);
+    const stateResp = await client.checkState(ys);
+    if (stateResp.states.length !== chunk.length) {
+      throw new Error("Mismatched state count in /v1/checkstate");
+    }
+    for (let i = 0; i < chunk.length; i++) {
+      const entry = stateResp.states[i]!;
+      const cand = chunk[i]!;
+      if (entry.Y.toLowerCase() !== cand.yHex.toLowerCase()) {
+        throw new Error("Mismatched Y order in /v1/checkstate");
+      }
+      if (entry.state === "UNSPENT") unspent.push(cand.proof);
+      else if (entry.state === "PENDING") pending.push(cand.proof);
+      else if (entry.state === "SPENT") spentCount += 1;
+      else throw new Error(`Unknown proof state: ${String(entry.state)}`);
+    }
+  }
+
+  const nextCounter =
+    highestFound === maxCounter
+      ? null
+      : Math.max(existing, highestFound >= 0 ? highestFound + 1 : 0);
+
+  return { unspent, pending, spentCount, highestFound, nextCounter };
+}
+----
+<1> Single-subtraction reduction modulo secp256k1 order `n` (valid because `2^256 < 2 * n`); `secretBytes` is intentionally *not* reduced.
+<2> Reject `r == 0` so the wallet never emits an unblinded `B_ = Y`.
+
+.ts-wallet-poc/src/index.ts (appended NUT-13 exports)
+[source,typescript,file="ts-wallet-poc/src/index.ts",mode="append"]
+----
+
+export {
+  type DerivedOutputKeys,
+  type PostRestoreResponse,
+  type RestoreClientLike,
+  type RestoreKeysetResult,
+  mnemonicToSeed,
+  keysetIdToInt,
+  deriveNut13V2,
+  deriveNut13V1,
+  deriveP2pkKey,
+  CounterStore,
+  postRestore,
+  restoreKeyset,
+} from "./nut13.js";
+----
+
+[NOTE%unbreakable]
+.PoC Scope and Simplifications
+====
+* **Explicit deterministic issuance:** Earlier Chapter 06/07 helpers (`swap.ts` and `quotes.ts`) keep using random secrets for clarity; deterministic issuance derives outputs via `CounterStore` plus `deriveNut13V2`/`deriveNut13V1` before calling `mintBolt11` or `postSwap`.
+* **In-memory `CounterStore` & educational variable-time BIP-32:** `CounterStore` lives in memory rather than a crash-safe database, and `bip32Child` uses our pure-BigInt `scalarMul` (variable-time on secret bits) to stay zero-dependency in browsers; production wallets must use constant-time BIP-32 and transactional disk storage.
+* **Legacy base64 IDs omitted:** `deriveNut13V1` accepts `00` hex keyset IDs only (pre-0.15 base64 IDs are omitted) and throws on an invalid BIP-32 child scalar rather than skipping.
+* **Single-keyset scan:** `restoreKeyset` scans one keyset at a time without clamping `batchSize` to `max_array_length`, pacing requests, deduplicating across colliding legacy `00` keysets, filtering expired keysets out of `unspent`, or merging into an existing live wallet's outgoing-send table.
+* **Mint persistence boundary & in-memory default:** The default `MintConfig` opens an in-memory SQLite database (signatures survive restore scans while the process runs, and reset on restart). In `http.rs`, `persist_sigs` also runs after issuance and ignores DB write errors with `let _ =`; production Mints persist signatures inside the same atomic database transaction as issuance.
+====
+
+=== Exercises
+
+1. **Modulus Bug Check:** Compute `keyset_id_int` for V1 keyset ID `009a1f293253e41e` using the correct modulus `2^31 - 1 = 2147483647` versus the buggy bitmask `& 0x7FFFFFFF` (`mod 2^31`). By how much do the two results differ, and what happens if a wallet uses the wrong one during recovery?
+2. **Gap Limit Boundary:** A wallet uses `batch_size = 100` and `max_empty_batches = 3`. Its Mint signed counter `42` and then—after a bug burned counters during a retry storm—signed counter `405`. Will the default restore scan find counter `405`? What is the smallest counter index after `42` that the default scan can silently miss?
+3. **Counter Advancement After Spent Tail:** A fresh wallet restores a keyset and finds signed outputs at counters `0` (`UNSPENT`, 16 sats), `1` (`SPENT`, 8 sats), and `75` (`SPENT`, 4 sats). What balance should the wallet display, and what value must it store as the next counter?
+4. **Testing Spent-Tail Recovery (Coding):** Add a mock-mint test reproducing Exercise 3 (`counter = 0` unspent 16 sats, `counter = 1` spent 8 sats, `counter = 75` spent 4 sats) and assert that the sum of `result.unspent` amounts is `16`, `result.spentCount === 2`, and `result.nextCounter === 76`.
+
+include::snippets/quiz-ch08.adoc[]
+
+=== Looking Ahead
+
+Every proof we have minted, swapped, melted, and recovered so far has been a pure bearer instrument: anyone who learns `(secret, C)` can spend it immediately.
+In <<ch09_spending_conditions>>, we replace opaque hex secrets with structured spending conditions (`NUT-10`) so proofs can be locked to public keys (`NUT-11` P2PK), multisig quorums, timelocks, and Hashed Timelock Contracts (`NUT-14` HTLCs).

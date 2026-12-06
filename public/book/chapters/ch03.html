@@ -1,0 +1,846 @@
+<div class="sect1">
+<h2 id="ch03_cryptographic_foundations">Cryptographic Foundations</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>In <a href="/book/ch01#ch01_intro" data-book-nav="ch01">[ch01_intro]</a>, we checked blind-signature cancellation using ordinary integers (<code>G = 10</code>, <code>k = 7</code>, <code>K = 70</code>), and immediately saw why ordinary integers are insecure: anyone can divide <code>K / G = 7</code> to steal Bob&#8217;s private key. In <a href="/book/ch02#ch02_how_cashu_works" data-book-nav="ch02">[ch02_how_cashu_works]</a>, we treated <code>B_</code>, <code>C_</code>, and <code>C</code> as placeholder hex strings.</p>
+</div>
+<div class="paragraph">
+<p>This chapter builds finite fields, modular inverses, elliptic-curve point arithmetic, compressed point encoding, and Cashu&#8217;s <code>hash_to_curve</code> function from scratch—using a tiny prime curve in prose so you can verify every step by hand, and implementing real 256-bit <code>secp256k1</code> primitives in both Rust and TypeScript.</p>
+</div>
+<div class="sect2">
+<h3 id="_finite_fields_clock_arithmetic_mod_p">Finite Fields: Clock Arithmetic (<code>mod p</code>)</h3>
+<div class="paragraph">
+<p>Elliptic-curve cryptography operates inside a <strong>finite field</strong> <code>F_p</code> (shorthand for "the finite field of size <code>p</code>")—the integers <code>{0, 1, 2, …, p - 1}</code> where <code>p</code> is a prime number, and every addition, subtraction, or multiplication wraps around <code>p</code> like hours on a clock. We write <code>a ≡ b (mod p)</code> (read "congruent to") to mean <code>a</code> and <code>b</code> land on the same clock position.</p>
+</div>
+<div class="paragraph">
+<p>On a 43-hour clock (<code>p = 43</code>):</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><code>30 + 20 = 50 ≡ 7 (mod 43)</code> (subtract 43 once).</p>
+</li>
+<li>
+<p><code>10 - 15 = -5 ≡ 38 (mod 43)</code> (add 43 to wrap back into <code>0..42</code>).</p>
+</li>
+<li>
+<p><code>12 × 9 = 108 ≡ 22 (mod 43)</code> (since <code>108 = 2 × 43 + 22</code>).</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>Why must <code>p</code> be <strong>prime</strong>? On a composite 12-hour clock, no whole multiple of <code>2</code> ever lands on <code>1</code> (multiples of <code>2</code> only hit even hours), so you cannot divide by <code>2</code>. On a <strong>prime</strong> clock, every non-zero number <code>a</code> has a unique <strong>modular multiplicative inverse</strong> <code>a^(-1) mod p</code>—not a fraction, just the partner number that multiplies with <code>a</code> to land back on <code>1</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code>24 × 9 = 216 = (5 × 43) + 1 ≡ 1 (mod 43)</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Therefore <code>24^(-1) ≡ 9 (mod 43)</code>. To divide any number <code>b</code> by <code>24</code> modulo <code>43</code>, multiply <code>b × 9 (mod 43)</code>. In code, <strong>Fermat&#8217;s Little Theorem</strong> (<code>a^(p - 1) ≡ 1 (mod p)</code> for <code>a ≠ 0 mod p</code>, so <code>a × a^(p - 2) ≡ 1</code>) computes the modular inverse for any prime <code>p</code> in one formula: <code>a^(-1) ≡ a^(p - 2) (mod p)</code> (<code>a ≠ 0 mod p</code>). Check it on a 5-hour clock (<code>p = 5</code>): <code>2^(5 - 2) = 2³ = 8 ≡ 3 (mod 5)</code>, and indeed <code>2 × 3 = 6 ≡ 1 (mod 5)</code>.</p>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_elliptic_curves_over_a_finite_field">Elliptic Curves Over a Finite Field</h3>
+<div class="paragraph">
+<p>Bitcoin and deployed Cashu (<code>NUT-00</code>) use the <strong><code>secp256k1</code></strong> curve, defined by the equation:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code>y² ≡ x³ + 7 (mod p)</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>A point <code>(x, y)</code> lies on the curve if plugging <code>x</code> and <code>y</code> into both sides gives the same remainder modulo <code>p</code>. Before jumping to <code>secp256k1</code>'s 256-bit prime <code>p</code>, let us use the <strong>exact same equation</strong> on our tiny prime <code>p = 43</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code>y² ≡ x³ + 7 (mod 43)</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Check whether <code>G = (2, 12)</code> lies on this curve:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p>Left side: <code>12² = 144 = (3 × 43) + 15 ≡ 15 (mod 43)</code>.</p>
+</li>
+<li>
+<p>Right side: <code>2³ + 7 = 8 + 7 = 15 ≡ 15 (mod 43)</code>.</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>Both sides equal <code>15</code>, so <code>G = (2, 12)</code> is a valid curve point. Testing all <code>x</code> from <code>0</code> to <code>42</code> yields exactly 30 valid <code>(x, y)</code> pairs. Together with one special zero point called the <strong>point at infinity</strong> (<code>O</code>), this small curve contains 31 points in total—we say the curve has <strong>group order <code>n = 31</code></strong>.</p>
+</div>
+<div class="paragraph">
+<p>Notice there are two different primes at work: <code>p = 43</code> is the clock size for coordinates <code>(x, y)</code>, while <code>n = 31</code> is the total number of points (the loop length before repeated additions wrap back to <code>O</code>). Because <code>n = 31</code> is prime (just like <code>secp256k1</code>), repeatedly adding any point except <code>O</code> to itself eventually visits every point on the curve.</p>
+</div>
+<div class="sect3">
+<h4 id="_point_negation_addition_and_doubling">Point Negation, Addition, and Doubling</h4>
+<div class="paragraph">
+<p>Over real numbers, elliptic-curve addition has a geometric <strong>chord-and-tangent rule</strong>: draw a straight line through two points <code>P</code> and <code>Q</code> (or the tangent line touching <code>P</code> when doubling <code>P + P</code>), find the third point <code>R'</code> where the line hits the curve, and reflect it vertically across the x-axis to get <code>R = P + Q</code>. A vertical line through <code>P</code> and its vertical mirror <code>-P</code> never hits the curve a third time—which is why we define the <strong>point at infinity <code>O</code></strong> as the group&#8217;s zero element:</p>
+</div>
+<div class="imageblock">
+<div class="content">
+<img src="/book/images/ch03-chord-and-tangent.svg" alt="Elliptic-Curve Point Addition and Negation" width="100%">
+</div>
+</div>
+<div class="paragraph">
+<p>Over a finite field <code>F_p</code>, the curve becomes a scatter of discrete dots, yet the exact same algebraic slope (<code>λ</code>, read "lambda") and reflection formulas still produce a valid curve point. Below, <code>·</code> denotes repeated point addition (distinct from ordinary multiplication <code>×</code>):</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><strong>Identity (<code>O</code>):</strong> <code>P + O = P</code>.</p>
+</li>
+<li>
+<p><strong>Negation (<code>-P</code>):</strong> Replace <code>y</code> with <code>(p - y) mod p</code>: <code>-(x, y) = (x, (p - y) mod p)</code>, so <code>P + (-P) = O</code>. For example, <code>-G = (2, 43 - 12) = (2, 31)</code>.</p>
+</li>
+<li>
+<p><strong>Adding two distinct points</strong> <code>P = (x1, y1)</code> and <code>Q = (x2, y2)</code> (<code>x1 ≠ x2</code>):</p>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code>λ  = (y2 - y1) × (x2 - x1)^(-1) mod p
+x3 = (λ² - x1 - x2) mod p
+y3 = (λ × (x1 - x3) - y1) mod p</code></pre>
+</div>
+</div>
+</li>
+<li>
+<p><strong>Doubling a point</strong> (<code>P + P = 2 · P</code>, using the tangent slope from calculus, for <code>y1 ≠ 0</code>; if <code>y1 = 0</code>, doubling yields <code>O</code>):</p>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code>λ  = (3 × x1²) × (2 × y1)^(-1) mod p
+x3 = (λ² - 2 × x1) mod p
+y3 = (λ × (x1 - x3) - y1) mod p</code></pre>
+</div>
+</div>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>Let us double <code>G = (2, 12)</code> on <code>y² ≡ x³ + 7 (mod 43)</code> by hand:</p>
+</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p>Compute the slope <code>λ</code>: <code>3 × 2² = 12</code> and <code>2 × 12 = 24</code>. Since <code>24^(-1) ≡ 9 (mod 43)</code>, we get <code>λ = 12 × 9 = 108 ≡ 22 (mod 43)</code>.</p>
+</li>
+<li>
+<p>Compute <code>x3</code>: <code>22² - 2 × 2 = 484 - 4 = 480</code>. Since <code>11 × 43 = 473</code>, <code>x3 = 480 - 473 = 7</code>.</p>
+</li>
+<li>
+<p>Compute <code>y3</code>: <code>22 × (2 - 7) - 12 = -110 - 12 = -122</code>. Adding <code>3 × 43 = 129</code> gives <code>y3 = 7</code>.</p>
+</li>
+</ol>
+</div>
+<div class="paragraph">
+<p>So <code>2 · G = (7, 7)</code>. Quick check: <code>7² = 49 ≡ 6 (mod 43)</code> and <code>7³ + 7 = 350 = (8 × 43) + 6 ≡ 6 (mod 43)</code>.</p>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_scalar_multiplication_k_g_and_one_way_hardness">Scalar Multiplication (<code>k · G</code>) and One-Way Hardness</h3>
+<div class="paragraph">
+<p>Scalar multiplication <code>k · G</code> adds <code>k</code> copies of <code>G</code> starting from the identity <code>O</code>. Rather than adding <code>G</code> one step at a time, we use <strong>double-and-add</strong>—writing <code>k</code> in binary, doubling the running point at every bit, and adding it to the accumulator only when that bit is <code>1</code>. Watch <code>k = 13</code> (binary <code>1101</code>, echoing <a href="/book/ch02#ch02_how_cashu_works" data-book-nav="ch02">[ch02_how_cashu_works]</a>'s 13-sat split) on our <code>p = 43</code> curve:</p>
+</div>
+<div class="imageblock">
+<div class="content">
+<img src="/book/images/ch03-double-and-add.svg" alt="Double-and-Add Scalar Multiplication for 13 * G" width="100%">
+</div>
+</div>
+<div class="paragraph">
+<p>Because the group order is <code>n = 31</code>, scalars wrap modulo <code>31</code> while coordinates wrap modulo <code>43</code>: <code>31 · G = O</code> and <code>32 · G = (2, 12) = 1 · G</code>.</p>
+</div>
+<div class="paragraph">
+<p>On our tiny <code>n = 31</code> curve, an attacker can list all 31 multiples of <code>G</code> and read off <code>k</code> immediately. Security comes from scaling <code>n</code> to 256 bits (<code>n ≈ 1.16 × 10^77</code>). On <code>secp256k1</code>, computing <code>K = k · G</code> with right-to-left double-and-add takes up to 512 group operations (at most 256 doublings and 256 additions across 256 loop iterations), whereas reversing <code>K</code> back to <code>k</code>—the <strong>Elliptic Curve Discrete Logarithm Problem (ECDLP)</strong>—requires roughly <code>2^128</code> group operations with the best known classical algorithm (Pollard&#8217;s rho), which is computationally infeasible.</p>
+</div>
+<div class="admonitionblock note">
+<table>
+<tr>
+<td class="icon">
+<div class="title">Note</div>
+</td>
+<td class="content">
+<div class="paragraph">
+<p><strong>Two distinct moduli on <code>secp256k1</code>:</strong> <code>NUT-00</code> adopts the <code>secp256k1</code> parameters from the SEC2 v2 elliptic-curve standard (coordinates <code>(x, y)</code> live modulo <code>p</code>; scalars <code>k</code>, <code>r</code> live modulo <code>n</code> with <code>1 &lt;= scalar &lt; n</code>):</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code>p = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F
+    (= 2^256 - 2^32 - 977, field prime for coordinates)
+n = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
+    (prime group order for scalars)</code></pre>
+</div>
+</div>
+</td>
+</tr>
+</table>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_sec1_point_compression_02_and_03_prefixes">SEC1 Point Compression (<code>02</code> and <code>03</code> Prefixes)</h3>
+<div class="paragraph">
+<p>A raw <code>secp256k1</code> point <code>(x, y)</code> has two 32-byte coordinates (64 bytes, or 65 bytes with a <code>0x04</code> prefix byte). <code>NUT-00</code> serializes curve points using the SEC1 elliptic-curve encoding standard as <strong>compressed public keys</strong>—just <strong>33 bytes</strong> (66 hex characters).</p>
+</div>
+<div class="paragraph">
+<p>Because <code>y² ≡ x³ + 7 (mod p)</code> has exactly two solutions for any valid <code>x</code>, every root <code>y</code> is paired with <code>p - y</code>.<sup class="footnote">[<a id="_footnoteref_1" class="footnote" href="#_footnotedef_1" title="View footnote.">1</a>]</sup> Since <code>p</code> is odd, one of <code>y</code> and <code>p - y</code> is always <strong>even</strong> and the other is always <strong>odd</strong>. Writing <code>||</code> for <strong>byte concatenation</strong> (gluing bytes end-to-end, not logical OR), a single prefix byte plus big-endian <code>x</code> (most-significant byte first) identifies the point uniquely:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><code>0x02 || x</code> (32-byte big-endian <code>x</code>) when <code>y</code> is even.</p>
+</li>
+<li>
+<p><code>0x03 || x</code> (32-byte big-endian <code>x</code>) when <code>y</code> is odd.</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>To decompress a 33-byte point on <code>secp256k1</code>, we first check that <code>x &lt; p</code> (rejecting non-canonical coordinates), compute <code>rhs = (x³ + 7) mod p</code>, and recover its square root. Because <code>secp256k1</code>'s prime satisfies <code>p ≡ 3 (mod 4)</code>, the <code>p ≡ 3 (mod 4)</code> square-root formula (following from Euler&#8217;s criterion) computes a candidate root in one exponentiation: <code>y = rhs^((p + 1) / 4) mod p</code>. We then verify <code>y² ≡ rhs (mod p)</code> (rejecting off-curve <code>x</code> values) and flip <code>y</code> to <code>p - y</code> if its even/odd parity disagrees with the <code>0x02</code>/<code>0x03</code> prefix byte. On our small <code>p = 43</code> curve (which also satisfies <code>43 ≡ 3 (mod 4)</code>), <code>G = (2, 12)</code> has an even <code>y</code> and compresses to <code>(0x02, 2)</code>, while <code>2 · G = (7, 7)</code> has an odd <code>y</code> and compresses to <code>(0x03, 7)</code>.</p>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_hashing_to_the_curve_hash_to_curve">Hashing to the Curve (<code>hash_to_curve</code>)</h3>
+<div class="paragraph">
+<p>In <a href="/book/ch01#ch01_intro" data-book-nav="ch01">[ch01_intro]</a>, we noted that Alice starts with a random secret string <code>x</code> (following <code>NUT-00</code>, <code>x</code> here is the secret, not a curve x-coordinate) and converts it into a curve point <code>Y = hash_to_curve(x)</code>. Why can&#8217;t Alice just turn her secret <code>x</code> into a scalar <code>a</code> (for example, by hashing <code>x</code> into a number) and set <code>Y = a · G</code>?</p>
+</div>
+<div class="paragraph">
+<p>Because Bob&#8217;s public key <code>K = k · G</code> is already public! If Alice knows a scalar <code>a</code> such that <code>Y = a · G</code>, she can <strong>forge a valid Mint signature on that secret without ever contacting Bob</strong>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code>C = a · K = a · (k · G) = k · (a · G) = k · Y</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Cashu&#8217;s blind signatures therefore require a point <code>Y</code> with <strong>no known discrete logarithm <code>a</code> relative to <code>G</code></strong>—so forging <code>k · Y</code> directly from <code>(G, K, Y)</code> for a fixed <code>Y</code> requires solving the Computational Diffie-Hellman (CDH) problem (and, because Bob signs arbitrary blinded points interactively, full BDHKE unforgeability rests on the stronger One-More Diffie-Hellman assumption).</p>
+</div>
+<div class="paragraph">
+<p><code>NUT-00</code> maps arbitrary secret bytes <code>x</code> onto <code>secp256k1</code> using a deterministic <strong>try-and-increment</strong> <code>hash_to_curve</code> algorithm:</p>
+</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p>Compute <code>msg_hash = SHA256(DOMAIN_SEPARATOR || x)</code>, where <code>DOMAIN_SEPARATOR</code> is the fixed 28-byte ASCII string <code>Secp256k1_HashToCurve_Cashu_</code> (preventing cross-protocol hash reuse).</p>
+</li>
+<li>
+<p>Starting at <code>counter = 0</code>, encode <code>counter</code> as a 4-byte (<code>uint32</code>) <strong>little-endian</strong> integer (<code>3</code> is <code>03 00 00 00</code>), compute <code>candidate_x = SHA256(msg_hash || LE32(counter))</code>, prepend <code>0x02</code> (selecting the even-<code>y</code> root), and test whether <code>0x02 || candidate_x</code> decompresses to a valid <code>secp256k1</code> point (<code>candidate_x &lt; p</code> and <code>candidate_x³ + 7</code> is a square mod <code>p</code>). Return <code>Y</code> on the first hit; otherwise increment <code>counter</code> and repeat.</p>
+</li>
+</ol>
+</div>
+<div class="imageblock">
+<div class="content">
+<img src="/book/images/ch03-hash-to-curve.svg" alt="NUT-00 hash_to_curve Try-and-Increment Pipeline" width="100%">
+</div>
+</div>
+<div class="paragraph">
+<p>Roughly half of all candidate <code>x</code> values make <code>x³ + 7</code> a square modulo <code>p</code>, so the loop succeeds in about two tries on average. Although <code>NUT-00</code> leaves the upper bound unstated, <code>cdk</code>, <code>cashu-ts</code>, and <code>nutshell</code> all cap the loop at <code>2^16 = 65,536</code> attempts (under uniform SHA-256 outputs, the chance of exhausting all tries is roughly <code>1 in 2^65536</code>—effectively zero).</p>
+</div>
+<div class="paragraph">
+<p>Here are the three official <code>NUT-00</code> test vectors (<code>tests/00-tests.md</code>):<sup class="footnote">[<a id="_footnoteref_2" class="footnote" href="#_footnotedef_2" title="View footnote.">2</a>]</sup></p>
+</div>
+<table class="tableblock frame-all grid-all stretch">
+<colgroup>
+<col style="width: 33.3333%;">
+<col style="width: 16.6666%;">
+<col style="width: 50.0001%;">
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">32-Byte Input x (hex)</th>
+<th class="tableblock halign-left valign-top">Counter</th>
+<th class="tableblock halign-left valign-top">Output Point Y (compressed hex)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>0000…0000</code> (32 zero bytes)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>0</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>024cce997d3b518f739663b757deaec95bcd9473c30a14ac2fd04023a739d1a725</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>0000…0001</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>3</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>022e7158e11c9506f1aa4248bf531298daa7febd6194f003edcd9b93ade6253acf</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>0000…0002</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>3</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>026cdbe15362df59cd1dd3c9c11de8aedac2106eca69236ecd9fbe117af897be4f</code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="sect2">
+<h3 id="_putting_it_together_hand_checkable_bdhke_preview">Putting It Together: Hand-Checkable BDHKE Preview</h3>
+<div class="paragraph">
+<p>As a bridge to <a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">[ch04_blind_signatures]</a>, watch <a href="/book/ch01#ch01_intro" data-book-nav="ch01">[ch01_intro]</a>'s blind signature run on our <code>p = 43</code> small curve (<code>G = (2, 12)</code>, Bob&#8217;s private key <code>k = 7</code>, public key <code>K = 7 · G = (25, 18)</code>):</p>
+</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p>Pick a sample curve point <code>Y = (12, 12)</code> on this tiny curve (chosen directly for hand arithmetic rather than from <code>hash_to_curve</code>) and Alice&#8217;s random blinding scalar <code>r = 3</code>. (On this 31-point teaching curve, every point&#8217;s discrete log is trivially known—<code>Y = 5 · G</code>—which is why real Cashu uses 256-bit <code>secp256k1</code>.)</p>
+</li>
+<li>
+<p><strong>Blind:</strong> <code>B_ = Y + 3 · G = (12, 12) + (35, 21) = (32, 40)</code> (where <code>3 · G = 2 · G + G = (35, 21)</code>).</p>
+</li>
+<li>
+<p><strong>Sign:</strong> Bob computes <code>C_ = 7 · B_ = 7 · (32, 40) = (29, 12)</code>.</p>
+</li>
+<li>
+<p><strong>Unblind:</strong> Alice computes <code>r · K = 3 · (25, 18) = (42, 36)</code>, negates it to <code>-(42, 36) = (42, 7)</code>, and adds: <code>C = (29, 12) + (42, 7) = (21, 18)</code> (since <code>7 · (Y + 3 · G) - 3 · (7 · G) = 7 · Y</code>).</p>
+</li>
+<li>
+<p><strong>Verify:</strong> Bob computes <code>7 · Y = 7 · (12, 12) = (21, 18) == C</code>.</p>
+</li>
+</ol>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_contributor_map_where_secp256k1_hash_to_curve_live">Contributor Map: Where <code>secp256k1</code> &amp; <code>hash_to_curve</code> Live</h3>
+<div class="paragraph">
+<p>To inspect or contribute to curve parsing and <code>hash_to_curve</code> in the upstream repositories, start here:</p>
+</div>
+<table class="tableblock frame-all grid-all stretch">
+<colgroup>
+<col style="width: 24%;">
+<col style="width: 31%;">
+<col style="width: 45%;">
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">Repository</th>
+<th class="tableblock halign-left valign-top">Design Highlights</th>
+<th class="tableblock halign-left valign-top">First Files to Open</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>cashubtc/cdk</code> (Rust)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Uses <code>XOnlyPublicKey::from_slice</code> + <code>Parity::Even</code>; <code>from_hex</code> enforces 66-char compressed SEC1; <code>Proof::y()</code> hashes UTF-8 <code>Secret::as_bytes()</code>.</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>crates/cashu/src/dhke.rs</code><br>
+<code>crates/cashu/src/nuts/nut01/public_key.rs</code><br>
+<code>crates/cashu/src/nuts/nut00/mod.rs</code><br>
+<code>crates/cashu/src/secret.rs</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>cashubtc/cashu-ts</code> (TypeScript)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Explicit <code>DataView</code> LE32 counter; <code>hashToCurveHex</code> rejects lone UTF-16 surrogates.</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/crypto/curve_secp.ts</code><br>
+<code>src/crypto/curves.ts</code><br>
+<code>test/crypto/core.test.ts</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>cashubtc/nutshell</code> (Python)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Wraps <code>coincurve.PublicKey</code> with <code>+</code>/<code>-</code>/<code>*</code> operators; <code>b_dhke.py</code> hashes UTF-8 secrets and caps attempts at <code>2^16</code>.</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>cashu/core/crypto/b_dhke.py</code><br>
+<code>cashu/core/crypto/secp.py</code><br>
+<code>tests/test_crypto.py</code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="sect2">
+<h3 id="_minimal_poc_milestone_real_secp256k1_hash_to_curve">Minimal PoC Milestone: Real <code>secp256k1</code> &amp; <code>hash_to_curve</code></h3>
+<div class="paragraph">
+<p>We now add real 256-bit <code>secp256k1</code> point validation and <code>NUT-00</code> <code>hash_to_curve</code> to both halves of our book-extracted PoC—never shipping a toy curve in code. In Rust, we build directly on the <code>secp256k1</code> and <code>sha2</code> crates (mirroring <code>cashubtc/cdk</code>). In TypeScript, we implement the exact 256-bit <code>secp256k1</code> field, point addition, double-and-add scalar multiplication, SEC1 compression/decompression, a minimal self-contained SHA-256 helper, and <code>hashToCurve</code> from scratch using native <code>BigInt</code>—with zero third-party or Node-only dependencies so it runs identically in Node and browsers!</p>
+</div>
+<div class="sect3">
+<h4 id="_rust_secp256k1_primitives_coderust_mint_pocsrccurve_rs">Rust <code>secp256k1</code> Primitives (<code>code/rust-mint-poc/src/curve.rs</code>)</h4>
+<div class="paragraph">
+<p>First, export <code>pub mod curve;</code> from <code>src/lib.rs</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="rust"><span class="k">pub</span> <span class="k">mod</span> <span class="n">curve</span><span class="p">;</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Next, implement <code>hash_to_curve</code>, UTF-8 <code>hash_secret_to_curve</code>, and strict 33-byte (<code>02</code>/<code>03</code>) compressed SEC1 parsing in <code>src/curve.rs</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="rust"><span class="k">use</span> <span class="nn">secp256k1</span><span class="p">::{</span><span class="n">Parity</span><span class="p">,</span> <span class="n">PublicKey</span><span class="p">,</span> <span class="n">Secp256k1</span><span class="p">,</span> <span class="n">SecretKey</span><span class="p">,</span> <span class="n">XOnlyPublicKey</span><span class="p">};</span>
+<span class="k">use</span> <span class="nn">sha2</span><span class="p">::{</span><span class="n">Digest</span><span class="p">,</span> <span class="n">Sha256</span><span class="p">};</span>
+
+<span class="k">pub</span> <span class="k">const</span> <span class="n">DOMAIN_SEPARATOR</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">]</span> <span class="o">=</span> <span class="s">b"Secp256k1_HashToCurve_Cashu_"</span><span class="p">;</span>
+<span class="k">pub</span> <span class="k">const</span> <span class="n">MAX_HASH_TO_CURVE_ATTEMPTS</span><span class="p">:</span> <span class="nb">u32</span> <span class="o">=</span> <span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="mi">16</span><span class="p">;</span>
+
+<span class="nd">#[derive(Debug,</span> <span class="nd">Clone,</span> <span class="nd">PartialEq,</span> <span class="nd">Eq)]</span>
+<span class="k">pub</span> <span class="k">enum</span> <span class="n">CurveError</span> <span class="p">{</span>
+    <span class="n">InvalidHex</span><span class="p">,</span>
+    <span class="n">InvalidCompressedPoint</span><span class="p">,</span>
+    <span class="n">InvalidScalar</span><span class="p">,</span>
+    <span class="n">NoValidPoint</span><span class="p">,</span>
+<span class="p">}</span>
+
+<span class="cd">/// NUT-00 hash_to_curve over raw message bytes (LE32 counter, even y).</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">hash_to_curve</span><span class="p">(</span><span class="n">message</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">])</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="n">PublicKey</span><span class="p">,</span> <span class="n">CurveError</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">msg_hasher</span> <span class="o">=</span> <span class="nn">Sha256</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="n">msg_hasher</span><span class="nf">.update</span><span class="p">(</span><span class="n">DOMAIN_SEPARATOR</span><span class="p">);</span>
+    <span class="n">msg_hasher</span><span class="nf">.update</span><span class="p">(</span><span class="n">message</span><span class="p">);</span>
+    <span class="k">let</span> <span class="n">msg_hash</span> <span class="o">=</span> <span class="n">msg_hasher</span><span class="nf">.finalize</span><span class="p">();</span>
+
+    <span class="k">for</span> <span class="n">counter</span> <span class="k">in</span> <span class="mi">0</span><span class="o">..</span><span class="n">MAX_HASH_TO_CURVE_ATTEMPTS</span> <span class="p">{</span>
+        <span class="k">let</span> <span class="k">mut</span> <span class="n">h</span> <span class="o">=</span> <span class="nn">Sha256</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+        <span class="n">h</span><span class="nf">.update</span><span class="p">(</span><span class="n">msg_hash</span><span class="p">);</span>
+        <span class="n">h</span><span class="nf">.update</span><span class="p">(</span><span class="n">counter</span><span class="nf">.to_le_bytes</span><span class="p">());</span>
+        <span class="k">let</span> <span class="n">candidate</span> <span class="o">=</span> <span class="n">h</span><span class="nf">.finalize</span><span class="p">();</span>
+        <span class="k">if</span> <span class="k">let</span> <span class="nf">Ok</span><span class="p">(</span><span class="n">xonly</span><span class="p">)</span> <span class="o">=</span> <span class="nn">XOnlyPublicKey</span><span class="p">::</span><span class="nf">from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="n">candidate</span><span class="p">)</span> <span class="p">{</span>
+            <span class="k">return</span> <span class="nf">Ok</span><span class="p">(</span><span class="nn">PublicKey</span><span class="p">::</span><span class="nf">from_x_only_public_key</span><span class="p">(</span>
+                <span class="n">xonly</span><span class="p">,</span>
+                <span class="nn">Parity</span><span class="p">::</span><span class="n">Even</span><span class="p">,</span>
+            <span class="p">));</span>
+        <span class="p">}</span>
+    <span class="p">}</span>
+    <span class="nf">Err</span><span class="p">(</span><span class="nn">CurveError</span><span class="p">::</span><span class="n">NoValidPoint</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="cd">/// Hash a NUT-00 Proof.secret string using its UTF-8 bytes.</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">hash_secret_to_curve</span><span class="p">(</span><span class="n">secret</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="n">PublicKey</span><span class="p">,</span> <span class="n">CurveError</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="nf">hash_to_curve</span><span class="p">(</span><span class="n">secret</span><span class="nf">.as_bytes</span><span class="p">())</span>
+<span class="p">}</span>
+
+<span class="cd">/// Parse a strict 33-byte (66 hex char) compressed SEC1 secp256k1 point.</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">parse_compressed_pubkey</span><span class="p">(</span>
+    <span class="n">hex_str</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">,</span>
+<span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="n">PublicKey</span><span class="p">,</span> <span class="n">CurveError</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">if</span> <span class="n">hex_str</span><span class="nf">.len</span><span class="p">()</span> <span class="o">!=</span> <span class="mi">66</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">CurveError</span><span class="p">::</span><span class="n">InvalidCompressedPoint</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="n">bytes</span> <span class="o">=</span> <span class="nn">hex</span><span class="p">::</span><span class="nf">decode</span><span class="p">(</span><span class="n">hex_str</span><span class="p">)</span><span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">CurveError</span><span class="p">::</span><span class="n">InvalidHex</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="k">if</span> <span class="n">bytes</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">!=</span> <span class="mi">0x02</span> <span class="o">&amp;&amp;</span> <span class="n">bytes</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">!=</span> <span class="mi">0x03</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">CurveError</span><span class="p">::</span><span class="n">InvalidCompressedPoint</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="nn">PublicKey</span><span class="p">::</span><span class="nf">from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="n">bytes</span><span class="p">)</span>
+        <span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">CurveError</span><span class="p">::</span><span class="n">InvalidCompressedPoint</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">serialize_compressed</span><span class="p">(</span><span class="n">pk</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">PublicKey</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">String</span> <span class="p">{</span>
+    <span class="nn">hex</span><span class="p">::</span><span class="nf">encode</span><span class="p">(</span><span class="n">pk</span><span class="nf">.serialize</span><span class="p">())</span>
+<span class="p">}</span>
+
+<span class="cd">/// Derive a compressed secp256k1 public key hex from a 32-byte scalar hex.</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">public_key_from_scalar_hex</span><span class="p">(</span>
+    <span class="n">scalar_hex</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">,</span>
+<span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="nb">String</span><span class="p">,</span> <span class="n">CurveError</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="n">bytes</span> <span class="o">=</span>
+        <span class="nn">hex</span><span class="p">::</span><span class="nf">decode</span><span class="p">(</span><span class="n">scalar_hex</span><span class="p">)</span><span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">CurveError</span><span class="p">::</span><span class="n">InvalidHex</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="k">let</span> <span class="n">sk</span> <span class="o">=</span> <span class="nn">SecretKey</span><span class="p">::</span><span class="nf">from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="n">bytes</span><span class="p">)</span>
+        <span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">CurveError</span><span class="p">::</span><span class="n">InvalidScalar</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="k">let</span> <span class="n">secp</span> <span class="o">=</span> <span class="nn">Secp256k1</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="nf">Ok</span><span class="p">(</span><span class="nf">serialize_compressed</span><span class="p">(</span><span class="o">&amp;</span><span class="nn">PublicKey</span><span class="p">::</span><span class="nf">from_secret_key</span><span class="p">(</span><span class="o">&amp;</span><span class="n">secp</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">sk</span><span class="p">)))</span>
+<span class="p">}</span></code></pre>
+</div>
+</div>
+</div>
+<div class="sect3">
+<h4 id="_typescript_256_bit_secp256k1_from_scratch_codets_wallet_pocsrccurve_ts">TypeScript 256-Bit <code>secp256k1</code> From Scratch (<code>code/ts-wallet-poc/src/curve.ts</code>)</h4>
+<div class="paragraph">
+<p>In TypeScript, we implement the exact formulas from earlier in this chapter—modular exponentiation, Fermat inverse, point addition/doubling, double-and-add scalar multiplication, SEC1 decompression via <code>rhs^((p + 1) / 4) mod p</code>, a minimal FIPS 180-4 SHA-256 helper, and <code>NUT-00</code> <code>hashToCurve</code>—directly on 256-bit <code>secp256k1</code> with zero external or Node-only dependencies (note: this educational <code>BigInt</code> implementation is variable-time; production native code should use an audited constant-time library such as <code>libsecp256k1</code>, and production JavaScript should use an audited library such as <code>@noble/curves</code>, bearing in mind that JS JIT/GC runtimes cannot guarantee strict hardware-level constant time):</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="typescript"><span class="k">export</span> <span class="kd">const</span> <span class="nx">SECP256K1_P</span> <span class="o">=</span>
+  <span class="mh">0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f</span><span class="nx">n</span><span class="p">;</span>
+<span class="k">export</span> <span class="kd">const</span> <span class="nx">SECP256K1_N</span> <span class="o">=</span>
+  <span class="mh">0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141</span><span class="nx">n</span><span class="p">;</span>
+<span class="k">export</span> <span class="kd">const</span> <span class="nx">SECP256K1_G</span> <span class="o">=</span> <span class="p">{</span>
+  <span class="na">x</span><span class="p">:</span> <span class="mh">0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798</span><span class="nx">n</span><span class="p">,</span>
+  <span class="na">y</span><span class="p">:</span> <span class="mh">0x483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8</span><span class="nx">n</span><span class="p">,</span>
+<span class="p">}</span> <span class="kd">as const</span><span class="p">;</span>
+
+<span class="k">export</span> <span class="kd">const</span> <span class="nx">DOMAIN_SEPARATOR</span> <span class="o">=</span> <span class="dl">"</span><span class="s2">Secp256k1_HashToCurve_Cashu_</span><span class="dl">"</span><span class="p">;</span>
+<span class="kd">const</span> <span class="nx">DOMAIN_SEPARATOR_BYTES</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">TextEncoder</span><span class="p">().</span><span class="nf">encode</span><span class="p">(</span><span class="nx">DOMAIN_SEPARATOR</span><span class="p">);</span>
+<span class="k">export</span> <span class="kd">const</span> <span class="nx">MAX_HASH_TO_CURVE_ATTEMPTS</span> <span class="o">=</span> <span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="mi">16</span><span class="p">;</span>
+
+<span class="k">export</span> <span class="kr">interface</span> <span class="nx">Point</span> <span class="p">{</span>
+  <span class="k">readonly</span> <span class="nx">x</span><span class="p">:</span> <span class="nx">bigint</span><span class="p">;</span>
+  <span class="k">readonly</span> <span class="nx">y</span><span class="p">:</span> <span class="nx">bigint</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">modP</span><span class="p">(</span><span class="nx">a</span><span class="p">:</span> <span class="nx">bigint</span><span class="p">):</span> <span class="nx">bigint</span> <span class="p">{</span>
+  <span class="kd">const</span> <span class="nx">r</span> <span class="o">=</span> <span class="nx">a</span> <span class="o">%</span> <span class="nx">SECP256K1_P</span><span class="p">;</span>
+  <span class="k">return</span> <span class="nx">r</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="nx">n</span> <span class="p">?</span> <span class="nx">r</span> <span class="p">:</span> <span class="nx">r</span> <span class="o">+</span> <span class="nx">SECP256K1_P</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">modPow</span><span class="p">(</span><span class="nx">base</span><span class="p">:</span> <span class="nx">bigint</span><span class="p">,</span> <span class="nx">exp</span><span class="p">:</span> <span class="nx">bigint</span><span class="p">,</span> <span class="nx">m</span><span class="p">:</span> <span class="nx">bigint</span><span class="p">):</span> <span class="nx">bigint</span> <span class="p">{</span>
+  <span class="kd">let</span> <span class="nx">result</span> <span class="o">=</span> <span class="mi">1</span><span class="nx">n</span><span class="p">;</span>
+  <span class="kd">let</span> <span class="nx">b</span> <span class="o">=</span> <span class="p">((</span><span class="nx">base</span> <span class="o">%</span> <span class="nx">m</span><span class="p">)</span> <span class="o">+</span> <span class="nx">m</span><span class="p">)</span> <span class="o">%</span> <span class="nx">m</span><span class="p">;</span>
+  <span class="kd">let</span> <span class="nx">e</span> <span class="o">=</span> <span class="nx">exp</span><span class="p">;</span>
+  <span class="k">while </span><span class="p">(</span><span class="nx">e</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="nx">n</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">if </span><span class="p">((</span><span class="nx">e</span> <span class="o">&amp;</span> <span class="mi">1</span><span class="nx">n</span><span class="p">)</span> <span class="o">===</span> <span class="mi">1</span><span class="nx">n</span><span class="p">)</span> <span class="nx">result</span> <span class="o">=</span> <span class="p">(</span><span class="nx">result</span> <span class="o">*</span> <span class="nx">b</span><span class="p">)</span> <span class="o">%</span> <span class="nx">m</span><span class="p">;</span>
+    <span class="nx">b</span> <span class="o">=</span> <span class="p">(</span><span class="nx">b</span> <span class="o">*</span> <span class="nx">b</span><span class="p">)</span> <span class="o">%</span> <span class="nx">m</span><span class="p">;</span>
+    <span class="nx">e</span> <span class="o">&gt;&gt;=</span> <span class="mi">1</span><span class="nx">n</span><span class="p">;</span>
+  <span class="p">}</span>
+  <span class="k">return</span> <span class="nx">result</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">modInv</span><span class="p">(</span><span class="nx">a</span><span class="p">:</span> <span class="nx">bigint</span><span class="p">):</span> <span class="nx">bigint</span> <span class="p">{</span>
+  <span class="kd">const</span> <span class="nx">v</span> <span class="o">=</span> <span class="nf">modP</span><span class="p">(</span><span class="nx">a</span><span class="p">);</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">v</span> <span class="o">===</span> <span class="mi">0</span><span class="nx">n</span><span class="p">)</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">RangeError</span><span class="p">(</span><span class="dl">"</span><span class="s2">Zero has no modular inverse</span><span class="dl">"</span><span class="p">);</span>
+  <span class="k">return</span> <span class="nf">modPow</span><span class="p">(</span><span class="nx">v</span><span class="p">,</span> <span class="nx">SECP256K1_P</span> <span class="o">-</span> <span class="mi">2</span><span class="nx">n</span><span class="p">,</span> <span class="nx">SECP256K1_P</span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">pointNegate</span><span class="p">(</span><span class="nx">pt</span><span class="p">:</span> <span class="nx">Point</span> <span class="o">|</span> <span class="kc">null</span><span class="p">):</span> <span class="nx">Point</span> <span class="o">|</span> <span class="kc">null</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">pt</span> <span class="o">===</span> <span class="kc">null</span><span class="p">)</span> <span class="k">return</span> <span class="kc">null</span><span class="p">;</span>
+  <span class="k">return</span> <span class="p">{</span> <span class="na">x</span><span class="p">:</span> <span class="nx">pt</span><span class="p">.</span><span class="nx">x</span><span class="p">,</span> <span class="na">y</span><span class="p">:</span> <span class="nf">modP</span><span class="p">(</span><span class="o">-</span><span class="nx">pt</span><span class="p">.</span><span class="nx">y</span><span class="p">)</span> <span class="p">};</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">pointAdd</span><span class="p">(</span><span class="nx">a</span><span class="p">:</span> <span class="nx">Point</span> <span class="o">|</span> <span class="kc">null</span><span class="p">,</span> <span class="nx">b</span><span class="p">:</span> <span class="nx">Point</span> <span class="o">|</span> <span class="kc">null</span><span class="p">):</span> <span class="nx">Point</span> <span class="o">|</span> <span class="kc">null</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">a</span> <span class="o">===</span> <span class="kc">null</span><span class="p">)</span> <span class="k">return</span> <span class="nx">b</span><span class="p">;</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">b</span> <span class="o">===</span> <span class="kc">null</span><span class="p">)</span> <span class="k">return</span> <span class="nx">a</span><span class="p">;</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">a</span><span class="p">.</span><span class="nx">x</span> <span class="o">===</span> <span class="nx">b</span><span class="p">.</span><span class="nx">x</span> <span class="o">&amp;&amp;</span> <span class="nf">modP</span><span class="p">(</span><span class="nx">a</span><span class="p">.</span><span class="nx">y</span> <span class="o">+</span> <span class="nx">b</span><span class="p">.</span><span class="nx">y</span><span class="p">)</span> <span class="o">===</span> <span class="mi">0</span><span class="nx">n</span><span class="p">)</span> <span class="k">return</span> <span class="kc">null</span><span class="p">;</span>
+  <span class="kd">const</span> <span class="nx">lambda</span> <span class="o">=</span>
+    <span class="nx">a</span><span class="p">.</span><span class="nx">x</span> <span class="o">===</span> <span class="nx">b</span><span class="p">.</span><span class="nx">x</span> <span class="o">&amp;&amp;</span> <span class="nx">a</span><span class="p">.</span><span class="nx">y</span> <span class="o">===</span> <span class="nx">b</span><span class="p">.</span><span class="nx">y</span>
+      <span class="p">?</span> <span class="nf">modP</span><span class="p">(</span><span class="mi">3</span><span class="nx">n</span> <span class="o">*</span> <span class="nx">a</span><span class="p">.</span><span class="nx">x</span> <span class="o">*</span> <span class="nx">a</span><span class="p">.</span><span class="nx">x</span> <span class="o">*</span> <span class="nf">modInv</span><span class="p">(</span><span class="mi">2</span><span class="nx">n</span> <span class="o">*</span> <span class="nx">a</span><span class="p">.</span><span class="nx">y</span><span class="p">))</span>
+      <span class="p">:</span> <span class="nf">modP</span><span class="p">((</span><span class="nx">b</span><span class="p">.</span><span class="nx">y</span> <span class="o">-</span> <span class="nx">a</span><span class="p">.</span><span class="nx">y</span><span class="p">)</span> <span class="o">*</span> <span class="nf">modInv</span><span class="p">(</span><span class="nx">b</span><span class="p">.</span><span class="nx">x</span> <span class="o">-</span> <span class="nx">a</span><span class="p">.</span><span class="nx">x</span><span class="p">));</span>
+  <span class="kd">const</span> <span class="nx">x3</span> <span class="o">=</span> <span class="nf">modP</span><span class="p">(</span><span class="nx">lambda</span> <span class="o">*</span> <span class="nx">lambda</span> <span class="o">-</span> <span class="nx">a</span><span class="p">.</span><span class="nx">x</span> <span class="o">-</span> <span class="nx">b</span><span class="p">.</span><span class="nx">x</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">y3</span> <span class="o">=</span> <span class="nf">modP</span><span class="p">(</span><span class="nx">lambda</span> <span class="o">*</span> <span class="p">(</span><span class="nx">a</span><span class="p">.</span><span class="nx">x</span> <span class="o">-</span> <span class="nx">x3</span><span class="p">)</span> <span class="o">-</span> <span class="nx">a</span><span class="p">.</span><span class="nx">y</span><span class="p">);</span>
+  <span class="k">return</span> <span class="p">{</span> <span class="na">x</span><span class="p">:</span> <span class="nx">x3</span><span class="p">,</span> <span class="na">y</span><span class="p">:</span> <span class="nx">y3</span> <span class="p">};</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">scalarMul</span><span class="p">(</span><span class="nx">k</span><span class="p">:</span> <span class="nx">bigint</span><span class="p">,</span> <span class="nx">pt</span><span class="p">:</span> <span class="nx">Point</span> <span class="o">|</span> <span class="kc">null</span><span class="p">):</span> <span class="nx">Point</span> <span class="o">|</span> <span class="kc">null</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">k</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="nx">n</span><span class="p">)</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">RangeError</span><span class="p">(</span><span class="dl">"</span><span class="s2">Scalar k must be non-negative</span><span class="dl">"</span><span class="p">);</span>
+  <span class="kd">let</span> <span class="nx">acc</span><span class="p">:</span> <span class="nx">Point</span> <span class="o">|</span> <span class="kc">null</span> <span class="o">=</span> <span class="kc">null</span><span class="p">;</span>
+  <span class="kd">let</span> <span class="nx">base</span><span class="p">:</span> <span class="nx">Point</span> <span class="o">|</span> <span class="kc">null</span> <span class="o">=</span> <span class="nx">pt</span><span class="p">;</span>
+  <span class="kd">let</span> <span class="nx">rem</span> <span class="o">=</span> <span class="nx">k</span> <span class="o">%</span> <span class="nx">SECP256K1_N</span><span class="p">;</span>
+  <span class="k">while </span><span class="p">(</span><span class="nx">rem</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="nx">n</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">if </span><span class="p">((</span><span class="nx">rem</span> <span class="o">&amp;</span> <span class="mi">1</span><span class="nx">n</span><span class="p">)</span> <span class="o">===</span> <span class="mi">1</span><span class="nx">n</span><span class="p">)</span> <span class="nx">acc</span> <span class="o">=</span> <span class="nf">pointAdd</span><span class="p">(</span><span class="nx">acc</span><span class="p">,</span> <span class="nx">base</span><span class="p">);</span>
+    <span class="nx">base</span> <span class="o">=</span> <span class="nf">pointAdd</span><span class="p">(</span><span class="nx">base</span><span class="p">,</span> <span class="nx">base</span><span class="p">);</span>
+    <span class="nx">rem</span> <span class="o">&gt;&gt;=</span> <span class="mi">1</span><span class="nx">n</span><span class="p">;</span>
+  <span class="p">}</span>
+  <span class="k">return</span> <span class="nx">acc</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">compressPoint</span><span class="p">(</span><span class="nx">pt</span><span class="p">:</span> <span class="nx">Point</span><span class="p">):</span> <span class="kr">string</span> <span class="p">{</span>
+  <span class="kd">const</span> <span class="nx">prefix</span> <span class="o">=</span> <span class="p">(</span><span class="nx">pt</span><span class="p">.</span><span class="nx">y</span> <span class="o">&amp;</span> <span class="mi">1</span><span class="nx">n</span><span class="p">)</span> <span class="o">===</span> <span class="mi">0</span><span class="nx">n</span> <span class="p">?</span> <span class="dl">"</span><span class="s2">02</span><span class="dl">"</span> <span class="p">:</span> <span class="dl">"</span><span class="s2">03</span><span class="dl">"</span><span class="p">;</span>
+  <span class="k">return</span> <span class="nx">prefix</span> <span class="o">+</span> <span class="nx">pt</span><span class="p">.</span><span class="nx">x</span><span class="p">.</span><span class="nf">toString</span><span class="p">(</span><span class="mi">16</span><span class="p">).</span><span class="nf">padStart</span><span class="p">(</span><span class="mi">64</span><span class="p">,</span> <span class="dl">"</span><span class="s2">0</span><span class="dl">"</span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">decompressPoint</span><span class="p">(</span><span class="nx">hexStr</span><span class="p">:</span> <span class="kr">string</span><span class="p">):</span> <span class="nx">Point</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="sr">/^</span><span class="se">(</span><span class="sr">02|03</span><span class="se">)[</span><span class="sr">0-9a-fA-F</span><span class="se">]{64}</span><span class="sr">$/</span><span class="p">.</span><span class="nf">test</span><span class="p">(</span><span class="nx">hexStr</span><span class="p">))</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Expected 33-byte compressed SEC1 hex point</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="kd">const</span> <span class="nx">wantOdd</span> <span class="o">=</span> <span class="nx">hexStr</span><span class="p">.</span><span class="nf">startsWith</span><span class="p">(</span><span class="dl">"</span><span class="s2">03</span><span class="dl">"</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">x</span> <span class="o">=</span> <span class="nc">BigInt</span><span class="p">(</span><span class="dl">"</span><span class="s2">0x</span><span class="dl">"</span> <span class="o">+</span> <span class="nx">hexStr</span><span class="p">.</span><span class="nf">slice</span><span class="p">(</span><span class="mi">2</span><span class="p">));</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">x</span> <span class="o">&gt;=</span> <span class="nx">SECP256K1_P</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Point x-coordinate out of field range</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="kd">const</span> <span class="nx">rhs</span> <span class="o">=</span> <span class="nf">modP</span><span class="p">(</span><span class="nf">modPow</span><span class="p">(</span><span class="nx">x</span><span class="p">,</span> <span class="mi">3</span><span class="nx">n</span><span class="p">,</span> <span class="nx">SECP256K1_P</span><span class="p">)</span> <span class="o">+</span> <span class="mi">7</span><span class="nx">n</span><span class="p">);</span>
+  <span class="kd">let</span> <span class="nx">y</span> <span class="o">=</span> <span class="nf">modPow</span><span class="p">(</span><span class="nx">rhs</span><span class="p">,</span> <span class="p">(</span><span class="nx">SECP256K1_P</span> <span class="o">+</span> <span class="mi">1</span><span class="nx">n</span><span class="p">)</span> <span class="o">&gt;&gt;</span> <span class="mi">2</span><span class="nx">n</span><span class="p">,</span> <span class="nx">SECP256K1_P</span><span class="p">);</span>
+  <span class="k">if </span><span class="p">(</span><span class="nf">modP</span><span class="p">(</span><span class="nx">y</span> <span class="o">*</span> <span class="nx">y</span><span class="p">)</span> <span class="o">!==</span> <span class="nx">rhs</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Point is not on secp256k1</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="k">if </span><span class="p">(((</span><span class="nx">y</span> <span class="o">&amp;</span> <span class="mi">1</span><span class="nx">n</span><span class="p">)</span> <span class="o">===</span> <span class="mi">1</span><span class="nx">n</span><span class="p">)</span> <span class="o">!==</span> <span class="nx">wantOdd</span><span class="p">)</span> <span class="p">{</span>
+    <span class="nx">y</span> <span class="o">=</span> <span class="nx">SECP256K1_P</span> <span class="o">-</span> <span class="nx">y</span><span class="p">;</span>
+  <span class="p">}</span>
+  <span class="k">return</span> <span class="p">{</span> <span class="nx">x</span><span class="p">,</span> <span class="nx">y</span> <span class="p">};</span>
+<span class="p">}</span>
+
+<span class="kd">const</span> <span class="nx">SHA256_K</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">Uint32Array</span><span class="p">([</span>
+  <span class="mh">0x428a2f98</span><span class="p">,</span> <span class="mh">0x71374491</span><span class="p">,</span> <span class="mh">0xb5c0fbcf</span><span class="p">,</span> <span class="mh">0xe9b5dba5</span><span class="p">,</span> <span class="mh">0x3956c25b</span><span class="p">,</span> <span class="mh">0x59f111f1</span><span class="p">,</span>
+  <span class="mh">0x923f82a4</span><span class="p">,</span> <span class="mh">0xab1c5ed5</span><span class="p">,</span> <span class="mh">0xd807aa98</span><span class="p">,</span> <span class="mh">0x12835b01</span><span class="p">,</span> <span class="mh">0x243185be</span><span class="p">,</span> <span class="mh">0x550c7dc3</span><span class="p">,</span>
+  <span class="mh">0x72be5d74</span><span class="p">,</span> <span class="mh">0x80deb1fe</span><span class="p">,</span> <span class="mh">0x9bdc06a7</span><span class="p">,</span> <span class="mh">0xc19bf174</span><span class="p">,</span> <span class="mh">0xe49b69c1</span><span class="p">,</span> <span class="mh">0xefbe4786</span><span class="p">,</span>
+  <span class="mh">0x0fc19dc6</span><span class="p">,</span> <span class="mh">0x240ca1cc</span><span class="p">,</span> <span class="mh">0x2de92c6f</span><span class="p">,</span> <span class="mh">0x4a7484aa</span><span class="p">,</span> <span class="mh">0x5cb0a9dc</span><span class="p">,</span> <span class="mh">0x76f988da</span><span class="p">,</span>
+  <span class="mh">0x983e5152</span><span class="p">,</span> <span class="mh">0xa831c66d</span><span class="p">,</span> <span class="mh">0xb00327c8</span><span class="p">,</span> <span class="mh">0xbf597fc7</span><span class="p">,</span> <span class="mh">0xc6e00bf3</span><span class="p">,</span> <span class="mh">0xd5a79147</span><span class="p">,</span>
+  <span class="mh">0x06ca6351</span><span class="p">,</span> <span class="mh">0x14292967</span><span class="p">,</span> <span class="mh">0x27b70a85</span><span class="p">,</span> <span class="mh">0x2e1b2138</span><span class="p">,</span> <span class="mh">0x4d2c6dfc</span><span class="p">,</span> <span class="mh">0x53380d13</span><span class="p">,</span>
+  <span class="mh">0x650a7354</span><span class="p">,</span> <span class="mh">0x766a0abb</span><span class="p">,</span> <span class="mh">0x81c2c92e</span><span class="p">,</span> <span class="mh">0x92722c85</span><span class="p">,</span> <span class="mh">0xa2bfe8a1</span><span class="p">,</span> <span class="mh">0xa81a664b</span><span class="p">,</span>
+  <span class="mh">0xc24b8b70</span><span class="p">,</span> <span class="mh">0xc76c51a3</span><span class="p">,</span> <span class="mh">0xd192e819</span><span class="p">,</span> <span class="mh">0xd6990624</span><span class="p">,</span> <span class="mh">0xf40e3585</span><span class="p">,</span> <span class="mh">0x106aa070</span><span class="p">,</span>
+  <span class="mh">0x19a4c116</span><span class="p">,</span> <span class="mh">0x1e376c08</span><span class="p">,</span> <span class="mh">0x2748774c</span><span class="p">,</span> <span class="mh">0x34b0bcb5</span><span class="p">,</span> <span class="mh">0x391c0cb3</span><span class="p">,</span> <span class="mh">0x4ed8aa4a</span><span class="p">,</span>
+  <span class="mh">0x5b9cca4f</span><span class="p">,</span> <span class="mh">0x682e6ff3</span><span class="p">,</span> <span class="mh">0x748f82ee</span><span class="p">,</span> <span class="mh">0x78a5636f</span><span class="p">,</span> <span class="mh">0x84c87814</span><span class="p">,</span> <span class="mh">0x8cc70208</span><span class="p">,</span>
+  <span class="mh">0x90befffa</span><span class="p">,</span> <span class="mh">0xa4506ceb</span><span class="p">,</span> <span class="mh">0xbef9a3f7</span><span class="p">,</span> <span class="mh">0xc67178f2</span><span class="p">,</span>
+<span class="p">]);</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">sha256</span><span class="p">(...</span><span class="nx">chunks</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">[]):</span> <span class="nb">Uint8Array</span> <span class="p">{</span>
+  <span class="kd">let</span> <span class="nx">len</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">const</span> <span class="nx">c</span> <span class="k">of</span> <span class="nx">chunks</span><span class="p">)</span> <span class="nx">len</span> <span class="o">+=</span> <span class="nx">c</span><span class="p">.</span><span class="nx">length</span><span class="p">;</span>
+  <span class="kd">const</span> <span class="nx">padded</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">Uint8Array</span><span class="p">(</span><span class="nb">Math</span><span class="p">.</span><span class="nf">ceil</span><span class="p">((</span><span class="nx">len</span> <span class="o">+</span> <span class="mi">9</span><span class="p">)</span> <span class="o">/</span> <span class="mi">64</span><span class="p">)</span> <span class="o">*</span> <span class="mi">64</span><span class="p">);</span>
+  <span class="kd">let</span> <span class="nx">off</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">const</span> <span class="nx">c</span> <span class="k">of</span> <span class="nx">chunks</span><span class="p">)</span> <span class="p">{</span>
+    <span class="nx">padded</span><span class="p">.</span><span class="nf">set</span><span class="p">(</span><span class="nx">c</span><span class="p">,</span> <span class="nx">off</span><span class="p">);</span>
+    <span class="nx">off</span> <span class="o">+=</span> <span class="nx">c</span><span class="p">.</span><span class="nx">length</span><span class="p">;</span>
+  <span class="p">}</span>
+  <span class="nx">padded</span><span class="p">[</span><span class="nx">len</span><span class="p">]</span> <span class="o">=</span> <span class="mh">0x80</span><span class="p">;</span>
+  <span class="kd">const</span> <span class="nx">dv</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">DataView</span><span class="p">(</span><span class="nx">padded</span><span class="p">.</span><span class="nx">buffer</span><span class="p">);</span>
+  <span class="nx">dv</span><span class="p">.</span><span class="nf">setUint32</span><span class="p">(</span><span class="nx">padded</span><span class="p">.</span><span class="nx">length</span> <span class="o">-</span> <span class="mi">8</span><span class="p">,</span> <span class="nb">Math</span><span class="p">.</span><span class="nf">floor</span><span class="p">(</span><span class="nx">len</span> <span class="o">/</span> <span class="mh">0x20000000</span><span class="p">),</span> <span class="kc">false</span><span class="p">);</span>
+  <span class="nx">dv</span><span class="p">.</span><span class="nf">setUint32</span><span class="p">(</span><span class="nx">padded</span><span class="p">.</span><span class="nx">length</span> <span class="o">-</span> <span class="mi">4</span><span class="p">,</span> <span class="p">(</span><span class="nx">len</span> <span class="o">&lt;&lt;</span> <span class="mi">3</span><span class="p">)</span> <span class="o">&gt;&gt;&gt;</span> <span class="mi">0</span><span class="p">,</span> <span class="kc">false</span><span class="p">);</span>
+
+  <span class="kd">let</span> <span class="nx">h0</span> <span class="o">=</span> <span class="mh">0x6a09e667</span><span class="p">,</span> <span class="nx">h1</span> <span class="o">=</span> <span class="mh">0xbb67ae85</span><span class="p">,</span> <span class="nx">h2</span> <span class="o">=</span> <span class="mh">0x3c6ef372</span><span class="p">,</span> <span class="nx">h3</span> <span class="o">=</span> <span class="mh">0xa54ff53a</span><span class="p">;</span>
+  <span class="kd">let</span> <span class="nx">h4</span> <span class="o">=</span> <span class="mh">0x510e527f</span><span class="p">,</span> <span class="nx">h5</span> <span class="o">=</span> <span class="mh">0x9b05688c</span><span class="p">,</span> <span class="nx">h6</span> <span class="o">=</span> <span class="mh">0x1f83d9ab</span><span class="p">,</span> <span class="nx">h7</span> <span class="o">=</span> <span class="mh">0x5be0cd19</span><span class="p">;</span>
+  <span class="kd">const</span> <span class="nx">w</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">Uint32Array</span><span class="p">(</span><span class="mi">64</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">rotr</span> <span class="o">=</span> <span class="p">(</span><span class="nx">v</span><span class="p">:</span> <span class="kr">number</span><span class="p">,</span> <span class="nx">n</span><span class="p">:</span> <span class="kr">number</span><span class="p">)</span> <span class="o">=&gt;</span> <span class="p">(</span><span class="nx">v</span> <span class="o">&gt;&gt;&gt;</span> <span class="nx">n</span><span class="p">)</span> <span class="o">|</span> <span class="p">(</span><span class="nx">v</span> <span class="o">&lt;&lt;</span> <span class="p">(</span><span class="mi">32</span> <span class="o">-</span> <span class="nx">n</span><span class="p">));</span>
+
+  <span class="k">for </span><span class="p">(</span><span class="kd">let</span> <span class="nx">i</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span> <span class="nx">i</span> <span class="o">&lt;</span> <span class="nx">padded</span><span class="p">.</span><span class="nx">length</span><span class="p">;</span> <span class="nx">i</span> <span class="o">+=</span> <span class="mi">64</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">for </span><span class="p">(</span><span class="kd">let</span> <span class="nx">j</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span> <span class="nx">j</span> <span class="o">&lt;</span> <span class="mi">16</span><span class="p">;</span> <span class="nx">j</span><span class="o">++</span><span class="p">)</span> <span class="nx">w</span><span class="p">[</span><span class="nx">j</span><span class="p">]</span> <span class="o">=</span> <span class="nx">dv</span><span class="p">.</span><span class="nf">getUint32</span><span class="p">(</span><span class="nx">i</span> <span class="o">+</span> <span class="nx">j</span> <span class="o">*</span> <span class="mi">4</span><span class="p">,</span> <span class="kc">false</span><span class="p">);</span>
+    <span class="k">for </span><span class="p">(</span><span class="kd">let</span> <span class="nx">j</span> <span class="o">=</span> <span class="mi">16</span><span class="p">;</span> <span class="nx">j</span> <span class="o">&lt;</span> <span class="mi">64</span><span class="p">;</span> <span class="nx">j</span><span class="o">++</span><span class="p">)</span> <span class="p">{</span>
+      <span class="kd">const</span> <span class="nx">w15</span> <span class="o">=</span> <span class="nx">w</span><span class="p">[</span><span class="nx">j</span> <span class="o">-</span> <span class="mi">15</span><span class="p">]</span><span class="o">!</span><span class="p">;</span>
+      <span class="kd">const</span> <span class="nx">w2</span> <span class="o">=</span> <span class="nx">w</span><span class="p">[</span><span class="nx">j</span> <span class="o">-</span> <span class="mi">2</span><span class="p">]</span><span class="o">!</span><span class="p">;</span>
+      <span class="kd">const</span> <span class="nx">s0</span> <span class="o">=</span> <span class="nf">rotr</span><span class="p">(</span><span class="nx">w15</span><span class="p">,</span> <span class="mi">7</span><span class="p">)</span> <span class="o">^</span> <span class="nf">rotr</span><span class="p">(</span><span class="nx">w15</span><span class="p">,</span> <span class="mi">18</span><span class="p">)</span> <span class="o">^</span> <span class="p">(</span><span class="nx">w15</span> <span class="o">&gt;&gt;&gt;</span> <span class="mi">3</span><span class="p">);</span>
+      <span class="kd">const</span> <span class="nx">s1</span> <span class="o">=</span> <span class="nf">rotr</span><span class="p">(</span><span class="nx">w2</span><span class="p">,</span> <span class="mi">17</span><span class="p">)</span> <span class="o">^</span> <span class="nf">rotr</span><span class="p">(</span><span class="nx">w2</span><span class="p">,</span> <span class="mi">19</span><span class="p">)</span> <span class="o">^</span> <span class="p">(</span><span class="nx">w2</span> <span class="o">&gt;&gt;&gt;</span> <span class="mi">10</span><span class="p">);</span>
+      <span class="nx">w</span><span class="p">[</span><span class="nx">j</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="nx">w</span><span class="p">[</span><span class="nx">j</span> <span class="o">-</span> <span class="mi">16</span><span class="p">]</span><span class="o">!</span> <span class="o">+</span> <span class="nx">s0</span> <span class="o">+</span> <span class="nx">w</span><span class="p">[</span><span class="nx">j</span> <span class="o">-</span> <span class="mi">7</span><span class="p">]</span><span class="o">!</span> <span class="o">+</span> <span class="nx">s1</span><span class="p">)</span> <span class="o">&gt;&gt;&gt;</span> <span class="mi">0</span><span class="p">;</span>
+    <span class="p">}</span>
+    <span class="kd">let</span> <span class="nx">a</span> <span class="o">=</span> <span class="nx">h0</span><span class="p">,</span> <span class="nx">b</span> <span class="o">=</span> <span class="nx">h1</span><span class="p">,</span> <span class="nx">c</span> <span class="o">=</span> <span class="nx">h2</span><span class="p">,</span> <span class="nx">d</span> <span class="o">=</span> <span class="nx">h3</span><span class="p">,</span> <span class="nx">e</span> <span class="o">=</span> <span class="nx">h4</span><span class="p">,</span> <span class="nx">f</span> <span class="o">=</span> <span class="nx">h5</span><span class="p">,</span> <span class="nx">g</span> <span class="o">=</span> <span class="nx">h6</span><span class="p">,</span> <span class="nx">h</span> <span class="o">=</span> <span class="nx">h7</span><span class="p">;</span>
+    <span class="k">for </span><span class="p">(</span><span class="kd">let</span> <span class="nx">j</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span> <span class="nx">j</span> <span class="o">&lt;</span> <span class="mi">64</span><span class="p">;</span> <span class="nx">j</span><span class="o">++</span><span class="p">)</span> <span class="p">{</span>
+      <span class="kd">const</span> <span class="nx">S1</span> <span class="o">=</span> <span class="nf">rotr</span><span class="p">(</span><span class="nx">e</span><span class="p">,</span> <span class="mi">6</span><span class="p">)</span> <span class="o">^</span> <span class="nf">rotr</span><span class="p">(</span><span class="nx">e</span><span class="p">,</span> <span class="mi">11</span><span class="p">)</span> <span class="o">^</span> <span class="nf">rotr</span><span class="p">(</span><span class="nx">e</span><span class="p">,</span> <span class="mi">25</span><span class="p">);</span>
+      <span class="kd">const</span> <span class="nx">ch</span> <span class="o">=</span> <span class="p">(</span><span class="nx">e</span> <span class="o">&amp;</span> <span class="nx">f</span><span class="p">)</span> <span class="o">^</span> <span class="p">(</span><span class="o">~</span><span class="nx">e</span> <span class="o">&amp;</span> <span class="nx">g</span><span class="p">);</span>
+      <span class="kd">const</span> <span class="nx">t1</span> <span class="o">=</span> <span class="p">(</span><span class="nx">h</span> <span class="o">+</span> <span class="nx">S1</span> <span class="o">+</span> <span class="nx">ch</span> <span class="o">+</span> <span class="nx">SHA256_K</span><span class="p">[</span><span class="nx">j</span><span class="p">]</span><span class="o">!</span> <span class="o">+</span> <span class="nx">w</span><span class="p">[</span><span class="nx">j</span><span class="p">]</span><span class="o">!</span><span class="p">)</span> <span class="o">&gt;&gt;&gt;</span> <span class="mi">0</span><span class="p">;</span>
+      <span class="kd">const</span> <span class="nx">S0</span> <span class="o">=</span> <span class="nf">rotr</span><span class="p">(</span><span class="nx">a</span><span class="p">,</span> <span class="mi">2</span><span class="p">)</span> <span class="o">^</span> <span class="nf">rotr</span><span class="p">(</span><span class="nx">a</span><span class="p">,</span> <span class="mi">13</span><span class="p">)</span> <span class="o">^</span> <span class="nf">rotr</span><span class="p">(</span><span class="nx">a</span><span class="p">,</span> <span class="mi">22</span><span class="p">);</span>
+      <span class="kd">const</span> <span class="nx">maj</span> <span class="o">=</span> <span class="p">(</span><span class="nx">a</span> <span class="o">&amp;</span> <span class="nx">b</span><span class="p">)</span> <span class="o">^</span> <span class="p">(</span><span class="nx">a</span> <span class="o">&amp;</span> <span class="nx">c</span><span class="p">)</span> <span class="o">^</span> <span class="p">(</span><span class="nx">b</span> <span class="o">&amp;</span> <span class="nx">c</span><span class="p">);</span>
+      <span class="kd">const</span> <span class="nx">t2</span> <span class="o">=</span> <span class="p">(</span><span class="nx">S0</span> <span class="o">+</span> <span class="nx">maj</span><span class="p">)</span> <span class="o">&gt;&gt;&gt;</span> <span class="mi">0</span><span class="p">;</span>
+      <span class="nx">h</span> <span class="o">=</span> <span class="nx">g</span><span class="p">;</span> <span class="nx">g</span> <span class="o">=</span> <span class="nx">f</span><span class="p">;</span> <span class="nx">f</span> <span class="o">=</span> <span class="nx">e</span><span class="p">;</span> <span class="nx">e</span> <span class="o">=</span> <span class="p">(</span><span class="nx">d</span> <span class="o">+</span> <span class="nx">t1</span><span class="p">)</span> <span class="o">&gt;&gt;&gt;</span> <span class="mi">0</span><span class="p">;</span>
+      <span class="nx">d</span> <span class="o">=</span> <span class="nx">c</span><span class="p">;</span> <span class="nx">c</span> <span class="o">=</span> <span class="nx">b</span><span class="p">;</span> <span class="nx">b</span> <span class="o">=</span> <span class="nx">a</span><span class="p">;</span> <span class="nx">a</span> <span class="o">=</span> <span class="p">(</span><span class="nx">t1</span> <span class="o">+</span> <span class="nx">t2</span><span class="p">)</span> <span class="o">&gt;&gt;&gt;</span> <span class="mi">0</span><span class="p">;</span>
+    <span class="p">}</span>
+    <span class="nx">h0</span> <span class="o">=</span> <span class="p">(</span><span class="nx">h0</span> <span class="o">+</span> <span class="nx">a</span><span class="p">)</span> <span class="o">&gt;&gt;&gt;</span> <span class="mi">0</span><span class="p">;</span> <span class="nx">h1</span> <span class="o">=</span> <span class="p">(</span><span class="nx">h1</span> <span class="o">+</span> <span class="nx">b</span><span class="p">)</span> <span class="o">&gt;&gt;&gt;</span> <span class="mi">0</span><span class="p">;</span>
+    <span class="nx">h2</span> <span class="o">=</span> <span class="p">(</span><span class="nx">h2</span> <span class="o">+</span> <span class="nx">c</span><span class="p">)</span> <span class="o">&gt;&gt;&gt;</span> <span class="mi">0</span><span class="p">;</span> <span class="nx">h3</span> <span class="o">=</span> <span class="p">(</span><span class="nx">h3</span> <span class="o">+</span> <span class="nx">d</span><span class="p">)</span> <span class="o">&gt;&gt;&gt;</span> <span class="mi">0</span><span class="p">;</span>
+    <span class="nx">h4</span> <span class="o">=</span> <span class="p">(</span><span class="nx">h4</span> <span class="o">+</span> <span class="nx">e</span><span class="p">)</span> <span class="o">&gt;&gt;&gt;</span> <span class="mi">0</span><span class="p">;</span> <span class="nx">h5</span> <span class="o">=</span> <span class="p">(</span><span class="nx">h5</span> <span class="o">+</span> <span class="nx">f</span><span class="p">)</span> <span class="o">&gt;&gt;&gt;</span> <span class="mi">0</span><span class="p">;</span>
+    <span class="nx">h6</span> <span class="o">=</span> <span class="p">(</span><span class="nx">h6</span> <span class="o">+</span> <span class="nx">g</span><span class="p">)</span> <span class="o">&gt;&gt;&gt;</span> <span class="mi">0</span><span class="p">;</span> <span class="nx">h7</span> <span class="o">=</span> <span class="p">(</span><span class="nx">h7</span> <span class="o">+</span> <span class="nx">h</span><span class="p">)</span> <span class="o">&gt;&gt;&gt;</span> <span class="mi">0</span><span class="p">;</span>
+  <span class="p">}</span>
+  <span class="kd">const</span> <span class="nx">out</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">Uint8Array</span><span class="p">(</span><span class="mi">32</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">ov</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">DataView</span><span class="p">(</span><span class="nx">out</span><span class="p">.</span><span class="nx">buffer</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">state</span> <span class="o">=</span> <span class="p">[</span><span class="nx">h0</span><span class="p">,</span> <span class="nx">h1</span><span class="p">,</span> <span class="nx">h2</span><span class="p">,</span> <span class="nx">h3</span><span class="p">,</span> <span class="nx">h4</span><span class="p">,</span> <span class="nx">h5</span><span class="p">,</span> <span class="nx">h6</span><span class="p">,</span> <span class="nx">h7</span><span class="p">];</span>
+  <span class="nx">state</span><span class="p">.</span><span class="nf">forEach</span><span class="p">((</span><span class="nx">v</span><span class="p">,</span> <span class="nx">idx</span><span class="p">)</span> <span class="o">=&gt;</span> <span class="nx">ov</span><span class="p">.</span><span class="nf">setUint32</span><span class="p">(</span><span class="nx">idx</span> <span class="o">*</span> <span class="mi">4</span><span class="p">,</span> <span class="nx">v</span><span class="p">,</span> <span class="kc">false</span><span class="p">));</span>
+  <span class="k">return</span> <span class="nx">out</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">bytesToHex</span><span class="p">(</span><span class="nx">bytes</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">):</span> <span class="kr">string</span> <span class="p">{</span>
+  <span class="kd">let</span> <span class="nx">out</span> <span class="o">=</span> <span class="dl">""</span><span class="p">;</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">const</span> <span class="nx">b</span> <span class="k">of</span> <span class="nx">bytes</span><span class="p">)</span> <span class="nx">out</span> <span class="o">+=</span> <span class="nx">b</span><span class="p">.</span><span class="nf">toString</span><span class="p">(</span><span class="mi">16</span><span class="p">).</span><span class="nf">padStart</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="dl">"</span><span class="s2">0</span><span class="dl">"</span><span class="p">);</span>
+  <span class="k">return</span> <span class="nx">out</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">hashToCurve</span><span class="p">(</span><span class="nx">message</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">):</span> <span class="nx">Point</span> <span class="p">{</span>
+  <span class="kd">const</span> <span class="nx">msgHash</span> <span class="o">=</span> <span class="nf">sha256</span><span class="p">(</span><span class="nx">DOMAIN_SEPARATOR_BYTES</span><span class="p">,</span> <span class="nx">message</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">counterBuf</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">Uint8Array</span><span class="p">(</span><span class="mi">4</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">view</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">DataView</span><span class="p">(</span><span class="nx">counterBuf</span><span class="p">.</span><span class="nx">buffer</span><span class="p">);</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">let</span> <span class="nx">counter</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span> <span class="nx">counter</span> <span class="o">&lt;</span> <span class="nx">MAX_HASH_TO_CURVE_ATTEMPTS</span><span class="p">;</span> <span class="nx">counter</span><span class="o">++</span><span class="p">)</span> <span class="p">{</span>
+    <span class="nx">view</span><span class="p">.</span><span class="nf">setUint32</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="nx">counter</span><span class="p">,</span> <span class="kc">true</span><span class="p">);</span>
+    <span class="kd">const</span> <span class="nx">digest</span> <span class="o">=</span> <span class="nf">sha256</span><span class="p">(</span><span class="nx">msgHash</span><span class="p">,</span> <span class="nx">counterBuf</span><span class="p">);</span>
+    <span class="kd">const</span> <span class="nx">hex</span> <span class="o">=</span> <span class="dl">"</span><span class="s2">02</span><span class="dl">"</span> <span class="o">+</span> <span class="nf">bytesToHex</span><span class="p">(</span><span class="nx">digest</span><span class="p">);</span>
+    <span class="k">try</span> <span class="p">{</span>
+      <span class="k">return</span> <span class="nf">decompressPoint</span><span class="p">(</span><span class="nx">hex</span><span class="p">);</span>
+    <span class="p">}</span> <span class="k">catch</span> <span class="p">{</span>
+      <span class="c1">// Candidate x is not on curve; try next counter.</span>
+    <span class="p">}</span>
+  <span class="p">}</span>
+  <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">No valid point found</span><span class="dl">"</span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="kd">function</span> <span class="nf">hasLoneSurrogate</span><span class="p">(</span><span class="nx">text</span><span class="p">:</span> <span class="kr">string</span><span class="p">):</span> <span class="nx">boolean</span> <span class="p">{</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">let</span> <span class="nx">i</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span> <span class="nx">i</span> <span class="o">&lt;</span> <span class="nx">text</span><span class="p">.</span><span class="nx">length</span><span class="p">;</span> <span class="nx">i</span><span class="o">++</span><span class="p">)</span> <span class="p">{</span>
+    <span class="kd">const</span> <span class="nx">code</span> <span class="o">=</span> <span class="nx">text</span><span class="p">.</span><span class="nf">charCodeAt</span><span class="p">(</span><span class="nx">i</span><span class="p">);</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">code</span> <span class="o">&gt;=</span> <span class="mh">0xd800</span> <span class="o">&amp;&amp;</span> <span class="nx">code</span> <span class="o">&lt;=</span> <span class="mh">0xdbff</span><span class="p">)</span> <span class="p">{</span>
+      <span class="kd">const</span> <span class="nx">next</span> <span class="o">=</span> <span class="nx">text</span><span class="p">.</span><span class="nf">charCodeAt</span><span class="p">(</span><span class="nx">i</span> <span class="o">+</span> <span class="mi">1</span><span class="p">);</span>
+      <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="p">(</span><span class="nx">next</span> <span class="o">&gt;=</span> <span class="mh">0xdc00</span> <span class="o">&amp;&amp;</span> <span class="nx">next</span> <span class="o">&lt;=</span> <span class="mh">0xdfff</span><span class="p">))</span> <span class="k">return</span> <span class="kc">true</span><span class="p">;</span>
+      <span class="nx">i</span><span class="o">++</span><span class="p">;</span>
+    <span class="p">}</span> <span class="k">else</span> <span class="k">if </span><span class="p">(</span><span class="nx">code</span> <span class="o">&gt;=</span> <span class="mh">0xdc00</span> <span class="o">&amp;&amp;</span> <span class="nx">code</span> <span class="o">&lt;=</span> <span class="mh">0xdfff</span><span class="p">)</span> <span class="p">{</span>
+      <span class="k">return</span> <span class="kc">true</span><span class="p">;</span>
+    <span class="p">}</span>
+  <span class="p">}</span>
+  <span class="k">return</span> <span class="kc">false</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">hashSecretToCurve</span><span class="p">(</span><span class="nx">secret</span><span class="p">:</span> <span class="kr">string</span><span class="p">):</span> <span class="nx">Point</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span><span class="nf">hasLoneSurrogate</span><span class="p">(</span><span class="nx">secret</span><span class="p">))</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Secret contains invalid lone UTF-16 surrogate</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="k">return</span> <span class="nf">hashToCurve</span><span class="p">(</span><span class="k">new</span> <span class="nc">TextEncoder</span><span class="p">().</span><span class="nf">encode</span><span class="p">(</span><span class="nx">secret</span><span class="p">));</span>
+<span class="p">}</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Re-export the new curve primitives from <code>ts-wallet-poc/src/index.ts</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="typescript"><span class="k">export</span> <span class="p">{</span>
+  <span class="nx">SECP256K1_P</span><span class="p">,</span>
+  <span class="nx">SECP256K1_N</span><span class="p">,</span>
+  <span class="nx">SECP256K1_G</span><span class="p">,</span>
+  <span class="nx">DOMAIN_SEPARATOR</span><span class="p">,</span>
+  <span class="kd">type</span> <span class="nx">Point</span><span class="p">,</span>
+  <span class="nx">modP</span><span class="p">,</span>
+  <span class="nx">modPow</span><span class="p">,</span>
+  <span class="nx">modInv</span><span class="p">,</span>
+  <span class="nx">pointNegate</span><span class="p">,</span>
+  <span class="nx">pointAdd</span><span class="p">,</span>
+  <span class="nx">scalarMul</span><span class="p">,</span>
+  <span class="nx">compressPoint</span><span class="p">,</span>
+  <span class="nx">decompressPoint</span><span class="p">,</span>
+  <span class="nx">sha256</span><span class="p">,</span>
+  <span class="nx">bytesToHex</span><span class="p">,</span>
+  <span class="nx">hashToCurve</span><span class="p">,</span>
+  <span class="nx">hashSecretToCurve</span><span class="p">,</span>
+<span class="p">}</span> <span class="k">from</span> <span class="dl">"</span><span class="s2">./curve.js</span><span class="dl">"</span><span class="p">;</span></code></pre>
+</div>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_real_world_cryptographic_footguns">Real-World Cryptographic Footguns</h3>
+<div class="paragraph">
+<p>Production Cashu libraries have hit four subtle traps around these exact primitives:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><strong>UTF-8 ASCII bytes vs. hex-decoded bytes (the most common cross-implementation trap):</strong> The <code>tests/00-tests.md</code> test vectors feed 32 raw hex-decoded bytes into <code>hash_to_curve</code>. In production, however, the recommended format for a plain <code>Proof.secret</code> is a 64-character hex string, and <code>cdk</code> (<code>secret.as_bytes()</code>), <code>cashu-ts</code> (<code>new TextEncoder().encode(secret)</code>), and <code>nutshell</code> (<code>secret.encode("utf-8")</code>) all hash the <strong>64 UTF-8 ASCII bytes</strong> of that string—not the 32 decoded bytes! For example, the two-character text <code>"00"</code> is one byte (<code>0x00</code>) when hex-decoded, but two ASCII bytes (<code>0x30 0x30</code>) as UTF-8 text.<sup class="footnote">[<a id="_footnoteref_3" class="footnote" href="#_footnotedef_3" title="View footnote.">3</a>]</sup> Always hash the UTF-8 bytes of <code>Proof.secret</code>.</p>
+</li>
+<li>
+<p><strong>Little-endian <code>hash_to_curve</code> counter:</strong> <code>NUT-00</code> mandates a 4-byte little-endian counter. Always serialize explicitly (<code>to_le_bytes()</code> in Rust, <code>DataView.setUint32(0, counter, true)</code> in JavaScript) rather than relying on host byte order.<sup class="footnote">[<a id="_footnoteref_4" class="footnote" href="#_footnotedef_4" title="View footnote.">4</a>]</sup></p>
+</li>
+<li>
+<p><strong>Lenient UTF-8 / lone UTF-16 surrogates:</strong> JavaScript&#8217;s <code>TextDecoder</code> and <code>TextEncoder</code> silently replace malformed byte sequences or lone UTF-16 surrogates with <code>U+FFFD</code>, which can make two distinct malformed inputs hash to identical <code>Y</code> points.<sup class="footnote">[<a id="_footnoteref_5" class="footnote" href="#_footnotedef_5" title="View footnote.">5</a>]</sup> Reject lone surrogates before hashing (<code>hashSecretToCurve</code> above).</p>
+</li>
+<li>
+<p><strong>Uncompressed, off-curve, and infinity points:</strong> For <code>NUT-00</code>'s <code>secp256k1</code> wire format, enforce strict 33-byte (<code>02</code>/<code>03</code>) compressed SEC1 encoding (later v3 BLS12-381 extensions use 48-byte points; <a href="/book/ch12#ch12_v3_bls_and_transcripts" data-book-nav="ch12">[ch12_v3_bls_and_transcripts]</a>), check <code>x &lt; p</code> and <code>y² ≡ x³ + 7 (mod p)</code>, and reject the point at infinity (<code>O</code>) wherever a real public key, blinded message, or signature is expected.<sup class="footnote">[<a id="_footnoteref_6" class="footnote" href="#_footnotedef_6" title="View footnote.">6</a>]</sup></p>
+</li>
+</ul>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_hands_on_exercises">Hands-On Exercises</h3>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p><strong>Compute <code>6 · G</code> by hand:</strong> On <code>y² ≡ x³ + 7 (mod 43)</code> using <code>2 · G = (7, 7)</code> and <code>4 · G = (21, 18)</code>, apply the distinct-point addition formula to compute <code>6 · G = (2 · G) + (4 · G)</code>. (Hint: <code>14^(-1) ≡ 40 (mod 43)</code> since <code>14 × 40 = 560 = 13 × 43 + 1</code>.) Confirm you reach <code>(29, 31)</code>.</p>
+</li>
+<li>
+<p><strong>Test point negation and infinity:</strong> Verify by hand that <code>(7, 7) + (7, 36) = O</code> on <code>p = 43</code>, and compress both points to confirm one gets prefix <code>0x03</code> and the other <code>0x02</code>.</p>
+</li>
+<li>
+<p><strong>Verify the UTF-8 vs. hex trap on <code>secp256k1</code>:</strong> Pass the 64-character ASCII string <code>"00".repeat(32)</code> into <code>hashSecretToCurve</code> (UTF-8 bytes) versus passing <code>new Uint8Array(32)</code> (32 zero bytes) into <code>hashToCurve</code>. Confirm they produce completely different compressed points <code>Y</code>.</p>
+</li>
+</ol>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_review_questions">Review Questions</h3>
+<div class="paragraph">
+<p>Check your intuition before moving on (answers appear in <a href="/book/appd#appd_answer_key" data-book-nav="appd">Appendix D</a>).</p>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p><strong>1. Why can&#8217;t Alice turn her secret x into a scalar a and set Y = a * G instead of using NUT-00 hash_to_curve(x)?</strong></p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><a href="/book/appd#ans-ch03-q1-A" data-book-nav="appd">A. Scalar multiplication a * G produces an uncompressed 65-byte point that Cashu tokens reject.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch03-q1-B">B. Knowing a lets Alice forge a valid signature C = a * K = k * Y without ever contacting Bob.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch03-q1-C">C. Points generated as a * G cannot be negated when Alice later tries to unblind Bob&#8217;s C_.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch03-q1-D">D. Bob&#8217;s Mint cannot verify C == k * Y unless Y has an even y-coordinate from hash_to_curve.</a></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p><strong>2. On secp256k1, two different prime numbers govern the math: field prime p and group order n. Which modulus applies to a Mint private key k or blinding scalar r?</strong></p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><a href="/book/appd#ans-ch03-q2-A" data-book-nav="appd">A. Field prime p, because private keys are multiplied directly against curve coordinates (x, y).</a></p>
+</li>
+<li>
+<p><a href="#ans-ch03-q2-B">B. Either p or n works interchangeably because both primes have identical 256-bit lengths.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch03-q2-C">C. Group order n, because repeated additions of G wrap back to O after n steps.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch03-q2-D">D. The smaller 32-bit hash_to_curve counter modulus so scalars stay compatible with LE32.</a></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p><strong>3. A wallet builds a plain NUT-00 Proof.secret as the 64-character hex string "a3f0&#8230;&#8203;91c2" (generated from 32 random bytes). What exact bytes must both wallet and Mint feed into hash_to_curve?</strong></p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><a href="/book/appd#ans-ch03-q3-A" data-book-nav="appd">A. The 64 UTF-8 ASCII bytes of the secret string itself, not the 32 hex-decoded bytes.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch03-q3-B">B. The 32 raw hex-decoded bytes, matching how the three tests/00-tests.md vectors are written.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch03-q3-C">C. Either encoding works as long as the wallet prepends a 0x02 prefix before hashing.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch03-q3-D">D. The 32-byte SHA-256 digest of the secret with no NUT-00 domain separator prefix.</a></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p><strong>4. Why does a 33-byte SEC1 compressed secp256k1 point only need a single 0x02 or 0x03 prefix byte alongside the 32-byte x-coordinate?</strong></p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><a href="/book/appd#ans-ch03-q4-A" data-book-nav="appd">A. Every valid x-coordinate has one positive root y, and 0x02/0x03 flags whether x is compressed.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch03-q4-B">B. 0x02 means the point came from hash_to_curve, while 0x03 means it is a Mint public key K.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch03-q4-C">C. The 32-byte x-coordinate already stores y in its lowest bit, so the prefix is just padding.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch03-q4-D">D. For any valid x, y^2 = x^3 + 7 (mod p) has one even and one odd root, which 0x02/0x03 selects.</a></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_what_comes_next">What Comes Next</h3>
+<div class="paragraph">
+<p>You now have working 256-bit <code>secp256k1</code> primitives in both Rust (<code>libsecp256k1</code>) and TypeScript (pure educational <code>BigInt</code> matching every <code>NUT-00</code> <code>hash_to_curve</code> vector): finite fields, modular inverses, point addition and scalar multiplication, strict 33-byte SEC1 compression, and <code>NUT-00</code> <code>hash_to_curve</code>. In <a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">[ch04_blind_signatures]</a>, we put these exact primitives to work implementing full BDHKE blinding, signing, unblinding, verification, and <code>NUT-12</code> DLEQ proofs across our Rust Mint and TypeScript Wallet.</p>
+</div>
+</div>
+</div>
+</div>
+<div id="footnotes">
+<hr>
+<div class="footnote" id="_footnotedef_1">
+<a href="#_footnoteref_1">1</a>. Neither our <code>n = 31</code> small curve nor <code>secp256k1</code> has any <code>(x, y)</code> point with <code>y = 0</code>, because a point with <code>y = 0</code> would be its own negative (order 2), which cannot occur in a group of odd prime order.
+</div>
+<div class="footnote" id="_footnotedef_2">
+<a href="#_footnoteref_2">2</a>. The <code>Counter</code> column is independently verified; <code>tests/00-tests.md</code> only comments that vector 3 takes multiple iterations, though vector 2 also hits on <code>counter = 3</code>.
+</div>
+<div class="footnote" id="_footnotedef_3">
+<a href="#_footnoteref_3">3</a>. <code>cashubtc/nuts#452</code>.
+</div>
+<div class="footnote" id="_footnotedef_4">
+<a href="#_footnoteref_4">4</a>. <code>cashubtc/cashu-ts#1123</code>.
+</div>
+<div class="footnote" id="_footnotedef_5">
+<a href="#_footnoteref_5">5</a>. <code>cashubtc/cashu-ts#1097</code>.
+</div>
+<div class="footnote" id="_footnotedef_6">
+<a href="#_footnoteref_6">6</a>. <code>cashubtc/cashu-ts#781</code>.
+</div>
+</div>

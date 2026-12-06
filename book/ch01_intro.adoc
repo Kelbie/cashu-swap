@@ -1,0 +1,489 @@
+[role="pagenumrestart"]
+[[ch01_intro]]
+== Introduction
+
+Every Bitcoin transaction leaves a permanent public record on-chain. Lightning Network payments often require liquidity channels, online nodes, and routing hops. Cashu adds a third layer sitting above Bitcoin and Lightning: bitcoin-denominated digital bearer ecash issued by a server called a **Mint**, where blind signatures stop the Mint from linking the coins it issues to the coins it later redeems when the protocol is used normally.
+
+The price is **custody**. The Mint holds the underlying bitcoin and issues cryptographic IOUs in return. Understanding what a Mint can see, what it cannot see, and what happens if it misbehaves decides whether Cashu fits your use case.
+
+=== What Is Chaumian Ecash?
+
+In a traditional digital ledger (a bank or a custodial Lightning wallet), the server maintains an account table: _Alice has 10,000 sats (satoshis, the smallest unit of Bitcoin); Alice sends 2,000 sats to Carol_. The server sees every balance, every counterparty, and every payment graph.
+
+Chaumian ecash eliminates the account table. Instead of tracking balances by identity, the Mint issues individual **bearer notes**—digital equivalents of numbered banknotes—using a **blind signature**.
+
+Throughout the Cashu specification (`NUT-00`, introduced shortly), the three protocol actors always carry the same names: **Alice** is the sending user, **Bob** is the Mint, and **Carol** is the receiving user.
+
+[%unbreakable]
+--
+Think of a physical envelope lined with carbon paper (simplified from the two-step quote-then-mint flow in <<ch02_how_cashu_works>>):
+
+image::images/ch01-carbon-envelope.svg[The Carbon-Lined Envelope Analogy,width=100%]
+
+1. **Alice** writes a random serial number on a blank slip of paper, seals it inside a carbon-lined envelope, and hands the sealed envelope to **Bob** (the Mint) along with 64 sats over Lightning.
+2. **Bob** cannot read the serial number inside, but he stamps the outside of the envelope with his "64 sats" seal. The carbon paper transfers his seal onto the slip inside.
+3. **Alice** tears open the envelope and discards it. She now holds a genuine 64-sat note bearing Bob's seal—one whose serial number Bob did not see at issuance.
+4. **Alice** sends the note to **Carol**. When Carol presents the note to Bob, Bob recognizes his own seal, checks his list of already-spent serial numbers, marks Alice's serial number as spent, and either stamps a fresh sealed envelope that Carol prepared herself (invalidating Alice's copy while staying blind to Carol's new serial, assuming zero Mint fees) or pays a Lightning invoice Carol supplies.
+--
+
+Three verbs describe a coin's life at a Mint:
+
+* **Minting:** Depositing bitcoin (usually via Lightning) to receive fresh ecash notes.
+* **Swapping:** Exchanging existing ecash notes at the Mint for fresh notes of equal value (less any applicable fee).
+* **Melting:** Redeeming ecash notes at the Mint to pay out bitcoin (usually a Lightning invoice).
+
+=== Blind-Signature Intuition: Checkable Toy Numbers
+
+Before introducing elliptic curves in <<ch03_cryptographic_foundations>> and <<ch04_blind_signatures>>, we can verify the exact algebraic cancellation behind Cashu's blind signatures using grade-school arithmetic.
+
+A Cashu Mint maintains a separate key pair for each coin denomination it supports (for example, 1, 2, 4, …, 64 sats), grouped into a **keyset** and published via `GET /v1/keys` (`NUT-01`, <<ch05_keysets_and_mints>>). Each denomination needs its own key because the signing key itself binds a coin to its face value—a signature made with Bob's 64-sat key can only be redeemed for 64 sats (on the wire, each coin carries its `amount` and keyset `id` so Bob knows which key to check, <<ch02_how_cashu_works>>). Suppose Bob is issuing 64-sat notes: everyone agrees on a public base number `G = 10` (the **generator**), and Bob picks a secret multiplier `k = 7` (his **private key**) and publishes `K = k * G = 7 * 10 = 70` (his **public key**).
+
+Cashu marks blinded values with a trailing underscore (`_`). Walk through each step by hand:
+
+1. **Alice picks a secret serial number:** Let `Y = 6` represent Alice's coin serial number (in real Cashu, Alice starts from a random text secret `x` and runs a one-way converter `Y = hash_to_curve(x)`).
+2. **Alice blinds it:** Alice picks a random temporary disguise `r = 3` (the **blinding factor**) and adds `r * G`:
++
+[source]
+----
+B_ = Y + r * G = 6 + (3 * 10) = 36
+----
++
+Alice sends `B_ = 36` (the **blinded message**) to Bob.
+3. **Bob blind-signs it:** Bob multiplies whatever Alice sent by his secret key `k = 7`:
++
+[source]
+----
+C_ = k * B_ = 7 * 36 = 252
+----
++
+Bob returns `C_ = 252` (the **blind signature**) to Alice.
+4. **Alice unblinds it:** Alice removes her disguise using Bob's _public_ key (`K = 70`)—she never needs Bob's secret `k = 7`:
++
+[source]
+----
+C = C_ - (r * K) = 252 - (3 * 70) = 252 - 210 = 42
+----
++
+The result `C = 42` is the **unblinded signature**. Check it: `42 = 7 * 6 = k * Y`—the exact signature Bob would have produced if he had signed `Y = 6` directly. The disguise `r` vanished because `k * (Y + r * G) - r * (k * G) = k * Y`.
+5. **Carol redeems it:** Alice sends `(Y = 6, C = 42)` to Carol. Carol presents `(6, 42)` to Bob. Bob computes `k * Y = 7 * 6 = 42`, sees it matches `C = 42`, checks that `6` is not in his spent-secrets database, and marks `6` as spent. While our base-10 toy model leaks the last digit of `Y` (see the box below), on real `secp256k1` every past `B_` and every redeemed `Y` has **exactly one** blinding factor `r` satisfying `B_ = Y + r · G`. Because `r` is chosen uniformly at random, every `(B_, Y)` pairing is equally likely—so the blind-signing transcript reveals nothing about which issuance produced Carol's coin.
+
+[%unbreakable]
+--
+Here is the full flow across all three actors:
+
+image::images/ch01-toy-blind-flow.svg[Toy-Number Blind Signature Flow,width=100%]
+--
+
+[%unbreakable]
+[IMPORTANT]
+====
+**Why ordinary integers are only a teaching model:** Ordinary arithmetic proves the cancellation algebra, not security. With `G = 10`, the last digit of `B_ = 36` gives away `Y = 6`, and anyone can divide `K / G = 70 / 10 = 7` to recover Bob's private key `k`. Real Cashu runs this exact algebra on the `secp256k1` elliptic curve (using `·` for curve multiplication)—the **Blind Diffie-Hellman Key Exchange (BDHKE)**—where `K = k · G` is fast to compute, recovering `k` from `K` is infeasible, and computing `C = k · Y` from `(G, K, Y)` without `k` (the computational Diffie-Hellman problem) is likewise infeasible.
+
+**From secret `x` to curve point `Y`:** In real Cashu, Alice does not pick `Y` directly (otherwise she could pick `Y` as a known multiple of `G` and forge `C` from `K`—we prove why in <<ch03_cryptographic_foundations>>). She picks a random secret text string `x`, runs a one-way converter `Y = hash_to_curve(x)`, and sends `(x, C)` to Carol. At spend time, Bob recomputes `Y = hash_to_curve(x)` to verify `C` and record the coin spent (`NUT-00` speaks of recording `x`; `NUT-07` identifies proof state by `Y`).
+====
+
+=== Where Cashu Fits in the Bitcoin Stack
+
+Each layer of the Bitcoin stack trades off self-custody, privacy, and infrastructure complexity differently:
+
+[%unbreakable]
+[cols="2,2,2,2", options="header"]
+|===
+| Property | Bitcoin (On-Chain) | Lightning Network | Cashu Ecash
+
+| Custody model
+| Self-custodial
+| Self-custodial (with own node)
+| Custodial (single Mint operator)
+
+| Can exit without permission?
+| Yes (native)
+| Yes (force-close channel on-chain)
+| No (requires Mint cooperation)
+
+| Privacy from issuer / network
+| Public global ledger
+| Onion-routed; channel graph & balances partially visible
+| Blinded issuance unlinkable to ordinary spend (metadata still leaks)
+
+| Settlement & fees
+| ~10 min blocks; on-chain fee market
+| Sub-second possible; routing fees & channel liquidity
+| Token handed over instantly; receiver swaps at Mint to finalize (swaps/melts may charge input fees)
+
+| Wallet infrastructure
+| Full or light Bitcoin wallet
+| Channels, backups, always-online monitoring
+| Plain HTTP client storing small bearer tokens
+|===
+
+Most Cashu Mints use standard Lightning payment invoices (called `BOLT11` invoices) to accept deposits and pay withdrawals, turning one Lightning node into an ecash issuer for thousands of lightweight wallets. Receiving ecash requires no inbound Lightning liquidity—only an HTTP call to swap at the Mint—though funding a Mint or melting out to Lightning still depends on the Mint's Lightning liquidity.
+
+=== Trust and Privacy Trade-Offs
+
+Separate what the math guarantees from what you must trust.
+
+==== What You Must Trust the Mint With
+
+* **Custody risk:** The Mint holds the underlying bitcoin, and a dishonest or compromised operator can disappear with the reserves at any time. Federation (such as Fedimint) still leaves you trusting a custodian, because any off-chain system without permissionless on-chain exit is custodial; as an early contributor explained, Cashu chose a single operator to ship fast and stay easy to run.footnote:[`cashubtc/nuts#45`.] Users manage custody risk the same way they manage physical cash: keep small balances and spread them across independent Mints.
+* **Honest backing (fractional-reserve risk):** Blind signatures leave no public ledger. A Mint can sign a blinded message without receiving a matching deposit, producing a coin that passes every cryptographic check.footnote:[`cashubtc/nuts#451`.] No merged specification lets a user verify solvency; experimental Proof of Liabilities proposals remain in draft and can only account for the Mint's outstanding obligations (liabilities), not prove it still holds the bitcoin reserves to back them.footnote:[`cashubtc/nuts#388`.]
+* **Availability:** If a Mint goes offline, coins issued by that Mint cannot be swapped or melted until it returns.
+* **Bearer & backup risk:** Ecash is a bearer instrument: lose your device without a backup—or paste a token into the wrong chat—and whoever swaps it first owns the sats. Optional deterministic secrets (`NUT-13`, <<ch08_wallets_and_recovery>>) let wallets recover unspent coins from a single seed phrase.
+
+==== What Blind Signatures Protect—and Their Real-World Limits
+
+For a uniformly random blinding factor `r`, `B_ = Y + r · G` reveals no information about `Y` (and wallets must use fresh, never-reused secrets `x` so coins remain unlinkable and unspent). Blinding alone, however, does not stop leaks or attacks around the math:
+
+* **Key mismatch vs. unique keysets (`NUT-12` DLEQ):** Because Alice does not know Bob's secret `k`, a malicious Mint could sign Alice's coin with a mismatched private key `k' ≠ k` (silently corrupting `C` under `K`). Optional `NUT-12` DLEQ proofs (Discrete Log Equality—a zero-knowledge receipt proving Bob signed with the key behind `K`) let Alice detect any mismatch against `K` and also let Carol verify Bob's signature offline; whenever a Mint or token supplies a DLEQ proof, a `NUT-12`-supporting wallet **MUST** verify it. By contrast, if a Mint advertises a valid, *unique* keyset `K'` solely for Alice and signs consistently with `k'`, DLEQ against `K'` will pass—so defending against targeted keysets also relies on checking keys against a shared public view. Wallets **SHOULD** strip the entire `dleq` field before sending a proof back to the Mint, because the DLEQ challenge `e` and response `s` Bob issued—as well as Alice's blinding factor `r`—can each link the redeemed coin back to issuance (<<ch04_blind_signatures>>).
+* **Wallet fingerprinting:** If different wallet apps format the plain secret string `x` differently, a Mint can identify which software created a coin. `NUT-00` recommends generating plain secrets as 64-character hex strings from 32 random bytes.footnote:[`cashubtc/nuts/00.md` and `cashubtc/nuts#54`.]
+* **Network, timing, and amount correlation:** Even with perfect blinding, minting a lone coin on a quiet Mint and redeeming the same amount seconds later from the same IP address leaks linkage.
+* **Transport security:** Wallets identify a Mint by its URL and should talk to Mints over HTTPS (or an authenticated Tor `.onion` service) so a network attacker cannot tamper with requests or responses in flight.footnote:[`cashubtc/nuts#38`.]
+
+=== The NUTs Specification
+
+Cashu is specified by a numbered set of Markdown documents in `cashubtc/nuts` called **NUTs**—short for **N**otation, **U**sage, and **T**erminology.footnote:[`NUT-00` expands the `U` as "Utilization", while `cashubtc/nuts/README.md` uses "Usage".] Every Mint and Wallet must implement the seven mandatory NUTs and may implement optional extensions:
+
+[%unbreakable]
+[cols="1,3,1", options="header"]
+|===
+| Range | Scope | Requirement
+
+| `NUT-00` – `NUT-06`
+| Cryptography & models (`00`), Mint public keys (`01`), Keysets & fees (`02`), Swapping (`03`), Minting (`04`), Melting (`05`), Mint info (`06`)
+| Mandatory
+
+| `NUT-07` – `NUT-30`
+| Token state checks (`07`), spending conditions (`10`/`11`/`14`), offline ecash signature validation via DLEQ proofs (`12`), deterministic secrets (`13`), payment requests (`18`/`26`), Lightning `BOLT11`/`BOLT12` (`23`/`25`), and more (see <<appa_nuts_index>>)
+| Optional
+|===
+
+Draft v3 proposals (such as BLS12-381 signatures and Nutroot spending conditions) are not yet merged into the core spec; we cover them separately in <<ch12_v3_bls_and_transcripts>> and <<ch13_v3_nutroot_and_blinding>>.
+
+[TIP]
+====
+`NUT-04` (minting) and `NUT-05` (melting) are mandatory, yet `NUT-23` (BOLT11 Lightning invoices) is optional because Cashu decouples ecash mechanics from the funding rail. In practice, the production mints listed in `cashubtc/nuts/README.md` (`Nutshell`, `cdk-mintd`, `Nutmix`) implement `NUT-23` alongside the mandatory core.
+====
+
+New NUTs use standard specification keywords (`MUST`, `SHOULD`, `MAY` per RFC 2119), open under a `NUT-XX` placeholder until maintainers assign a number, require two approving reviews from core maintainers and contributors, and merge only once at least two independent implementation pull requests across different projects (typically `cdk`, `cashu-ts`, `nutshell`, or other public reviewed implementations) are ready to merge—after which the spec merges first (`cashubtc/nuts/CONTRIBUTING.md`).
+
+=== Contributor Map: Where This Lives in Production
+
+Before we write our minimal Mint and Wallet, note how the three primary upstream implementations organize these exact layers so you can jump straight into their repositories:
+
+[%unbreakable]
+[cols="2,3,3", options="header"]
+|===
+| Repository | Core Separation | First Files to Open
+
+| `cashubtc/cdk` (Rust)
+| Pure protocol types (`cashu`) → feature-gated `Mint`/`Wallet` (`cdk`) → HTTP/WS router (`cdk-axum`), where payment-method routes (`bolt11`, `bolt12`, and custom methods) mount dynamically via `create_custom_routers`.
+| `crates/cashu/src/lib.rs`, `crates/cdk/src/lib.rs`, `crates/cdk-axum/src/lib.rs`
+
+| `cashubtc/cashu-ts` (TypeScript)
+| Low-level HTTP/WS client (`Mint`) separated from a mostly-stateless `Wallet` facade (calling app owns proof storage; bootstrap with `await wallet.loadMint()`).
+| `src/index.ts`, `src/mint/Mint.ts`, `src/wallet/Wallet.ts`
+
+| `cashubtc/nutshell` (Python)
+| FastAPI `app.py` + `router.py` over a mixin-composed `Ledger`; stateful `Wallet` with built-in SQLite/Postgres persistence.
+| `cashu/mint/app.py`, `cashu/mint/ledger.py`, `cashu/wallet/wallet.py`
+|===
+
+=== Minimal Proof-of-Concept (PoC) Milestone: Initializing the Workspace
+
+As outlined in the Preface, this chapter lays the foundation for both codebases (`code/rust-mint-poc/` and `code/ts-wallet-poc/` hold the finished Chapter 14 codebase and manifests—including `Cargo.toml` with `[lints.rust] unsafe_code = "forbid"`, `package.json`, and `tsconfig.json`—while `generated/ch01/` holds the extracted Chapter 1 snapshot; see <<appb_minimal_poc_architecture>>):
+
+* **Rust Mint (`code/rust-mint-poc/`):** Keeps pure, transport-agnostic routing (`handle_request`) separate from the TCP socket loop (`main.rs`).
+* **TypeScript Wallet (`code/ts-wallet-poc/`):** Separates a thin `MintClient` HTTP transport (with an injectable `fetch` function) from a mostly-stateless `Wallet` facade.
+
+We wire up our first HTTP handshake: a PoC-only `GET /health` endpoint outside the Cashu spec (production Mints do not serve `/health`, so `Wallet.connect()` targets our local Mint until we add `/v1/keys` in <<ch05_keysets_and_mints>>), a minimal `GET /v1/info` stub (production `cdk` and `cashu-ts` wallets expect the `nuts` object added in <<ch05_keysets_and_mints>>), and a JSON error helper borrowing ``NUT-00``'s `+{"detail": "route not found", "code": 10000}+` shape (using an unregistered PoC-local code `10000`).
+
+==== The Rust Mint (`code/rust-mint-poc/`)
+
+First, `src/lib.rs` declares `MintConfig` and exports our transport-agnostic `http` module:
+
+[source,rust,file="rust-mint-poc/src/lib.rs"]
+----
+pub mod http;
+
+/// Static metadata for this minimal Mint instance.
+#[derive(Debug, Clone)]
+pub struct MintConfig {
+    pub name: String,
+    pub version: String,
+}
+
+impl Default for MintConfig {
+    fn default() -> Self {
+        Self {
+            name: "mastering-cashu-mint".to_string(),
+            version: format!(
+                "mastering-cashu/{}",
+                env!("CARGO_PKG_VERSION")
+            ),
+        }
+    }
+}
+----
+
+Next, `src/http.rs` implements `handle_request` as a pure function taking `(config, method, path, body)` and returning an `HttpResponse`—zero sockets and zero global state, so every route is unit-testable in memory:
+
+[source,rust,file="rust-mint-poc/src/http.rs"]
+----
+use crate::MintConfig;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpResponse {
+    pub status_code: u16,
+    pub reason: &'static str,
+    pub body: String,
+}
+
+impl HttpResponse {
+    pub fn ok_json(body: String) -> Self {
+        Self { status_code: 200, reason: "OK", body }
+    }
+
+    pub fn nut00_error(
+        status_code: u16,
+        reason: &'static str,
+        code: u32,
+        detail: &str,
+    ) -> Self {
+        let body = format!(
+            r#"{{"detail":"{}","code":{}}}"#,
+            json_escape(detail),
+            code
+        );
+        Self { status_code, reason, body }
+    }
+
+    pub fn to_wire_bytes(&self) -> Vec<u8> {
+        format!(
+            concat!(
+                "HTTP/1.1 {} {}\r\n",
+                "Content-Type: application/json\r\n",
+                "Content-Length: {}\r\n",
+                "Connection: close\r\n\r\n{}"
+            ),
+            self.status_code, self.reason, self.body.len(), self.body
+        )
+        .into_bytes()
+    }
+}
+
+pub fn json_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '"' => out.push_str(r#"\""#),
+            '\\' => out.push_str(r#"\\"#),
+            '\n' => out.push_str(r#"\n"#),
+            '\r' => out.push_str(r#"\r"#),
+            '\t' => out.push_str(r#"\t"#),
+            c if c.is_control() => {
+                out.push_str(&format!(r#"\u{:04x}"#, c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Transport-agnostic HTTP router for the minimal Mint.
+pub fn handle_request(
+    config: &MintConfig,
+    method: &str,
+    path: &str,
+    _body: &[u8],
+) -> HttpResponse {
+    let clean_path = path.split('?').next().unwrap_or(path);
+    match (method, clean_path) {
+        ("GET", "/health") => HttpResponse::ok_json(format!(
+            r#"{{"status":"ok","name":"{}","version":"{}"}}"#,
+            json_escape(&config.name),
+            json_escape(&config.version),
+        )),
+        ("GET", "/v1/info") => HttpResponse::ok_json(format!(
+            r#"{{"name":"{}","version":"{}"}}"#,
+            json_escape(&config.name),
+            json_escape(&config.version),
+        )),
+        _ => HttpResponse::nut00_error(
+            404,
+            "Not Found",
+            10000,
+            "route not found",
+        ),
+    }
+}
+----
+
+`NUT-00` defines the HTTP `400` error shape (`+{"detail": "<reason>", "code": <num>}+`); canonical numeric codes are catalogued in `cashubtc/nuts/error_codes.md`. Our PoC router returns HTTP `404` for unknown routes while reusing that same JSON shape with a PoC-local code `10000`.
+
+Finally, `src/main.rs` is a thin TCP wrapper around `handle_request` (draining HTTP request headers before writing the response so clients like `curl` never see a premature TCP reset):
+
+[source,rust,file="rust-mint-poc/src/main.rs"]
+----
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+
+use rust_mint_poc::http::handle_request;
+use rust_mint_poc::MintConfig;
+
+fn main() -> std::io::Result<()> {
+    let addr = std::env::var("MINT_ADDR")
+        .unwrap_or_else(|_| "127.0.0.1:3338".to_string());
+    let config = MintConfig::default();
+    let listener = TcpListener::bind(&addr)?;
+    eprintln!("rust-mint-poc listening on http://{addr}");
+
+    for stream in listener.incoming().flatten() {
+        let mut reader = BufReader::new(&stream);
+        let mut req_line = String::new();
+        if reader.read_line(&mut req_line).is_err() || req_line.is_empty() {
+            continue;
+        }
+        let mut hdr = String::new();
+        while reader.read_line(&mut hdr).map(|n| n > 2).unwrap_or(false) {
+            hdr.clear();
+        }
+        let mut parts = req_line.split_whitespace();
+        let method = parts.next().unwrap_or("");
+        let path = parts.next().unwrap_or("/");
+        let resp = handle_request(&config, method, path, &[]);
+        let mut writer = &stream;
+        let _ = writer.write_all(&resp.to_wire_bytes());
+    }
+    Ok(())
+}
+----
+
+==== The TypeScript Wallet (`code/ts-wallet-poc/`)
+
+`NUT-00` requires stripping trailing slashes from Mint URLs in serialized tokens, and `MintClient` applies the same normalization to its HTTP base URL while accepting an injectable `fetchFn` for deterministic unit tests:
+
+[%unbreakable]
+[source,typescript,file="ts-wallet-poc/src/mint.ts"]
+----
+export type FetchFn = typeof fetch;
+
+export interface HealthResponse {
+  status: string;
+  name: string;
+  version: string;
+}
+
+export interface MintInfoStub {
+  name: string;
+  version: string;
+}
+
+export class MintClient {
+  readonly mintUrl: string;
+  private readonly fetchFn: FetchFn;
+
+  constructor(mintUrl: string, fetchFn: FetchFn = fetch) {
+    // Strip trailing slashes (matching NUT-00's token Mint URL rule).
+    this.mintUrl = mintUrl.replace(/\/+$/, "");
+    this.fetchFn = fetchFn;
+  }
+
+  private async getJson<T>(path: string): Promise<T> {
+    const res = await this.fetchFn(`${this.mintUrl}${path}`);
+    if (!res.ok) {
+      throw new Error(`Mint HTTP ${res.status} on GET ${path}`);
+    }
+    return (await res.json()) as T;
+  }
+
+  async checkHealth(): Promise<HealthResponse> {
+    return this.getJson<HealthResponse>("/health");
+  }
+
+  async getInfo(): Promise<MintInfoStub> {
+    return this.getJson<MintInfoStub>("/v1/info");
+  }
+}
+----
+
+`Wallet` wraps `MintClient`, checks that `/health` returns `"status": "ok"`, and caches `/v1/info`:
+
+[source,typescript,file="ts-wallet-poc/src/wallet.ts"]
+----
+import {
+  MintClient,
+  type FetchFn,
+  type HealthResponse,
+  type MintInfoStub,
+} from "./mint.js";
+
+export class Wallet {
+  readonly mint: MintClient;
+  private cachedInfo: MintInfoStub | null = null;
+
+  constructor(mintUrl: string, fetchFn: FetchFn = fetch) {
+    this.mint = new MintClient(mintUrl, fetchFn);
+  }
+
+  async connect(): Promise<{ health: HealthResponse; info: MintInfoStub }> {
+    const health = await this.mint.checkHealth();
+    if (health.status !== "ok") {
+      throw new Error(`Mint unhealthy: ${health.status}`);
+    }
+    const info = await this.mint.getInfo();
+    this.cachedInfo = info;
+    return { health, info };
+  }
+
+  get info(): MintInfoStub | null {
+    return this.cachedInfo;
+  }
+}
+----
+
+And `src/index.ts` re-exports the public surface:
+
+[%unbreakable]
+[source,typescript,file="ts-wallet-poc/src/index.ts"]
+----
+export {
+  MintClient,
+  type FetchFn,
+  type HealthResponse,
+  type MintInfoStub,
+} from "./mint.js";
+export { Wallet } from "./wallet.js";
+----
+
+==== Running the Live Handshake
+
+[%unbreakable]
+--
+To test a live Rust-to-TypeScript handshake (with Rust `cargo`, Node 22+, and `tsc` installed), start the Mint in one terminal (`127.0.0.1:3338` by default, configurable via `MINT_ADDR`) and connect the compiled Wallet from another:
+
+[source,bash]
+----
+# Terminal 1: start the Mint on the default port (127.0.0.1:3338)
+(cd code/rust-mint-poc && cargo run)
+
+# Terminal 2: build and connect from the TypeScript Wallet
+(cd code/ts-wallet-poc && tsc -p tsconfig.json)
+node --input-type=module -e '
+  import { Wallet } from "./code/ts-wallet-poc/dist/index.js";
+  const res = await new Wallet("http://127.0.0.1:3338/").connect();
+  console.log(res);
+'
+----
+--
+
+=== Hands-On Exercises
+
+1. **Verify blind signing by hand:** Using Bob's toy parameters (`G = 10`, `k = 7`, `K = 70`), pick `Y = 11` and `r = 4`. Compute `B_`, Bob's `C_`, and Alice's unblinded `C`. Confirm that `C == k × Y` without using `k` during unblinding.
+2. **Simulate a mismatched signing key:** Using our chapter example (`G = 10`, `K = 70`, `Y = 6`, `r = 3`, `B_ = 36`), suppose Bob signs Alice's `B_` with a different private key `k' = 9` instead of his advertised `k = 7`. Compute `C_ = 9 × 36`, then unblind as Alice using `K = 70` (`C = C_ - 3 × 70`). Confirm that the resulting `C = 114` matches neither `7 × 6 = 42` nor `9 × 6 = 54` and would fail ordinary redemption under `K`. In our toy integer model Alice could divide `K / G = 7` to catch Bob, but on `secp256k1` she cannot recover `k`—which is why `NUT-12` DLEQ proofs are needed to *detect* a mismatched signing key.
+3. **Inspect the wire handshake:** Start `code/rust-mint-poc` with `cargo run`, then run `+curl -i http://127.0.0.1:3338/health+` (expect `200 OK`) and `+curl -i http://127.0.0.1:3338/v1/unknown+` (expect `404 Not Found` with the PoC's JSON error body following `NUT-00`).
+
+include::snippets/quiz-ch01.adoc[]
+
+=== What Comes Next
+
+Our Mint and Wallet can talk over HTTP, and you have checked the blind-signature cancellation algebra by hand. But there is a hole: Bob checks his spent-secrets list at redemption, and even if Carol asks a supporting Mint for proof state (`NUT-07`), a state check neither reserves the proof nor proves it was ever issued. When and how must Carol swap a coin (`NUT-03`) to be sure Alice did not already spend a copy, and what exact bytes travel between the three parties? In <<ch02_how_cashu_works>>, we answer both questions by tracing 13 sats through their full four-stage lifecycle—Minting, Peer-to-Peer Transfer, Swapping, and Melting—and defining the four core `NUT-00` data structures (`BlindedMessage`, `BlindSignature`, `Proof`, and `Token`) in both Rust and TypeScript.

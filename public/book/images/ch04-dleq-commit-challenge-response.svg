@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 278" width="640" height="278">
+  <defs>
+    <marker id="arr-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#B45309"/>
+    </marker>
+  </defs>
+
+  <!-- Title -->
+  <text x="16" y="22" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="13" font-weight="bold" fill="#111111">NUT-12 DLEQ Proof: Commit, Challenge, Response, and Verification</text>
+  <text x="16" y="38" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" fill="#4A4A4A">Bob proves log_G(K) == log_B_(C_) without revealing k; toy check on p = 43, n = 31 shown in amber.</text>
+
+  <!-- Left box: Bob (Prover) -->
+  <rect x="16" y="52" width="268" height="214" rx="6" fill="#FAFAFA" stroke="#1A1A1A" stroke-width="1.5"/>
+  <rect x="16" y="52" width="268" height="28" rx="6" fill="#111111"/>
+  <text x="150" y="70" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#FFFFFF" text-anchor="middle">Bob (Mint / Prover)</text>
+
+  <text x="28" y="98" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#111111">1. Commit (fresh nonce r_dleq)</text>
+  <text x="28" y="114" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#262626">R1 = r_dleq * G</text>
+  <text x="28" y="128" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#262626">R2 = r_dleq * B_</text>
+  <text x="28" y="143" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#92400E">r_dleq=6: (29,31), (34,3)</text>
+
+  <text x="28" y="167" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#111111">2. Challenge (Fiat-Shamir hash)</text>
+  <text x="28" y="183" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#262626">e = hash_e(R1, R2, K, C_)</text>
+  <text x="28" y="198" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#92400E">toy challenge: e = 4</text>
+
+  <text x="28" y="222" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#111111">3. Response (masked scalar)</text>
+  <text x="28" y="238" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#262626">s = (r_dleq + e * k) mod n</text>
+  <text x="28" y="253" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#92400E">(6 + 4*7) mod 31 = 3</text>
+
+  <!-- Arrow Bob -> Alice -->
+  <line x1="284" y1="164" x2="352" y2="164" stroke="#B45309" stroke-width="2" marker-end="url(#arr-a)"/>
+  <rect x="290" y="138" width="58" height="20" rx="3" fill="#FEF3C7" stroke="#B45309" stroke-width="1"/>
+  <text x="319" y="152" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#92400E" text-anchor="middle">{ e, s }</text>
+  <text x="319" y="179" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#92400E" text-anchor="middle">{ 4, 3 }</text>
+
+  <!-- Right box: Alice (Verifier) -->
+  <rect x="356" y="52" width="268" height="214" rx="6" fill="#FAFAFA" stroke="#1A1A1A" stroke-width="1.5"/>
+  <rect x="356" y="52" width="268" height="28" rx="6" fill="#1A1A1A"/>
+  <text x="490" y="70" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#FFFFFF" text-anchor="middle">Alice (Wallet / Verifier)</text>
+
+  <text x="368" y="98" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#111111">4. Rebuild Commitments</text>
+  <text x="368" y="116" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#262626">R1_chk = s * G  - e * K</text>
+  <text x="368" y="132" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#262626">R2_chk = s * B_ - e * C_</text>
+
+  <text x="368" y="156" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#92400E">Toy check (3 - 28 = -25 = 6 mod 31):</text>
+  <text x="368" y="172" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#92400E">R1_chk = 6 * G  = (29, 31)</text>
+  <text x="368" y="187" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#92400E">R2_chk = 6 * B_ = (34, 3)</text>
+
+  <rect x="368" y="204" width="244" height="48" rx="4" fill="#FEF3C7" stroke="#B45309" stroke-width="1.2"/>
+  <text x="490" y="222" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#92400E" text-anchor="middle">5. Verify Challenge Match</text>
+  <text x="490" y="239" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#111111" text-anchor="middle">hash_e(R1_chk,R2_chk,K,C_) == e</text>
+</svg>

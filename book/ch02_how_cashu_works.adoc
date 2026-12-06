@@ -1,0 +1,530 @@
+[[ch02_how_cashu_works]]
+== How Cashu Works
+
+<<ch01_intro>> left an open problem: Alice can hand Carol a valid bearer coin (a `Proof` on the wire), and because a digital file is trivial to copy, Carol can only treat the payment as settled once she swaps Alice's coin at the Mint for a brand-new coin whose secret only Carol knows.
+
+This chapter traces 13 sats through all four stages of a Cashu coin's life—**Minting**, **Peer-to-Peer Transfer**, **Swapping**, and **Melting**—explains why Cashu splits balances into power-of-two coins by convention, and implements the four core `NUT-00` data structures in both Rust and TypeScript.
+
+=== The Four Core Records at a Glance
+
+Four small records carry ecash across the wire (the first three each carry a keyset `id` identifying which set of Bob's denomination keys applies):
+
+* **`BlindedMessage` (`output`):** Alice's unsigned, disguised coin request.
+* **`BlindSignature` (`promise`):** Bob's blind stamp on a `BlindedMessage`.
+* **`Proof` (`input`):** A finished, unblinded bearer coin—the wire form of `(secret, C)`.
+* **`Token`:** A copy-pasteable package of ``Proof``s plus the Mint URL and unit for peer-to-peer transfer.
+
+=== The Four-Stage Lifecycle of 13 Sats
+
+Follow 13 sats from Alice's Lightning wallet to Carol, and finally back out to pay an 11-sat Lightning invoice. Assume Bob's Mint charges zero input fees and advertises power-of-two denominations (`1, 2, 4, 8, 16, …` sats)—so 13 sats splits into three coins `[1, 4, 8]` (we explain why right after the four stages):
+
+[%unbreakable]
+--
+image::images/ch02-lifecycle-13-sats.svg[The Four-Stage Lifecycle of 13 Sats,width=100%]
+--
+
+==== Stage 1: Minting (`NUT-04`)
+
+Minting turns external bitcoin (typically a Lightning payment via `NUT-23`) into freshly signed ecash coins:
+
+1. **Request a quote (a claim ticket):** Alice sends `POST /v1/mint/quote/bolt11` with `+{"amount": 13, "unit": "sat"}+`. Bob creates a 13-sat Lightning invoice and returns a quote containing an unpredictable `quote` ID, the payment `request` (the BOLT11 invoice), a nullable `expiry` payment deadline (a funded quote remains mintable even after payment expiry), and progress fields (`amount_paid`, `amount_issued`, and monotonically increasing `updated_at`).
+2. **Pay the invoice:** Alice pays the 13-sat invoice from any Lightning wallet. Bob tracks mintable value as `amount_paid - amount_issued`. Once the Lightning payment arrives, `amount_paid` becomes `13` while `amount_issued` is still `0`.
+3. **Request blind signatures:** Alice splits `13` into `[1, 4, 8]`, picks a fresh secret `x` and blinding factor `r` for each coin, builds three `BlindedMessage` `outputs`, and sends `POST /v1/mint/bolt11` carrying `quote` and `outputs`.
+4. **Bob signs atomically:** Bob verifies that the outputs use an active keyset and sum to at most `amount_paid - amount_issued` (allowing a paid quote to be claimed in one or several batches), then atomically increments `amount_issued` to `13` and signs each `B_` with the matching denomination key, returning three `BlindSignature` promises.
+5. **Alice unblinds:** Alice unblinds each `C_` into `C` using Bob's public keys and stores her three ``Proof``s locally.
+
+[%unbreakable]
+[WARNING]
+====
+**Keep `quote` IDs secret:** Anyone who learns a `quote` ID can call `POST /v1/mint/{method}` as soon as mintable value is available and steal the ecash (`NUT-04`). Mints **SHOULD** generate cryptographically unpredictable `quote` IDs (UUID v7 with 74 random bits recommended), and `quote` IDs **MUST** remain secret and non-derivable from the payment request. Optional `NUT-20` locks a mint quote to a user's public key so even a leaked `quote` ID cannot be stolen (<<ch07_minting_and_melting>>).
+====
+
+==== Stage 2: Peer-to-Peer Transfer (`NUT-00`)
+
+Alice packs her three ``Proof``s `[1, 4, 8]`—along with Bob's Mint URL and unit—into a single portable text string called a **Token** (`cashuB` in V4, or the deprecated `cashuA` in V3) and sends it to Carol over any channel (chat, email, QR code, or NFC). Bob is never contacted during this step, which means transfer alone does not settle the payment: Alice still holds every `(secret, C)` she sent.
+
+==== Stage 3: Swapping (`NUT-03`)
+
+To settle a received payment—or to split a large coin into exact change—a wallet calls `POST /v1/swap` with `inputs` and `outputs`:
+
+* **Swap-to-receive (settlement):** Carol persists her fresh secrets, blinding factors, and outgoing swap request locally, then submits Alice's `[1, 4, 8]` ``Proof``s as `inputs` alongside three fresh `BlindedMessage` `outputs`. For each input, Bob selects the private key `k` matching both the proof's keyset `id` and its claimed `amount` (so altering `amount` from `8` to `16` selects the wrong key and fails verification), validates `C == k · Y` (<<ch04_blind_signatures>>), checks there are no duplicate inputs or outputs, verifies all outputs target an **active** keyset (inputs may come from inactive keysets until any final expiry, `NUT-02`), and atomically marks each input's `Y` spent while committing Carol's new blind signatures so inputs are never consumed without issuing outputs. Carol then unblinds and persists her new ``Proof``s before anything else (see <<ch02_edge_cases>>).
+* **Swap-to-send (splitting):** If Alice instead held a single `16`-sat coin and wanted to send Carol `13` sats, Alice would first call `POST /v1/swap` with `inputs: [16]` and `outputs` totaling `13` sats for Carol (`[1, 4, 8]`) plus `3` sats of change (`[1, 2]`).
+
+[%unbreakable]
+[IMPORTANT]
+====
+**Why checking state (`NUT-07`) is not settlement:** Wallets can query `POST /v1/checkstate` (an optional extension) with each coin's curve point `Y = hash_to_curve(secret)`, and Mints answer `UNSPENT` for any `Y` absent from their spent or pending database. Because Bob never saw `Y` during minting, he cannot distinguish "issued and unspent" from "never issued at all"—and checking state neither verifies `C` (unlike a swap or offline `NUT-12` DLEQ) nor reserves the proof.footnote:[`cashubtc/nuts#432`.] Only a successful `POST /v1/swap` settles the transfer.
+====
+
+[%unbreakable]
+--
+Here is the illustrative wire shape of Carol's `POST /v1/swap` request (with hex values abbreviated for readability):
+
+[source,json]
+----
+{
+  "inputs": [
+    {"amount":1,"id":"009a1f293253e41e","secret":"a1b2..01","C":"0269..04"},
+    {"amount":4,"id":"009a1f293253e41e","secret":"c3d4..02","C":"031f..91"},
+    {"amount":8,"id":"009a1f293253e41e","secret":"e5f6..03","C":"028b..c7"}
+  ],
+  "outputs": [
+    {"amount":1,"id":"009a1f293253e41e","B_":"02a4..11"},
+    {"amount":4,"id":"009a1f293253e41e","B_":"0391..22"},
+    {"amount":8,"id":"009a1f293253e41e","B_":"02cc..33"}
+  ]
+}
+----
+--
+
+[%unbreakable]
+--
+Bob responds with `200 OK` and three blind signatures:
+
+[source,json]
+----
+{
+  "signatures": [
+    {"amount":1,"id":"009a1f293253e41e","C_":"0371..44"},
+    {"amount":4,"id":"009a1f293253e41e","C_":"02b9..55"},
+    {"amount":8,"id":"009a1f293253e41e","C_":"034e..66"}
+  ]
+}
+----
+--
+
+Two additional rules govern every swap:
+
+1. **Value conservation with fees (`NUT-02`):** Inputs and outputs must share one currency unit, and `sum(inputs) - fees == sum(outputs)` (our 13-sat walkthrough assumed zero fees). Each keyset advertises an `input_fee_ppk` (parts per thousand of the keyset's unit—thousandths of a sat here), summed across all input proofs and rounded up once using integer division `(sum(input_fee_ppk) + 999) // 1000` (avoiding floating-point `ceil` drift; <<ch05_keysets_and_mints>>).
+2. **Ascending output ordering (`NUT-03`):** Clients **SHOULD** sort `outputs` in ascending amount order. In Alice's 16-sat split above, sending `[1, 4, 8, 1, 2]` (payment first, change second) hints at a 13-sat payment; sorting to `[1, 1, 2, 4, 8]` removes that ordering clue (though amounts and denomination patterns can still leak information).
+
+==== Stage 4: Melting (`NUT-05`)
+
+Now Carol wants to pay a merchant's 11-sat Lightning invoice using her 13 sats of ecash:
+
+1. **Request a melt quote:** Carol sends `POST /v1/melt/quote/bolt11` with `request` (the BOLT11 invoice) and `unit: "sat"`. Bob inspects the 11-sat invoice and returns `quote`, `amount: 11`, `fee_reserve: 2`, `state: "UNPAID"`, and `expiry`. Because Lightning routing fees are unknown until payment succeeds, Bob asks for an upper-bound `fee_reserve`.
+2. **Execute the melt:** Carol's `[1, 4, 8]` inputs sum to `13`, covering `amount (11) + fee_reserve (2) + input_fee (0)`. She sends `POST /v1/melt/bolt11` with `quote` and `inputs`. Bob validates the proofs, marks them `PENDING` while payment is in flight, pays the Lightning invoice, and marks them `SPENT` on success (returning `state: "PAID"`). On definitive payment failure, production Mints (`cdk`, `nutshell`) release pending proofs back to `UNSPENT` (per `NUT-07`) and reset the melt quote to `UNPAID` (per `NUT-05`). On a network timeout or lost response, Carol must query `GET /v1/melt/quote/bolt11/{quote}` (`PENDING` means keep waiting, `PAID` means finalize the spend, `UNPAID` means verify proof states via `NUT-07` before re-spending).
+3. **Unused fee reserve and async melts:** In this illustrated request, Carol sent no `NUT-08` blank change outputs, so any unused part of her 2-sat `fee_reserve` is forfeited to Bob (if Bob supports `NUT-08`, the route actually cost 1 sat, and Carol attached valid blank outputs matching the quote's unit, Bob would return 1 sat in fresh ecash). By default, melting waits until the Lightning payment finishes (synchronous); wallets may request `prefer_async: true` (which a Mint may ignore if unsupported) so the Mint returns `PENDING` immediately while the wallet polls later (<<ch07_minting_and_melting>>).
+
+=== Why Power-of-Two Denominations?
+
+Why did Alice mint 13 sats as three separate coins (`1 + 4 + 8`) instead of a single 13-sat coin? Compare shared power-of-two buckets against one key per integer amount:
+
+image::images/ch02-anonymity-buckets.svg[Why Power-of-Two Buckets Protect Privacy,width=100%]
+
+* **One key per integer amount:** Every payment needs only one proof—but privacy shrinks fast. If Alice mints a rare `1,337`-sat coin and Carol redeems a `1,337`-sat coin minutes later, Bob has a tiny candidate crowd to match against.footnote:[`cashubtc/nuts#145`.]
+* **Power-of-two keys (`1, 2, 4, 8, 16, 32, 64, …`):** Every user shares the same small set of denomination buckets. Thousands of unrelated payments use the `8`-sat key, giving each individual coin a much larger anonymity set (though timing and full denomination patterns can still leak clues).
+
+Power-of-two splitting is also compact. Write `13` in binary (`1101` in base 2: `1*8 + 1*4 + 0*2 + 1*1`)—the `2`-sat bit is `0`, so `13` splits cleanly into `[1, 4, 8]`. Every positive integer `N` decomposes uniquely into **distinct** powers of two—one coin per `1`-bit in ``N``'s binary representation—so any amount up to `1,000,000` sats needs at most `19` proofs (first reached at `524,287 = 2^19 - 1`) across a 20-key set (`floor(log2(N)) + 1` keys):
+
+[%unbreakable]
+--
+image::images/ch02-denomination-scaling.svg[Denomination Scaling Comparison,width=100%]
+
+[cols=">1,3,>1", options="header"]
+|===
+| Amount (sats) | Binary Decomposition (Ascending) | Proof Count
+
+| `13`
+| `1 + 4 + 8`
+| 3
+
+| `75`
+| `1 + 2 + 8 + 64`
+| 4
+
+| `1,000`
+| `8 + 32 + 64 + 128 + 256 + 512`
+| 6
+
+| `1,000,000`
+| `64 + 512 + 16384 + 65536 + 131072 + 262144 + 524288`
+| 7
+|===
+--
+
+[%unbreakable]
+[NOTE]
+====
+**Convention, not a hard protocol rule:** No NUT mandates powers of two—`NUT-01` defines a keyset as an arbitrary map of supported amounts to public keys. For example, `nutshell` defaults to 64 keys (`1` up to `2^63`), while `cdk` defaults to 32 (`1` up to `2^31`). Wallets decompose amounts greedily against whatever denominations a keyset advertises (greedy splitting can miss solutions on contrived non-canonical sets like `6` from `[3, 4]`) and cap output counts (`cashu-ts` caps `splitAmount` at 8,192 outputs) so a malicious Mint with tiny denominations cannot exhaust wallet memory.
+====
+
+=== Core `NUT-00` Wire Formats and Tokens
+
+[%unbreakable]
+--
+Here are the required wire fields for the three core records and the logical `Token` container:
+
+[cols="2,3,3", options="header"]
+|===
+| Structure | Required Fields | Where It Appears
+
+| `BlindedMessage`
+| `amount` (int), `id` (keyset ID hex), `B_` (hex point)
+| `outputs` in `/v1/mint/{method}`, `/v1/swap`, and optional melt change (`NUT-08`)
+
+| `BlindSignature`
+| `amount` (int), `id` (keyset ID hex), `C_` (hex point)
+| `signatures` from `/v1/mint/{method}`, `/v1/swap`, and melt `change` (`NUT-08`)
+
+| `Proof`
+| `amount` (int), `id` (keyset ID hex), `secret` (UTF-8 string), `C` (hex point)
+| `inputs` in `/v1/swap` and `/v1/melt/{method}`; inside ``Token``s
+
+| `Token` (logical)
+| Mint URL, unit (required in V4, optional in V3), ``Proof``s, optional memo
+| Peer-to-peer transfer: `cashuB`, `cashuA`, or binary `crawB`
+|===
+--
+
+Here `B_`, `C_`, and `C` are compact hex encodings of elliptic-curve points (which <<ch03_cryptographic_foundations>> introduces from scratch). Later chapters attach optional fields for cryptographic receipts (`NUT-12` DLEQ) and spending locks (`NUT-11`, `NUT-14`, `NUT-28`).
+
+==== Token Formats: V4 (`cashuB`) vs. Deprecated V3 (`cashuA`)
+
+To send coins over chat, email, or a QR code, a wallet packs the ``Proof``s and Mint URL into a single copy-pasteable string with envelope `cashu[version][payload]` (optionally prefixed with `cashu:` as a URI). Both text formats use URL-safe Base64—a text encoding that turns raw bytes into link-safe characters, with or without trailing `=` padding—and receivers need to accept both padded and unpadded strings:
+
+* **V3 (`cashuA`, deprecated):** Base64url-encoded JSON wrapping a `token` array of `{mint, proofs}` entries plus optional `unit` and `memo`. Allowed multiple mints in one token and verbose hex strings.
+* **V4 (`cashuB`, current):** Base64url-encoded CBOR (a compact binary encoding) storing a **single Mint** (`m`), a required unit (`u`), and raw bytes for keyset IDs (`i`) and signatures (`c`)—reducing token size by an estimated 40% compared to V3.footnote:[`cashubtc/nuts#109`.] Receivers must ignore unknown fields and accept any CBOR map key order. For 33-byte V2 keyset IDs (<<ch05_keysets_and_mints>>), V4 tokens may abbreviate `i` to its first 8 bytes (unlike the full 8-byte V1 ID `009a1f293253e41e` in our swap example above), and wallets **MUST** resolve short IDs before processing proofs and fail on ambiguous matches. For binary transports such as NFC, `crawB` carries the raw V4 CBOR bytes without Base64url.
+
+Trailing-slash normalization on Mint URLs follows the rule we already implemented in <<ch01_intro>>. Full V4 CBOR encoding and abbreviated keyset IDs are built in <<ch06_tokens_and_swaps>>.
+
+=== Contributor Map: Where Models & Splitting Live
+
+To inspect or contribute to amount splitting and token codecs in the upstream repositories, start here:
+
+[cols="21,35,44", options="header"]
+|===
+| Repository | Design Highlights | First Files to Open
+
+| `cashubtc/cdk` (Rust)
+| Greedy `Amount::split` over arbitrary keysets (`split_targeted` sorts non-early-return splits ascending); `TokenV3`/`TokenV4` emit padded Base64url and accept both.
+| `crates/cashu/src/amount.rs` +
+`crates/cashu/src/nuts/nut00/mod.rs` +
+`crates/cashu/src/nuts/nut00/token.rs`
+
+| `cashubtc/cashu-ts` (TypeScript)
+| Greedy `splitAmount` capped at 8,192 outputs (sorted at swap layer in `_internal.ts`); emits unpadded V4 `cashuB` and decodes single-entry V3 `cashuA`.
+| `src/utils/core.ts` +
+`src/utils/limits.ts` +
+`src/wallet/_internal.ts`
+
+| `cashubtc/nutshell` (Python)
+| Pure binary `amount_split`; `BlindedSignature` naming; unpadded V3/V4 encoders.
+| `cashu/core/split.py` +
+`cashu/core/base.py`
+|===
+
+=== Minimal PoC Milestone: Core Data Structures
+
+We now add `src/model.rs` to our Rust Mint and `src/model.ts` to our TypeScript Wallet, defining `BlindedMessage`, `BlindSignature`, `Proof`, `Token`, ascending power-of-two splitting, and duplicate-secret rejection.
+
+In both languages, the splitting function inspects each binary bit of `amount` from `1` upward and emits every power of two whose bit is `1` (`0` returns an empty list), producing ascending `NUT-03` order automatically.
+
+==== Rust Mint Models (`code/rust-mint-poc/src/model.rs`)
+
+First, export `pub mod model;` from `src/lib.rs`:
+
+[%unbreakable]
+[source,rust,file="rust-mint-poc/src/lib.rs",mode="append"]
+----
+pub mod model;
+----
+
+Paralleling `cashubtc/cdk`, `Token::new` strips trailing slashes from the Mint URL (targeting V4, where `unit` is required), and `Token::total_amount` rejects zero amounts, duplicate secrets, and integer overflow so a crafted token repeating the same `Proof` twice cannot fake a doubled balance:
+
+[source,rust,file="rust-mint-poc/src/model.rs"]
+----
+use std::collections::HashSet;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlindedMessage {
+    pub amount: u64,
+    pub id: String,
+    /// Blinded curve point hex (`B_` on the wire).
+    pub b_blinded: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlindSignature {
+    pub amount: u64,
+    pub id: String,
+    /// Blind signature curve point hex (`C_` on the wire).
+    pub c_blinded: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proof {
+    pub amount: u64,
+    pub id: String,
+    pub secret: String,
+    /// Unblinded signature curve point hex (`C` on the wire).
+    pub c: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenError {
+    ZeroAmount,
+    DuplicateSecret,
+    AmountOverflow,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Token {
+    pub mint: String,
+    pub unit: String,
+    pub memo: Option<String>,
+    pub proofs: Vec<Proof>,
+}
+
+impl Token {
+    pub fn new(
+        mint: &str,
+        unit: &str,
+        proofs: Vec<Proof>,
+        memo: Option<String>,
+    ) -> Self {
+        Self {
+            mint: mint.trim_end_matches('/').to_string(),
+            unit: unit.to_string(),
+            memo,
+            proofs,
+        }
+    }
+
+    pub fn total_amount(&self) -> Result<u64, TokenError> {
+        let mut seen = HashSet::with_capacity(self.proofs.len());
+        let mut sum: u64 = 0;
+        for proof in &self.proofs {
+            if proof.amount == 0 {
+                return Err(TokenError::ZeroAmount);
+            }
+            if !seen.insert(proof.secret.as_str()) {
+                return Err(TokenError::DuplicateSecret);
+            }
+            sum = sum
+                .checked_add(proof.amount)
+                .ok_or(TokenError::AmountOverflow)?;
+        }
+        Ok(sum)
+    }
+}
+
+/// Decompose `amount` into ascending distinct powers of two.
+pub fn split_power_of_two(amount: u64) -> Vec<u64> {
+    let mut out = Vec::new();
+    for bit in 0..64 {
+        let denom = 1u64 << bit;
+        if amount & denom != 0 {
+            out.push(denom);
+        }
+    }
+    out
+}
+----
+
+==== TypeScript Wallet Models (`code/ts-wallet-poc/src/model.ts`)
+
+In TypeScript, `Token` mirrors ``cashu-ts``'s flat single-mint shape (`unit` is optional because V3 tokens may omit it).footnote:[`cashubtc/cashu-ts` names the JSON wire types `SerializedBlindedMessage` and `SerializedBlindedSignature` and wraps amounts in an `Amount` class; our PoC uses the shorter `NUT-00` spec names and standard JavaScript safe integers.] Notice that `splitAmount` uses `BigInt` for the bit loop because JavaScript's bitwise operators truncate numbers to 32 bits (which would silently corrupt amounts above ~2.1 billion sats). As a zero-dependency teaching subset before adding CBOR in <<ch06_tokens_and_swaps>>, we also include a single-mint `cashuA` (`TokenV3`) codec that checks non-empty field types (`amount`, `id`, `secret`, `C`, `mint`, non-empty `proofs`) and uses fixed parser error messages so malformed tokens never echo bearer secrets. Note the trust boundary: the decoded `mint` URL is sender-supplied (establish Mint trust before submitting bearer proofs), `totalProofAmount` is only a face-value sum until swapped, and projecting each proof to four fields drops optional `dleq`/`witness` fields (production wallets should emit V4 `cashuB` and preserve extension fields):
+
+[source,typescript,file="ts-wallet-poc/src/model.ts"]
+----
+export interface BlindedMessage {
+  amount: number;
+  id: string;
+  B_: string;
+}
+
+export interface BlindSignature {
+  amount: number;
+  id: string;
+  C_: string;
+}
+
+export interface Proof {
+  amount: number;
+  id: string;
+  secret: string;
+  C: string;
+}
+
+export interface Token {
+  mint: string;
+  proofs: Proof[];
+  unit?: string;
+  memo?: string;
+}
+
+export function splitAmount(amount: number): number[] {
+  if (!Number.isSafeInteger(amount) || amount < 0) {
+    throw new RangeError(`invalid amount: ${amount}`);
+  }
+  const out: number[] = [];
+  let remaining = BigInt(amount);
+  let denom = 1n;
+  while (remaining > 0n) {
+    if ((remaining & 1n) === 1n) {
+      out.push(Number(denom));
+    }
+    remaining >>= 1n;
+    denom <<= 1n;
+  }
+  return out;
+}
+
+export function totalProofAmount(proofs: readonly Proof[]): number {
+  const seen = new Set<string>();
+  let total = 0;
+  for (const p of proofs) {
+    if (!Number.isSafeInteger(p.amount) || p.amount <= 0) {
+      throw new RangeError(`invalid proof amount: ${p.amount}`);
+    }
+    if (seen.has(p.secret)) {
+      throw new Error("Duplicate proof secret in token");
+    }
+    seen.add(p.secret);
+    total += p.amount;
+    if (!Number.isSafeInteger(total)) {
+      throw new RangeError("Total proof amount exceeds safe integer");
+    }
+  }
+  return total;
+}
+
+function toBase64Url(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
+function fromBase64Url(b64: string): string {
+  let std = b64.replace(/-/g, "+").replace(/_/g, "/");
+  while (std.length % 4 !== 0) std += "=";
+  const bin = atob(std);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+}
+
+function parseProof(raw: unknown): Proof {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error("Malformed proof entry");
+  }
+  const p = raw as Record<string, unknown>;
+  if (
+    typeof p.amount !== "number" ||
+    typeof p.id !== "string" ||
+    !p.id ||
+    typeof p.secret !== "string" ||
+    !p.secret ||
+    typeof p.C !== "string" ||
+    !p.C
+  ) {
+    throw new Error("Proof missing required amount, id, secret, or C");
+  }
+  return { amount: p.amount, id: p.id, secret: p.secret, C: p.C };
+}
+
+export function encodeTokenV3(token: Token): string {
+  const mint = token.mint.replace(/\/+$/, "");
+  if (!mint) throw new Error("Missing mint URL");
+  if (token.proofs.length === 0) throw new Error("Token has no proofs");
+  totalProofAmount(token.proofs);
+  const payload: Record<string, unknown> = {
+    token: [{ mint, proofs: token.proofs }],
+  };
+  if (token.unit !== undefined) payload.unit = token.unit;
+  if (token.memo !== undefined) payload.memo = token.memo;
+  return "cashuA" + toBase64Url(JSON.stringify(payload));
+}
+
+export function decodeTokenV3(raw: string): Token {
+  const stripped = raw.trim().replace(/^cashu:/i, "");
+  if (!stripped.startsWith("cashuA")) {
+    throw new Error("Expected cashuA V3 token prefix");
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fromBase64Url(stripped.slice(6)));
+  } catch {
+    throw new Error("Malformed V3 token payload");
+  }
+  if (
+    typeof parsed !== "object" ||
+    parsed === null ||
+    Array.isArray(parsed)
+  ) {
+    throw new Error("Malformed V3 token payload");
+  }
+  const obj = parsed as {
+    token?: unknown;
+    unit?: unknown;
+    memo?: unknown;
+  };
+  if (!Array.isArray(obj.token) || obj.token.length !== 1) {
+    throw new Error("PoC V3 decoder expects a single-mint token array");
+  }
+  const entry = obj.token[0] as { mint?: unknown; proofs?: unknown } | null;
+  if (
+    !entry ||
+    typeof entry !== "object" ||
+    typeof entry.mint !== "string" ||
+    !Array.isArray(entry.proofs)
+  ) {
+    throw new Error("Malformed V3 token entry");
+  }
+  const mint = entry.mint.replace(/\/+$/, "");
+  if (!mint) throw new Error("Missing mint URL");
+  if (entry.proofs.length === 0) throw new Error("Token has no proofs");
+  if (obj.unit !== undefined && typeof obj.unit !== "string") {
+    throw new Error("Malformed V3 token unit");
+  }
+  if (obj.memo !== undefined && typeof obj.memo !== "string") {
+    throw new Error("Malformed V3 token memo");
+  }
+  const proofs = entry.proofs.map(parseProof);
+  totalProofAmount(proofs);
+  const out: Token = { mint, proofs };
+  if (obj.unit !== undefined) out.unit = obj.unit;
+  if (obj.memo !== undefined) out.memo = obj.memo;
+  return out;
+}
+----
+
+Re-export the new model types and helpers from `ts-wallet-poc/src/index.ts`:
+
+[%unbreakable]
+[source,typescript,file="ts-wallet-poc/src/index.ts",mode="append"]
+----
+export {
+  type BlindedMessage,
+  type BlindSignature,
+  type Proof,
+  type Token,
+  splitAmount,
+  totalProofAmount,
+  encodeTokenV3,
+  decodeTokenV3,
+} from "./model.js";
+----
+
+[[ch02_edge_cases]]
+=== Edge Cases and Failure Modes
+
+* **Lost swap responses:** Before calling `POST /v1/swap`, a wallet should persist its outgoing secrets `x`, blinding factors `r`, blinded points `B_`, and request payload—because ad-hoc random secrets cannot be reconstructed from scratch if the process crashes before receiving Bob's reply. If the swap succeeded, Bob has already consumed the inputs, and two optional recovery paths exist: (1) on a `NUT-19` Mint that cached the `/v1/swap` response, replaying the exact original request (same input proofs and ordered outputs) within the cache window returns the original ``BlindSignature``s; (2) on a `NUT-09` Mint, the wallet can re-fetch signatures via `POST /v1/restore` using only the persisted `B_` points (or points regenerated deterministically from a `NUT-13` seed, <<ch08_wallets_and_recovery>>), then unblind with `x` and `r`.
+* **Mint-wide uniqueness:** The shared NUT error registry (`NUT-03`/`04`/`05`) defines error `11008` for duplicate blinded outputs within a single request and error `11003` for outputs already signed in a prior request. Production Mints (`CDK` and `Nutshell`) enforce that every `B_` is signed at most once and every `Y = hash_to_curve(secret)` is spent at most once **across the entire Mint** (until any keyset final expiry permits nullifier pruning under `NUT-02`), preventing replayed outputs or cross-keyset secret reuse.footnote:[See `cashubtc/nuts#481` for implementation context.]
+
+=== Hands-On Exercises
+
+1. **Binary splitting by hand:** Decompose `42` sats and `255` sats into ascending distinct powers of two. Confirm your answers with `split_power_of_two` in Rust or `splitAmount` in TypeScript.
+2. **Test duplicate-secret rejection:** Build a `Token` containing two copies of the same 8-sat `Proof` (identical `secret`). Pass it to `Token::total_amount()` in Rust and `totalProofAmount()` in TypeScript, and verify both reject it rather than returning `16`.
+3. **Spot the ordering leak:** Alice holds a `64`-sat coin and wants to pay Carol `19` sats, keeping `45` sats as change. Write down the unsorted output array (`19` decomposed first, then `45`), then sort it in ascending `NUT-03` order. Notice how sorting removes the payment-first ordering signal (even though Bob can still see the denomination counts).
+
+include::snippets/quiz-ch02.adoc[]
+
+=== What Comes Next
+
+You now know how Alice's 13 sats move through Cashu—from Mint quote to blind outputs, offline bearer token, online swap settlement, and Lightning melt—and our TypeScript models mirror `NUT-00` wire field names while Rust defines idiomatic `snake_case` structs ready for wire serialization in <<ch06_tokens_and_swaps>>. Right now, however, `B_`, `C_`, and `C` are still placeholder hex strings with no real cryptography behind them. In <<ch03_cryptographic_foundations>>, we open the cryptographic black box and build finite fields, modular inverses, `secp256k1` elliptic-curve arithmetic, point compression, and `hash_to_curve` from scratch.

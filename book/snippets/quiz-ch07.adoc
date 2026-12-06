@@ -1,0 +1,43 @@
+=== Review Questions
+
+Check your intuition before moving on (answers appear in <<appd_answer_key,Appendix D>>).
+
+[%unbreakable]
+--
+*1. Why do current NUT-04 and NUT-23 replace the mint quote "state" enum with amount_paid, amount_issued, and strictly monotonic updated_at?*
+
+* <<ans-ch07-q1-A,A. Because Lightning nodes no longer return payment hashes for BOLT11 invoices, so mints cannot tell whether an invoice is UNPAID or PAID without tracking integer amounts.>>
+* <<ans-ch07-q1-B,B. Because reusable quotes like BOLT12 can be paid and minted repeatedly, so wallets track amount_paid minus amount_issued and ignore lower updated_at polls.>>
+* <<ans-ch07-q1-C,C. Because NUT-20 Schnorr signatures hash the integer state enum directly, and replacing the string field with integers shrinks the framed BIP-340 message by 12 bytes.>>
+* <<ans-ch07-q1-D,D. Because HTTP caches rewrite string status fields on GET responses, whereas integer timestamps and amounts bypass browser CORS preflight checks automatically.>>
+--
+
+[%unbreakable]
+--
+*2. What does a NUT-20 BIP-340 Schnorr signature on POST /v1/mint/{method} cryptographically bind, and what error code does a Mint return on a tampered output point B_?*
+
+* <<ans-ch07-q2-A,A. It binds only the quote ID and the BOLT11 invoice string, so swapping B_ succeeds as long as the total output amount still matches amount_paid.>>
+* <<ans-ch07-q2-B,B. It binds the wallet's BIP-39 mnemonic and the active keyset ID, rejecting tampered outputs with error 12002 so the wallet must rotate to a new keyset.>>
+* <<ans-ch07-q2-C,C. It binds the Lightning payment_preimage and the quote expiry timestamp, rejecting tampered outputs with error 20007 once the invoice deadline passes.>>
+* <<ans-ch07-q2-D,D. It binds Cashu_MintQuoteSig_v1, the framed quote ID, and each output's framed amount and raw 33-byte B_, rejecting tampering with error 20008.>>
+--
+
+[%unbreakable]
+--
+*3. A melt quote has amount = 100 and fee_reserve = 2. Alice submits a 128-sat proof (input_fee = 0) with sufficient blanks on a keyset supporting all power-of-two denominations, and Lightning settles for a 1-sat fee. How much NUT-08 change does the Mint return, and why would sizing blanks from fee_reserve alone fail?*
+
+* <<ans-ch07-q3-A,A. 27 sats (1, 2, 8, and 16) because change = 128 - 101 - 0, whereas fee_reserve = 2 yields only 1 blank slot instead of the 4 slots needed.>>
+* <<ans-ch07-q3-B,B. 1 sat (1) because NUT-08 refunds only unused fee_reserve (2 - 1) and forfeits any proof overpayment above amount + fee_reserve.>>
+* <<ans-ch07-q3-C,C. 28 sats (4, 8, and 16) because the 1-sat routing fee is absorbed by the Mint whenever the actual Lightning fee stays below fee_reserve.>>
+* <<ans-ch07-q3-D,D. 2 sats (2) because NUT-08 caps returned change at fee_reserve even when the wallet attaches extra blank outputs for overpayment.>>
+--
+
+[%unbreakable]
+--
+*4. When a Mint honors prefer_async: true on POST /v1/melt/bolt11, what must the Wallet persist before sending the request and the Mint persist before returning HTTP 200?*
+
+* <<ans-ch07-q4-A,A. The Mint may return HTTP 200 immediately and lock the inputs later in a background worker, while the Wallet deletes its blank-output secrets right after dispatch.>>
+* <<ans-ch07-q4-B,B. The Mint must mark the inputs SPENT before attempting the Lightning payment, while the Wallet discards the melt quote ID and polls POST /v1/checkstate instead.>>
+* <<ans-ch07-q4-C,C. The Wallet persists the quote ID, inputs, and blank-output secrets before sending, and the Mint commits PENDING for quote and inputs before HTTP 200.>>
+* <<ans-ch07-q4-D,D. The Mint must cancel the melt if the Lightning HTLC takes longer than 5 seconds, while the Wallet retries POST /v1/melt/bolt11 with fresh proofs automatically.>>
+--

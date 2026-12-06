@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 288" width="640" height="288">
+  <text x="16" y="22" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="13" font-weight="bold" fill="#111111">NUT-26 (creqB) Bech32m + TLV Binary Layout</text>
+  <text x="16" y="38" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" fill="#4A4A4A">A Bech32m string wraps a sequence of type-length-value records.</text>
+  <rect x="16" y="52" width="110" height="44" rx="4" fill="#111111"/>
+  <text x="71" y="71" font-family="DejaVu Sans Mono, Courier, monospace" font-size="11" font-weight="bold" fill="#FFFFFF" text-anchor="middle">CREQB1</text>
+  <text x="71" y="87" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#FFFFFF" text-anchor="middle">HRP + sep '1'</text>
+  <rect x="132" y="52" width="380" height="44" rx="4" fill="#F5F5F5" stroke="#1A1A1A" stroke-width="1.5"/>
+  <text x="322" y="71" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10.5" font-weight="bold" fill="#1A1A1A" text-anchor="middle">5-bit Bech32m Data (TLV_0 || TLV_1 || ...)</text>
+  <text x="322" y="87" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#4A4A4A" text-anchor="middle">Uppercase QR alphanumeric mode (BIP-350 rejects mixed case)</text>
+  <rect x="518" y="52" width="106" height="44" rx="4" fill="#FFFFFF" stroke="#1A1A1A" stroke-width="1.5"/>
+  <text x="571" y="71" font-family="DejaVu Sans Mono, Courier, monospace" font-size="11" font-weight="bold" fill="#1A1A1A" text-anchor="middle">6-char</text>
+  <text x="571" y="87" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#4A4A4A" text-anchor="middle">Checksum</text>
+  <line x1="132" y1="97" x2="16" y2="122" stroke="#4A4A4A" stroke-width="1" stroke-dasharray="3,3"/>
+  <line x1="512" y1="97" x2="624" y2="122" stroke="#4A4A4A" stroke-width="1" stroke-dasharray="3,3"/>
+  <rect x="16" y="122" width="608" height="78" rx="5" fill="#FFFFFF" stroke="#CCCCCC" stroke-width="1"/>
+  <text x="320" y="140" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#111111" text-anchor="middle">Each TLV Record: 1-byte Type + 2-byte Big-Endian Length + Value Bytes</text>
+  <rect x="28" y="150" width="112" height="38" rx="3" fill="#FFFFFF" stroke="#1A1A1A" stroke-width="1.5"/>
+  <text x="84" y="166" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" font-weight="bold" fill="#1A1A1A" text-anchor="middle">type (u8)</text>
+  <text x="84" y="180" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#4A4A4A" text-anchor="middle">0x01 .. 0x0a</text>
+  <rect x="148" y="150" width="136" height="38" rx="3" fill="#F5F5F5" stroke="#1A1A1A" stroke-width="1.5"/>
+  <text x="216" y="166" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" font-weight="bold" fill="#1A1A1A" text-anchor="middle">length (u16 BE)</text>
+  <text x="216" y="180" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#4A4A4A" text-anchor="middle">0x0000 .. 0xFFFF</text>
+  <rect x="292" y="150" width="320" height="38" rx="3" fill="#FEF3C7" stroke="#B45309" stroke-width="1.5"/>
+  <text x="452" y="166" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" font-weight="bold" fill="#1A1A1A" text-anchor="middle">value (raw bytes / UTF-8 / nested sub-TLV)</text>
+  <text x="452" y="180" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#333333" text-anchor="middle">e.g. 0x03 0001 00 ("sat"), 0x02 0008 ...01f4 (500)</text>
+  <rect x="16" y="210" width="608" height="62" rx="4" fill="#F5F5F5" stroke="#CCCCCC" stroke-width="1"/>
+  <text x="28" y="228" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#111111">Forward Compatibility: Unknown tags MUST be skipped; duplicate singular tags rejected (policy).</text>
+  <text x="28.0" y="245" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">Nested sub-TLVs:</text>
+  <text x="111.2" y="245" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#333333">0x07</text>
+  <text x="137.9" y="245" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">(transport),</text>
+  <text x="193.5" y="245" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#333333">0x08</text>
+  <text x="220.1" y="245" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">(nut10),</text>
+  <text x="258.8" y="245" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#333333">0x0a</text>
+  <text x="285.5" y="245" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">(supported_method)</text>
+  <text x="28.0" y="262" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">BIP-321:</text>
+  <text x="69.6" y="262" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#333333">bitcoin:?creq=CREQB1...</text>
+</svg>

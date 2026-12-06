@@ -1,0 +1,643 @@
+[[ch04_blind_signatures]]
+== Blind Signatures: BDHKE and DLEQ Proofs
+
+With <<ch03_cryptographic_foundations>>'s real 256-bit `secp256k1` primitives and `hash_to_curve` in hand, we now build Cashu's full blind-signature protocol (**BDHKE**, `NUT-00`), then walk through a hand-checkable **DLEQ proof** (`NUT-12`) that lets wallets verify the Mint signed with the expected denomination key, and wire both directly on top of `curve.rs` and `curve.ts`.
+
+=== Production BDHKE on `secp256k1` (`NUT-00`)
+
+Every Cashu Mint holds one private scalar `k` (`+1 <= k < n+`) per denomination within a keyset and publishes `K = k · G`. With `secp256k1` arithmetic and `hash_to_curve` from <<ch03_cryptographic_foundations>>, the four-step BDHKE protocol is complete:
+
+1. **Blind (Alice):** Pick a random plain secret string `x` (recommended: 64-character lowercase hex from 32 random bytes), hash its UTF-8 bytes to a curve point `Y = hash_to_curve(utf8(x))`, pick a random blinding factor `r` (`+1 <= r < n+`), and compute `B_ = Y + r · G` (re-sampling `r` if the astronomically unlikely `B_ = O` ever occurred). Send `B_` to Bob.
+2. **Sign (Bob):** Compute `C_ = k · B_` and return `C_` to Alice.
+3. **Unblind (Alice):** Compute `C = C_ - r · K = k · (Y + r · G) - r · (k · G) = k · Y`. Store `(x, C)` inside a `Proof`.
+4. **Verify (Bob):** When Carol redeems `(x, C)`, Bob selects the private key `k` for the proof's keyset `id` and `amount`, recomputes `Y = hash_to_curve(utf8(x))`, checks that `Y` is not already spent and `k · Y == C`, and marks `Y` spent.
+
+[%unbreakable]
+[IMPORTANT]
+====
+**Reject `r = 0` and out-of-range scalars:** If `r = 0`, then `B_ = Y + 0 · G = Y`, sending the unblinded secret point straight to Bob and destroying privacy. Always enforce `+1 <= r < n+` before blinding or unblinding.footnote:[`cashubtc/cashu-ts#572`.]
+====
+
+=== Why BDHKE Alone Is Not Enough: Mismatched Signatures and Offline Checks
+
+BDHKE leaves two gaps:
+
+1. **Undetectable bad or mismatched signatures (silently corrupting `C` from <<ch01_intro>>):** When Bob returns `C_`, Alice does not know Bob's secret `k`. If Bob signs Alice's `B_` with a wrong or undisclosed key `k' ≠ k` instead of the advertised key `K = k · G`, Alice unblinds with `K` to obtain a corrupted, worthless `C = k' · Y + r · (k' - k) · G`—and cannot detect the failure until she tries to spend it later.
+2. **No offline signature check:** Without knowing `k`, Carol cannot verify that `(x, C)` bears a genuine signature under `K` until she contacts Bob online.
+
+`NUT-12` is an optional extension that addresses both gaps with a **Discrete Log Equality (DLEQ)** proof (a Chaum-Pedersen zero-knowledge proof) proving that the *same* secret scalar maps `G` to Bob's expected public key and `B_` to `C_`, without revealing that scalar. (Whenever a `BlindSignature` or `Proof` carries a `dleq` field—and the wallet has Bob's expected denomination key `A`—the wallet **MUST** verify it; if `dleq` is absent, no offline signature check is available.)
+
+[%unbreakable]
+[NOTE]
+====
+**Split-view key distribution:** A DLEQ proof proves Bob signed with the private key behind the public key `K` Alice was *given*. By itself, DLEQ cannot detect a split-view Mint that advertises a unique public key `K' = k' · G` exclusively to Alice and proves consistency with `K'`; verifying keyset-ID integrity (<<ch05_keysets_and_mints>>) plus out-of-band comparison across users is required to catch split views.
+====
+
+[%unbreakable]
+[NOTE]
+====
+**Notation bridge (`NUT-00` vs. `NUT-12`):** `NUT-12` writes Bob's key pair as `(a, A)` instead of `(k, K)`, and writes `B'`/`C'` instead of `B_`/`C_`. `NUT-12` also reuses the letter `r` for Bob's temporary DLEQ nonce, even though `NUT-00` uses `r` for Alice's blinding factor.footnote:[`cashubtc/nuts#311`.] We keep `k`/`K`/`B_`/`C_` through the hand-checkable walkthrough below, then switch to ``NUT-12``'s `a`/`A`/`B'`/`C'` from <<ch04_prod_nut12>> onward—and we write `r_dleq` for Bob's DLEQ nonce and `r` for Alice's blinding factor throughout.
+====
+
+=== DLEQ Intuition: Checkable Small-Curve Numbers
+
+A DLEQ proof follows a three-step **commit → challenge → response** rhythm: Bob commits to a fresh secret **nonce** ("number used once") by computing two commitment points `(R1, R2)` and locking them into a hash **challenge** `e`, then replies with a single masked scalar `s` that proves he knows `k` without leaking it:
+
+image::images/ch04-dleq-commit-challenge-response.svg[NUT-12 DLEQ Commit-Challenge-Response Flow,width=100%]
+
+Check every step by hand on our <<ch03_cryptographic_foundations>> small curve (`p = 43`, group order `n = 31`, `G = (2, 12)`), using Bob's key `k = 7`, `K = (25, 18)`, Alice's `Y = (12, 12)`, `r = 3`, `B_ = (32, 40)`, `C_ = (29, 12)`, and `C = (21, 18)`:
+
+1. **Commit (`r_dleq = 6`):** Bob picks a secret one-time nonce `r_dleq = 6` and multiplies *both* `G` and `B_` by `6`:
++
+[%unbreakable]
+[source]
+----
+R1 = 6 · G  = (29, 31)
+R2 = 6 · B_ = (34, 3)
+----
+2. **Challenge (`e = 4`):** In real `NUT-12`, `e` is computed by hashing `(R1, R2, K, C_)` so Bob cannot choose a convenient `e` after the fact. For our hand check, suppose that hash gives `e = 4`.
+3. **Response (`s = 3`):** Bob blends his nonce `r_dleq = 6` with his private key `k = 7` modulo `n = 31` (the curve's group order from <<ch03_cryptographic_foundations>>):
++
+[%unbreakable]
+[source]
+----
+s = (r_dleq + e × k) mod 31
+  = (6 + 4 × 7) mod 31
+  = 34 mod 31 = 3
+----
++
+Publishing `s` does not reveal `k` because the fresh secret nonce `r_dleq` masks `e × k` (as before, small order-31 curves are only for teaching). Bob sends `{ e: 4, s: 3 }` alongside `C_`.
+4. **Verify:** Alice does not know `r_dleq` or `k`, yet she rebuilds `R1` and `R2` from `s`, `e`, `K`, and `C_` (using `-25 + 31 = 6 mod 31`):
++
+[%unbreakable]
+[source]
+----
+R1_chk = s·G  - e·K  = 3·G  - 4·(7·G)  = -25·G  = 6·G  = (29, 31)
+R2_chk = s·B_ - e·C_ = 3·B_ - 4·(7·B_) = -25·B_ = 6·B_ = (34, 3)
+----
++
+Both commitments match `(29, 31)` and `(34, 3)`, so Alice rehashes `(R1_chk, R2_chk, K, C_)` and confirms the digest equals Bob's supplied `e`. With any mismatched key `k' ≠ 7`, swapping `C_' = k' · B_` into this transcript yields `R2_chk = (6 + 4 × (7 - k')) · B_ ≠ R2`, changing the hash input. Why can't a cheating Bob instead build a *fresh* `(e', s')` for `k' ≠ 7`? Because `e` comes from a **Fiat-Shamir hash** (`hash_e(R1, R2, K, C_)`): once Bob commits to `(R1, R2)`, the SHA-256 challenge `e` is unpredictable, and fixing `R1_chk == R1` under `K` uniquely pins `s`—leaving Bob no freedom to also satisfy `R2_chk == R2` under `C_'` unless `k' == k` (forging a matching transcript on 256-bit `secp256k1` is computationally infeasible).
+
+==== Why Nonce Reuse Leaks the Mint's Private Key
+
+What happens if Bob ever reuses the same nonce `r_dleq = 6` under the same denomination key `k = 7` on a second, distinct challenge `e2 = 9`? His second response is `s2 = (6 + 9 × 7) mod 31 = 69 mod 31 = 7`. Anyone who sees `(e1 = 4, s1 = 3)` and `(e2 = 9, s2 = 7)` subtracts the two equations—canceling `r_dleq` completely—and solves for `k`:
+
+[%unbreakable]
+[source]
+----
+s2 - s1 ≡ (e2 - e1) × k (mod 31)
+
+k = (s2 - s1) × (e2 - e1)^(-1) mod 31
+  = (7 - 3) × (9 - 4)^(-1) mod 31
+  = 4 × 5^(-1) mod 31
+  = 4 × 25 mod 31        (since 5 × 25 = 125 = 4 × 31 + 1)
+  = 100 mod 31 = 7
+----
+
+A single repeated nonce under the same denomination key across two different challenges exposes that key completely—which is why `NUT-12` specifies deterministic nonce derivation below.
+
+[[ch04_prod_nut12]]
+=== Production `NUT-12` Wire Rules and Offline Verification
+
+Using `NUT-12` notation (`a`/`A`, `B'`/`C'`) from here on, the scalars `e`, `s`, and Alice's `r` (in `Proof.dleq`) are 32-byte big-endian values encoded in JSON as 64-character lowercase hex strings (and as raw 32-byte values in V4 CBOR tokens).
+
+==== Deterministic Nonce Derivation and the `hash_e` Quirk
+
+To eliminate random-number-generator (RNG) nonce-reuse bugs, `NUT-12` derives `r_dleq` using **HMAC-SHA256** (a keyed hash: only the holder of `a` can reproduce its output) with **rejection sampling** (`+0 < r_dleq < n+`):footnote:[`cashubtc/nuts#368`.]
+
+[%unbreakable]
+[source]
+----
+for ctr from 0 to 255 (single byte):
+    digest = HMAC-SHA256(
+        key  = a (32-byte big-endian),
+        data = "Cashu_DLEQ_R_v1" || A_uncomp || B'_uncomp ||
+               C'_uncomp || ctr
+    )
+    r_dleq = big_endian_uint256(digest)
+    if 0 < r_dleq < n:
+        return r_dleq
+error("nonce derivation failed")
+----
+
+Why use rejection sampling (`+0 < r_dleq < n+`) instead of reducing `digest mod n`? Reducing a uniform integer modulo a non-power-of-two `n` introduces **modulo bias** in principle (just as mapping a 10-sided die `0`–`9` via `mod 6` makes `0`–`3` appear twice as often as `4`–`5`). On a 256-bit digest, rejection happens with probability only about `1 in 2^128` (`ctr = 0` almost always succeeds), and rejection sampling cleanly excludes `0` and `>= n` while guaranteeing identical deterministic bytes across every implementation. (Note that deriving the same deterministic nonce if Alice submits an identical `B'` twice is safe: both calls produce the exact same challenge `e` and response `s`, so `e2 - e1 = 0` leaks nothing.) Mints **SHOULD** use this deterministic derivation; any Mint using random nonces **MUST** use a cryptographically secure RNG.
+
+Be careful with the two different uncompressed-point encodings inside `NUT-12`:
+
+image::images/ch04-dleq-hash-e-encoding.svg[Two Uncompressed Point Encodings Inside NUT-12,width=100%]
+
+* **Nonce HMAC input:** hashes **raw 65-byte uncompressed SEC1 points** (`0x04 || X || Y`) — `15 + 3 × 65 + 1 = 211` raw bytes.
+* **Challenge `hash_e(R1, R2, A, C')`:** serializes each of the four points as 65-byte uncompressed SEC1, encodes each to **130 lowercase ASCII hex characters**, concatenates all four into a **520-character ASCII string**, and computes `SHA256` over those 520 ASCII bytes.footnote:[This is a historical format carried over from the first `nutshell` implementation (`cashubtc/nutshell#175`); a raw-byte v2 proposal (`cashubtc/nuts#369`) was closed to avoid a breaking change.]
+
+==== Alice Online vs. Carol Offline Verification
+
+Bob's receipt `{ e, s }` was issued for Alice's *blinded* coin `(B', C')`. When Alice passes the unblinded `Proof` `(secret, C)` to Carol, Carol uses Alice's blinding factor `r` to temporarily put the blindfold back on—reconstructing `(B', C')`—and runs the exact same DLEQ check:
+
+image::images/ch04-online-vs-offline-dleq.svg[Online vs. Offline DLEQ Verification and Privacy Stripping,width=100%]
+
+Carol's reblinding works because `C + r · A = a · Y + r · (a · G) = a · (Y + r · G) = a · B'`, recovering the exact blinded pair Bob proved against.
+
+To enable offline verification, Alice **MUST** attach `r` (`Proof.dleq = { e, s, r }`) when sending a DLEQ-equipped proof to Carol (`NUT-12`), and whenever a wallet receives a `BlindSignature` or `Token` containing a `dleq` field, it **MUST** verify it against Bob's advertised denomination key `A` (<<ch05_keysets_and_mints>>). Keep the boundary clear: Carol's offline DLEQ check proves the *signature* is genuine under `A`, while checking spent state requires querying the Mint (`NUT-07`) and settling against double-spends still requires swapping the proof (`POST /v1/swap`, <<ch02_how_cashu_works>>).
+
+[%unbreakable]
+[WARNING]
+====
+**Privacy rule — strip the ENTIRE `dleq` object before sending a `Proof` to the Mint:** `NUT-12` states that wallets **SHOULD** remove the entire `dleq` field (`e`, `s`, and `r`) before submitting a `Proof` back to Bob in `/v1/swap` or `/v1/melt/{method}` (and `cdk`, `cashu-ts`, and `nutshell` all strip it unconditionally).footnote:[`cashubtc/nuts#444`.] Leaving `r` lets Bob recompute `B' = Y + r · G` and link issuance to redemption; leaving `{ e, s }` lets Bob match stored issuance transcripts—or deterministically re-derive `(e, s)` from any stored `(B', C')` pair—to link the coin back to issuance.
+====
+
+[%unbreakable]
+[NOTE]
+====
+**The Carol-is-Bob trade-off:** Because Alice shares `r` with Carol, passing `dleq` only preserves unlinkability if Carol is not colluding with Bob. An alternative design ("Stamps") avoided sharing `r` via an extra mint round trip, but was closed due to timing-correlation risk and added complexity.footnote:[`cashubtc/nutshell#295`.]
+====
+
+=== Contributor Map: Where BDHKE & DLEQ Live
+
+To inspect or contribute to BDHKE and `NUT-12` DLEQ in the upstream repositories, start here:
+
+[cols="22,32,46", options="header"]
+|===
+| Repository | Design Highlights | First Files to Open
+
+| `cashubtc/cdk` (Rust)
+| Deterministic HMAC nonce; typed `SecretKey` fields reject missing `r` at serde decode; `without_dleqs()` strips `dleq` in `SwapRequest`/`MeltRequest`.
+| `crates/cashu/src/dhke.rs` +
+`crates/cashu/src/nuts/nut12.rs` +
+`crates/cdk/src/wallet/blind_signature.rs`
+
+| `cashubtc/cashu-ts` (TypeScript)
+| Deterministic HMAC nonce; `stripWalletFields` strips `dleq` before swap/melt.
+| `src/crypto/NUT12.ts` +
+`src/crypto/curve_secp.ts` +
+`src/utils/verifyProofs.ts`
+
+| `cashubtc/nutshell` (Python)
+| Deterministic HMAC nonce (rebuilt on restore; DB columns dropped in `m038`); allowlist strips `dleq`.
+| `cashu/core/crypto/b_dhke.py` +
+`cashu/wallet/wallet.py` +
+`cashu/wallet/v1_api.py`
+|===
+
+=== Minimal PoC Milestone: BDHKE and `NUT-12` DLEQ
+
+We now add `src/dhke.rs` to our Rust Mint and `src/dhke.ts` to our TypeScript Wallet, building directly on <<ch03_cryptographic_foundations>>'s `curve.rs` and `curve.ts` (zero `node:crypto` dependencies on the TypeScript side!). Both modules operate on in-memory `PublicKey` / `Point` values—wiring `hash_to_curve` into blinding and verification and expanding points to 65-byte uncompressed SEC1 inside `derive_dleq_nonce` and `hash_e`—while <<ch03_cryptographic_foundations>> supplies the 33-byte compressed SEC1 codecs and <<ch05_keysets_and_mints>>–<<ch06_tokens_and_swaps>> wire these primitives into HTTP endpoints and token serialization. (As in <<ch03_cryptographic_foundations>>, note that the educational TypeScript `BigInt` helpers `signBlindedMessage`, `deriveDleqNonce`, and `createDleq` are variable-time and are not for hosting production Mint keys; both Rust and TypeScript also reject the ~`1 in 2^128` edge cases where `e == 0`, `e >= n`, or `s == 0`, matching `cdk`.)
+
+==== Rust Mint: BDHKE & Deterministic DLEQ (`code/rust-mint-poc/src/dhke.rs`)
+
+First, export `pub mod dhke;` from `src/lib.rs`:
+
+[%unbreakable]
+[source,rust,file="rust-mint-poc/src/lib.rs",mode="append"]
+----
+pub mod dhke;
+----
+
+In the `secp256k1` crate (paired with the `hmac` crate from `Cargo.toml`), `mul_tweak` multiplies a point by a scalar (or two scalars modulo `n`), and `add_tweak` adds two scalars modulo `n`:
+
+[source,rust,file="rust-mint-poc/src/dhke.rs"]
+----
+use hmac::{Hmac, Mac};
+use secp256k1::{PublicKey, Scalar, SecretKey, Secp256k1};
+use sha2::{Digest, Sha256};
+
+use crate::curve::hash_to_curve;
+
+type HmacSha256 = Hmac<Sha256>;
+const DLEQ_NONCE_DOMAIN: &[u8] = b"Cashu_DLEQ_R_v1";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DhkeError {
+    Curve,
+    InvalidPoint,
+    InvalidScalar,
+    NonceDerivationFailed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlindSignatureDleq {
+    pub e: [u8; 32],
+    pub s: [u8; 32],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProofDleq {
+    pub e: [u8; 32],
+    pub s: [u8; 32],
+    pub r: [u8; 32],
+}
+
+/// NUT-12 hash_e: SHA256 over 520 lowercase ASCII hex chars of 4 points.
+pub fn hash_e(points: &[PublicKey; 4]) -> [u8; 32] {
+    let mut concat = String::with_capacity(520);
+    for pt in points {
+        concat.push_str(&hex::encode(pt.serialize_uncompressed()));
+    }
+    Sha256::digest(concat.as_bytes()).into()
+}
+
+/// NUT-12 deterministic HMAC-SHA256 nonce with rejection sampling.
+pub fn derive_dleq_nonce(
+    mint_key: &SecretKey,
+    a_pub: &PublicKey,
+    b_blind: &PublicKey,
+    c_blind: &PublicKey,
+) -> Result<SecretKey, DhkeError> {
+    let a_u = a_pub.serialize_uncompressed();
+    let b_u = b_blind.serialize_uncompressed();
+    let c_u = c_blind.serialize_uncompressed();
+    for ctr in 0u8..=u8::MAX {
+        let mut mac = HmacSha256::new_from_slice(&mint_key.secret_bytes())
+            .map_err(|_| DhkeError::InvalidScalar)?;
+        mac.update(DLEQ_NONCE_DOMAIN);
+        mac.update(&a_u);
+        mac.update(&b_u);
+        mac.update(&c_u);
+        mac.update(&[ctr]);
+        let digest = mac.finalize().into_bytes();
+        if let Ok(sk) = SecretKey::from_slice(&digest) {
+            return Ok(sk);
+        }
+    }
+    Err(DhkeError::NonceDerivationFailed)
+}
+
+/// Alice Step 1: B_ = hash_to_curve(secret_bytes) + r * G.
+pub fn blind_message(
+    secret_bytes: &[u8],
+    r: &SecretKey,
+) -> Result<PublicKey, DhkeError> {
+    let secp = Secp256k1::new();
+    let y = hash_to_curve(secret_bytes).map_err(|_| DhkeError::Curve)?;
+    let r_g = PublicKey::from_secret_key(&secp, r);
+    y.combine(&r_g).map_err(|_| DhkeError::InvalidPoint)
+}
+
+/// Bob Step 2: C_ = k * B_.
+pub fn sign_blinded_message(
+    b_blind: &PublicKey,
+    mint_key: &SecretKey,
+) -> Result<PublicKey, DhkeError> {
+    let secp = Secp256k1::new();
+    b_blind
+        .mul_tweak(&secp, &Scalar::from(*mint_key))
+        .map_err(|_| DhkeError::InvalidPoint)
+}
+
+/// Alice Step 3: C = C_ - r * K.
+pub fn unblind_signature(
+    c_blind: &PublicKey,
+    r: &SecretKey,
+    mint_pub: &PublicKey,
+) -> Result<PublicKey, DhkeError> {
+    let secp = Secp256k1::new();
+    let r_k = mint_pub
+        .mul_tweak(&secp, &Scalar::from(*r))
+        .map_err(|_| DhkeError::InvalidPoint)?;
+    c_blind
+        .combine(&r_k.negate(&secp))
+        .map_err(|_| DhkeError::InvalidPoint)
+}
+
+/// Bob Step 4: Verify C == k * hash_to_curve(secret_bytes).
+pub fn verify_proof(
+    secret_bytes: &[u8],
+    c: &PublicKey,
+    mint_key: &SecretKey,
+) -> Result<bool, DhkeError> {
+    let secp = Secp256k1::new();
+    let y = hash_to_curve(secret_bytes).map_err(|_| DhkeError::Curve)?;
+    let expected = y
+        .mul_tweak(&secp, &Scalar::from(*mint_key))
+        .map_err(|_| DhkeError::InvalidPoint)?;
+    Ok(&expected == c)
+}
+
+/// Bob: Sign B' and produce a NUT-12 deterministic DLEQ proof { e, s }.
+pub fn create_dleq(
+    b_blind: &PublicKey,
+    mint_key: &SecretKey,
+) -> Result<(PublicKey, BlindSignatureDleq), DhkeError> {
+    let secp = Secp256k1::new();
+    let a_pub = PublicKey::from_secret_key(&secp, mint_key);
+    let c_blind = sign_blinded_message(b_blind, mint_key)?;
+    let r_dleq = derive_dleq_nonce(mint_key, &a_pub, b_blind, &c_blind)?;
+    let r1 = PublicKey::from_secret_key(&secp, &r_dleq);
+    let r2 = b_blind
+        .mul_tweak(&secp, &Scalar::from(r_dleq))
+        .map_err(|_| DhkeError::InvalidPoint)?;
+    let e = hash_e(&[r1, r2, a_pub, c_blind]);
+    let e_sk =
+        SecretKey::from_slice(&e).map_err(|_| DhkeError::InvalidScalar)?;
+    let e_a = e_sk
+        .mul_tweak(&Scalar::from(*mint_key))
+        .map_err(|_| DhkeError::InvalidScalar)?;
+    let s_sk = r_dleq
+        .add_tweak(&Scalar::from(e_a))
+        .map_err(|_| DhkeError::InvalidScalar)?;
+    Ok((
+        c_blind,
+        BlindSignatureDleq { e, s: s_sk.secret_bytes() },
+    ))
+}
+
+/// Alice: Verify BlindSignature DLEQ { e, s } against B', C', and A.
+pub fn verify_dleq(
+    b_blind: &PublicKey,
+    c_blind: &PublicKey,
+    dleq: &BlindSignatureDleq,
+    mint_pub: &PublicKey,
+) -> bool {
+    let secp = Secp256k1::new();
+    let Ok(e_sk) = SecretKey::from_slice(&dleq.e) else { return false };
+    let Ok(s_sk) = SecretKey::from_slice(&dleq.s) else { return false };
+    let s_g = PublicKey::from_secret_key(&secp, &s_sk);
+    let Ok(e_a) = mint_pub.mul_tweak(&secp, &Scalar::from(e_sk)) else {
+        return false;
+    };
+    let Ok(r1) = s_g.combine(&e_a.negate(&secp)) else { return false };
+    let Ok(s_b) = b_blind.mul_tweak(&secp, &Scalar::from(s_sk)) else {
+        return false;
+    };
+    let Ok(e_c) = c_blind.mul_tweak(&secp, &Scalar::from(e_sk)) else {
+        return false;
+    };
+    let Ok(r2) = s_b.combine(&e_c.negate(&secp)) else { return false };
+    hash_e(&[r1, r2, *mint_pub, *c_blind]) == dleq.e
+}
+
+/// Carol: Reblind (secret_bytes, C) with r and verify offline Proof DLEQ.
+pub fn verify_proof_dleq(
+    secret_bytes: &[u8],
+    c: &PublicKey,
+    dleq: &ProofDleq,
+    mint_pub: &PublicKey,
+) -> bool {
+    let secp = Secp256k1::new();
+    let Ok(r_sk) = SecretKey::from_slice(&dleq.r) else { return false };
+    let Ok(b_blind) = blind_message(secret_bytes, &r_sk) else {
+        return false;
+    };
+    let Ok(r_a) = mint_pub.mul_tweak(&secp, &Scalar::from(r_sk)) else {
+        return false;
+    };
+    let Ok(c_blind) = c.combine(&r_a) else { return false };
+    verify_dleq(
+        &b_blind,
+        &c_blind,
+        &BlindSignatureDleq { e: dleq.e, s: dleq.s },
+        mint_pub,
+    )
+}
+----
+
+==== TypeScript Wallet: BDHKE & DLEQ (`code/ts-wallet-poc/src/dhke.ts`)
+
+Our TypeScript module imports directly from `./curve.js` (zero external or Node-only dependencies!), adds a minimal 10-line `hmacSha256` built on `sha256`, validates that every input `Point` lies canonically on `secp256k1` (`+0 <= x, y < p+` and `y² ≡ x³ + 7 (mod p)`), and enforces 64-character hex and `+1 <= scalar < n+` range checks on `e`, `s`, and `r`:
+
+[source,typescript,file="ts-wallet-poc/src/dhke.ts"]
+----
+import {
+  SECP256K1_G,
+  SECP256K1_N,
+  SECP256K1_P,
+  type Point,
+  bytesToHex,
+  hashToCurve,
+  modP,
+  modPow,
+  pointAdd,
+  pointNegate,
+  scalarMul,
+  sha256,
+} from "./curve.js";
+
+export interface BlindSignatureDleq {
+  e: string;
+  s: string;
+}
+
+export interface ProofDleq extends BlindSignatureDleq {
+  r: string;
+}
+
+const DLEQ_NONCE_DOMAIN = new TextEncoder().encode("Cashu_DLEQ_R_v1");
+
+function hmacSha256(key: Uint8Array, data: Uint8Array): Uint8Array {
+  const k = key.length > 64 ? sha256(key) : key;
+  const ipad = new Uint8Array(64).fill(0x36);
+  const opad = new Uint8Array(64).fill(0x5c);
+  for (let i = 0; i < k.length; i++) {
+    ipad[i] = ipad[i]! ^ k[i]!;
+    opad[i] = opad[i]! ^ k[i]!;
+  }
+  return sha256(opad, sha256(ipad, data));
+}
+
+function assertValidScalar(v: bigint, name: string): void {
+  if (v <= 0n || v >= SECP256K1_N) {
+    throw new RangeError(`Invalid ${name} scalar`);
+  }
+}
+
+function assertOnCurve(pt: Point): void {
+  if (
+    pt.x < 0n ||
+    pt.x >= SECP256K1_P ||
+    pt.y < 0n ||
+    pt.y >= SECP256K1_P ||
+    modP(pt.y * pt.y) !== modP(modPow(pt.x, 3n, SECP256K1_P) + 7n)
+  ) {
+    throw new Error("Point is not canonically on secp256k1");
+  }
+}
+
+function parseScalarHex(hex: string, name: string): bigint {
+  if (!/^[0-9a-fA-F]{64}$/.test(hex)) {
+    throw new Error(`Expected 64-char hex scalar for ${name}`);
+  }
+  const v = BigInt("0x" + hex);
+  assertValidScalar(v, name);
+  return v;
+}
+
+function scalarToBytes32(v: bigint): Uint8Array {
+  const hex = v.toString(16).padStart(64, "0");
+  const out = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+export function uncompressedHex(pt: Point): string {
+  assertOnCurve(pt);
+  return (
+    "04" +
+    pt.x.toString(16).padStart(64, "0") +
+    pt.y.toString(16).padStart(64, "0")
+  );
+}
+
+function uncompressedBytes(pt: Point): Uint8Array {
+  const hex = uncompressedHex(pt);
+  const out = new Uint8Array(65);
+  for (let i = 0; i < 65; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+export function hashE(
+  points: readonly [Point, Point, Point, Point]
+): string {
+  const concat = points.map(uncompressedHex).join("");
+  return bytesToHex(sha256(new TextEncoder().encode(concat)));
+}
+
+export function deriveDleqNonce(
+  a: bigint,
+  A: Point,
+  B_: Point,
+  C_: Point
+): bigint {
+  assertValidScalar(a, "a");
+  const key = scalarToBytes32(a);
+  const prefix = new Uint8Array(DLEQ_NONCE_DOMAIN.length + 195 + 1);
+  prefix.set(DLEQ_NONCE_DOMAIN, 0);
+  prefix.set(uncompressedBytes(A), DLEQ_NONCE_DOMAIN.length);
+  prefix.set(uncompressedBytes(B_), DLEQ_NONCE_DOMAIN.length + 65);
+  prefix.set(uncompressedBytes(C_), DLEQ_NONCE_DOMAIN.length + 130);
+  for (let ctr = 0; ctr < 256; ctr++) {
+    prefix[prefix.length - 1] = ctr;
+    const r = BigInt("0x" + bytesToHex(hmacSha256(key, prefix)));
+    if (r > 0n && r < SECP256K1_N) return r;
+  }
+  throw new Error("DLEQ nonce derivation failed");
+}
+
+export function blindMessage(secretBytes: Uint8Array, r: bigint): Point {
+  assertValidScalar(r, "r");
+  const Y = hashToCurve(secretBytes);
+  const B_ = pointAdd(Y, scalarMul(r, SECP256K1_G));
+  if (B_ === null) throw new Error("Blinded point is infinity");
+  return B_;
+}
+
+export function signBlindedMessage(B_: Point, a: bigint): Point {
+  assertValidScalar(a, "a");
+  assertOnCurve(B_);
+  const C_ = scalarMul(a, B_);
+  if (C_ === null) throw new Error("Signed point is infinity");
+  return C_;
+}
+
+export function unblindSignature(C_: Point, r: bigint, A: Point): Point {
+  assertValidScalar(r, "r");
+  assertOnCurve(C_);
+  assertOnCurve(A);
+  const C = pointAdd(C_, pointNegate(scalarMul(r, A)));
+  if (C === null) throw new Error("Unblinded point is infinity");
+  return C;
+}
+
+export function createDleq(
+  B_: Point,
+  a: bigint
+): { C_: Point; dleq: BlindSignatureDleq } {
+  assertValidScalar(a, "a");
+  assertOnCurve(B_);
+  const A = scalarMul(a, SECP256K1_G)!;
+  const C_ = signBlindedMessage(B_, a);
+  const rDleq = deriveDleqNonce(a, A, B_, C_);
+  const R1 = scalarMul(rDleq, SECP256K1_G)!;
+  const R2 = scalarMul(rDleq, B_)!;
+  const eHex = hashE([R1, R2, A, C_]);
+  const e = parseScalarHex(eHex, "e");
+  const s = (rDleq + e * a) % SECP256K1_N;
+  assertValidScalar(s, "s");
+  return {
+    C_,
+    dleq: { e: eHex, s: s.toString(16).padStart(64, "0") },
+  };
+}
+
+export function verifyDleq(
+  B_: Point,
+  C_: Point,
+  dleq: BlindSignatureDleq,
+  A: Point
+): boolean {
+  try {
+    assertOnCurve(B_);
+    assertOnCurve(C_);
+    assertOnCurve(A);
+    const e = parseScalarHex(dleq.e, "e");
+    const s = parseScalarHex(dleq.s, "s");
+    const R1 = pointAdd(
+      scalarMul(s, SECP256K1_G),
+      pointNegate(scalarMul(e, A))
+    );
+    const R2 = pointAdd(scalarMul(s, B_), pointNegate(scalarMul(e, C_)));
+    if (R1 === null || R2 === null) return false;
+    return hashE([R1, R2, A, C_]) === dleq.e.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+export function verifyProofDleq(
+  secretBytes: Uint8Array,
+  C: Point,
+  dleq: ProofDleq,
+  A: Point
+): boolean {
+  try {
+    assertOnCurve(C);
+    assertOnCurve(A);
+    const r = parseScalarHex(dleq.r, "r");
+    const B_ = blindMessage(secretBytes, r);
+    const C_ = pointAdd(C, scalarMul(r, A));
+    if (C_ === null) return false;
+    return verifyDleq(B_, C_, { e: dleq.e, s: dleq.s }, A);
+  } catch {
+    return false;
+  }
+}
+----
+
+Re-export the new BDHKE and DLEQ helpers from `ts-wallet-poc/src/index.ts`:
+
+[%unbreakable]
+[source,typescript,file="ts-wallet-poc/src/index.ts",mode="append"]
+----
+export {
+  type BlindSignatureDleq,
+  type ProofDleq,
+  uncompressedHex,
+  hashE,
+  deriveDleqNonce,
+  blindMessage,
+  signBlindedMessage,
+  unblindSignature,
+  createDleq,
+  verifyDleq,
+  verifyProofDleq,
+} from "./dhke.js";
+----
+
+=== Real-World DLEQ Footguns
+
+* **Incomplete `{ e, s }` proofs without `r`:** Some early wallets sent `{ e, s }` without `r` on proofs, and one workaround padded missing `r` with `0`—which asserts the coin was never blinded at all.footnote:[`cashubtc/cashu-ts#1130` and `#1135`.] A receiving wallet must reject any received `Proof` whose supplied `dleq` is incomplete rather than silently stripping `dleq` and bypassing `NUT-12` verification.
+* **Early-return verification bug:** When verifying a batch of proofs where some lack optional DLEQ fields, returning early on the first DLEQ-less proof skips checking all remaining proofs in the array—allowing a forged DLEQ later in the batch to slip through.footnote:[`cashubtc/nutshell#922` and `#1238`.] Always iterate through every proof in the batch.
+
+=== Hands-On Exercises
+
+1. **Verify the key-tagging defense on the small curve:** Using our `p = 43, n = 31` DLEQ example (`G = (2, 12)`, `K = (25, 18)`, `B_ = (32, 40)`), suppose Bob secretly signs with `k' = 9` instead of `k = 7` and returns `C_' = 9 · B_`. Compute `R2_chk = 3 · B_ - 4 · C_'` and confirm it does not equal `R2 = (34, 3)`.
+2. **Extract a reused-nonce private key:** Suppose Bob signs two challenges `e1 = 2` and `e2 = 5` using the same nonce `r_dleq` modulo `n = 31`, returning `s1 = 10` and `s2 = 28`. Recover Bob's secret key `k` using `k = (s2 - s1) × (e2 - e1)^(-1) mod 31`. (Hint: `3^(-1) ≡ 21 (mod 31)`.)
+3. **Verify official `NUT-12` vectors:** Run `createDleq` / `create_dleq` on the `a = 2` deterministic nonce vector (`B_ = 02a9acc1…107ba2`) and confirm both Rust and TypeScript reproduce the exact `e = 2a16ffee…d7b3` and `s = 9df27731…2dab` from `tests/12-tests.md`.
+
+include::snippets/quiz-ch04.adoc[]
+
+=== What Comes Next
+
+Both our Rust Mint and TypeScript Wallet now provide a single-key signing and verification engine for 256-bit `secp256k1` `hash_to_curve`, BDHKE, and `NUT-12` DLEQ proofs against official test vectors. Right now, however, our Mint has no keysets or HTTP key discovery. In <<ch05_keysets_and_mints>>, we organize denomination keys into **keysets** (`NUT-01`/`02`), derive V1 and V2 Keyset IDs, rotate keys safely, compute input fees, and wire up `/v1/keys`, `/v1/keysets`, and full `/v1/info` (`NUT-06`).

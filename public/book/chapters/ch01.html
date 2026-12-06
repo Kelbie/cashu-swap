@@ -1,0 +1,793 @@
+<div class="sect1 pagenumrestart">
+<h2 id="ch01_intro">Introduction</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>Every Bitcoin transaction leaves a permanent public record on-chain. Lightning Network payments often require liquidity channels, online nodes, and routing hops. Cashu adds a third layer sitting above Bitcoin and Lightning: bitcoin-denominated digital bearer ecash issued by a server called a <strong>Mint</strong>, where blind signatures stop the Mint from linking the coins it issues to the coins it later redeems when the protocol is used normally.</p>
+</div>
+<div class="paragraph">
+<p>The price is <strong>custody</strong>. The Mint holds the underlying bitcoin and issues cryptographic IOUs in return. Understanding what a Mint can see, what it cannot see, and what happens if it misbehaves decides whether Cashu fits your use case.</p>
+</div>
+<div class="sect2">
+<h3 id="_what_is_chaumian_ecash">What Is Chaumian Ecash?</h3>
+<div class="paragraph">
+<p>In a traditional digital ledger (a bank or a custodial Lightning wallet), the server maintains an account table: <em>Alice has 10,000 sats (satoshis, the smallest unit of Bitcoin); Alice sends 2,000 sats to Carol</em>. The server sees every balance, every counterparty, and every payment graph.</p>
+</div>
+<div class="paragraph">
+<p>Chaumian ecash eliminates the account table. Instead of tracking balances by identity, the Mint issues individual <strong>bearer notes</strong>—digital equivalents of numbered banknotes—using a <strong>blind signature</strong>.</p>
+</div>
+<div class="paragraph">
+<p>Throughout the Cashu specification (<code>NUT-00</code>, introduced shortly), the three protocol actors always carry the same names: <strong>Alice</strong> is the sending user, <strong>Bob</strong> is the Mint, and <strong>Carol</strong> is the receiving user.</p>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p>Think of a physical envelope lined with carbon paper (simplified from the two-step quote-then-mint flow in <a href="/book/ch02#ch02_how_cashu_works" data-book-nav="ch02">[ch02_how_cashu_works]</a>):</p>
+</div>
+<div class="imageblock">
+<div class="content">
+<img src="/book/images/ch01-carbon-envelope.svg" alt="The Carbon-Lined Envelope Analogy" width="100%">
+</div>
+</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p><strong>Alice</strong> writes a random serial number on a blank slip of paper, seals it inside a carbon-lined envelope, and hands the sealed envelope to <strong>Bob</strong> (the Mint) along with 64 sats over Lightning.</p>
+</li>
+<li>
+<p><strong>Bob</strong> cannot read the serial number inside, but he stamps the outside of the envelope with his "64 sats" seal. The carbon paper transfers his seal onto the slip inside.</p>
+</li>
+<li>
+<p><strong>Alice</strong> tears open the envelope and discards it. She now holds a genuine 64-sat note bearing Bob&#8217;s seal—one whose serial number Bob did not see at issuance.</p>
+</li>
+<li>
+<p><strong>Alice</strong> sends the note to <strong>Carol</strong>. When Carol presents the note to Bob, Bob recognizes his own seal, checks his list of already-spent serial numbers, marks Alice&#8217;s serial number as spent, and either stamps a fresh sealed envelope that Carol prepared herself (invalidating Alice&#8217;s copy while staying blind to Carol&#8217;s new serial, assuming zero Mint fees) or pays a Lightning invoice Carol supplies.</p>
+</li>
+</ol>
+</div>
+</div>
+</div>
+<div class="paragraph">
+<p>Three verbs describe a coin&#8217;s life at a Mint:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><strong>Minting:</strong> Depositing bitcoin (usually via Lightning) to receive fresh ecash notes.</p>
+</li>
+<li>
+<p><strong>Swapping:</strong> Exchanging existing ecash notes at the Mint for fresh notes of equal value (less any applicable fee).</p>
+</li>
+<li>
+<p><strong>Melting:</strong> Redeeming ecash notes at the Mint to pay out bitcoin (usually a Lightning invoice).</p>
+</li>
+</ul>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_blind_signature_intuition_checkable_toy_numbers">Blind-Signature Intuition: Checkable Toy Numbers</h3>
+<div class="paragraph">
+<p>Before introducing elliptic curves in <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">[ch03_cryptographic_foundations]</a> and <a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">[ch04_blind_signatures]</a>, we can verify the exact algebraic cancellation behind Cashu&#8217;s blind signatures using grade-school arithmetic.</p>
+</div>
+<div class="paragraph">
+<p>A Cashu Mint maintains a separate key pair for each coin denomination it supports (for example, 1, 2, 4, …, 64 sats), grouped into a <strong>keyset</strong> and published via <code>GET /v1/keys</code> (<code>NUT-01</code>, <a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">[ch05_keysets_and_mints]</a>). Each denomination needs its own key because the signing key itself binds a coin to its face value—a signature made with Bob&#8217;s 64-sat key can only be redeemed for 64 sats (on the wire, each coin carries its <code>amount</code> and keyset <code>id</code> so Bob knows which key to check, <a href="/book/ch02#ch02_how_cashu_works" data-book-nav="ch02">[ch02_how_cashu_works]</a>). Suppose Bob is issuing 64-sat notes: everyone agrees on a public base number <code>G = 10</code> (the <strong>generator</strong>), and Bob picks a secret multiplier <code>k = 7</code> (his <strong>private key</strong>) and publishes <code>K = k * G = 7 * 10 = 70</code> (his <strong>public key</strong>).</p>
+</div>
+<div class="paragraph">
+<p>Cashu marks blinded values with a trailing underscore (<code>_</code>). Walk through each step by hand:</p>
+</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p><strong>Alice picks a secret serial number:</strong> Let <code>Y = 6</code> represent Alice&#8217;s coin serial number (in real Cashu, Alice starts from a random text secret <code>x</code> and runs a one-way converter <code>Y = hash_to_curve(x)</code>).</p>
+</li>
+<li>
+<p><strong>Alice blinds it:</strong> Alice picks a random temporary disguise <code>r = 3</code> (the <strong>blinding factor</strong>) and adds <code>r * G</code>:</p>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code>B_ = Y + r * G = 6 + (3 * 10) = 36</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Alice sends <code>B_ = 36</code> (the <strong>blinded message</strong>) to Bob.</p>
+</div>
+</li>
+<li>
+<p><strong>Bob blind-signs it:</strong> Bob multiplies whatever Alice sent by his secret key <code>k = 7</code>:</p>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code>C_ = k * B_ = 7 * 36 = 252</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Bob returns <code>C_ = 252</code> (the <strong>blind signature</strong>) to Alice.</p>
+</div>
+</li>
+<li>
+<p><strong>Alice unblinds it:</strong> Alice removes her disguise using Bob&#8217;s <em>public</em> key (<code>K = 70</code>)—she never needs Bob&#8217;s secret <code>k = 7</code>:</p>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code>C = C_ - (r * K) = 252 - (3 * 70) = 252 - 210 = 42</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>The result <code>C = 42</code> is the <strong>unblinded signature</strong>. Check it: <code>42 = 7 * 6 = k * Y</code>—the exact signature Bob would have produced if he had signed <code>Y = 6</code> directly. The disguise <code>r</code> vanished because <code>k * (Y + r * G) - r * (k * G) = k * Y</code>.</p>
+</div>
+</li>
+<li>
+<p><strong>Carol redeems it:</strong> Alice sends <code>(Y = 6, C = 42)</code> to Carol. Carol presents <code>(6, 42)</code> to Bob. Bob computes <code>k * Y = 7 * 6 = 42</code>, sees it matches <code>C = 42</code>, checks that <code>6</code> is not in his spent-secrets database, and marks <code>6</code> as spent. While our base-10 toy model leaks the last digit of <code>Y</code> (see the box below), on real <code>secp256k1</code> every past <code>B_</code> and every redeemed <code>Y</code> has <strong>exactly one</strong> blinding factor <code>r</code> satisfying <code>B_ = Y + r · G</code>. Because <code>r</code> is chosen uniformly at random, every <code>(B_, Y)</code> pairing is equally likely—so the blind-signing transcript reveals nothing about which issuance produced Carol&#8217;s coin.</p>
+</li>
+</ol>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p>Here is the full flow across all three actors:</p>
+</div>
+<div class="imageblock">
+<div class="content">
+<img src="/book/images/ch01-toy-blind-flow.svg" alt="Toy-Number Blind Signature Flow" width="100%">
+</div>
+</div>
+</div>
+</div>
+<div class="admonitionblock important">
+<table>
+<tr>
+<td class="icon">
+<div class="title">Important</div>
+</td>
+<td class="content">
+<div class="paragraph">
+<p><strong>Why ordinary integers are only a teaching model:</strong> Ordinary arithmetic proves the cancellation algebra, not security. With <code>G = 10</code>, the last digit of <code>B_ = 36</code> gives away <code>Y = 6</code>, and anyone can divide <code>K / G = 70 / 10 = 7</code> to recover Bob&#8217;s private key <code>k</code>. Real Cashu runs this exact algebra on the <code>secp256k1</code> elliptic curve (using <code>·</code> for curve multiplication)—the <strong>Blind Diffie-Hellman Key Exchange (BDHKE)</strong>—where <code>K = k · G</code> is fast to compute, recovering <code>k</code> from <code>K</code> is infeasible, and computing <code>C = k · Y</code> from <code>(G, K, Y)</code> without <code>k</code> (the computational Diffie-Hellman problem) is likewise infeasible.</p>
+</div>
+<div class="paragraph">
+<p><strong>From secret <code>x</code> to curve point <code>Y</code>:</strong> In real Cashu, Alice does not pick <code>Y</code> directly (otherwise she could pick <code>Y</code> as a known multiple of <code>G</code> and forge <code>C</code> from <code>K</code>—we prove why in <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">[ch03_cryptographic_foundations]</a>). She picks a random secret text string <code>x</code>, runs a one-way converter <code>Y = hash_to_curve(x)</code>, and sends <code>(x, C)</code> to Carol. At spend time, Bob recomputes <code>Y = hash_to_curve(x)</code> to verify <code>C</code> and record the coin spent (<code>NUT-00</code> speaks of recording <code>x</code>; <code>NUT-07</code> identifies proof state by <code>Y</code>).</p>
+</div>
+</td>
+</tr>
+</table>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_where_cashu_fits_in_the_bitcoin_stack">Where Cashu Fits in the Bitcoin Stack</h3>
+<div class="paragraph">
+<p>Each layer of the Bitcoin stack trades off self-custody, privacy, and infrastructure complexity differently:</p>
+</div>
+<table class="tableblock frame-all grid-all stretch">
+<colgroup>
+<col style="width: 25%;">
+<col style="width: 25%;">
+<col style="width: 25%;">
+<col style="width: 25%;">
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">Property</th>
+<th class="tableblock halign-left valign-top">Bitcoin (On-Chain)</th>
+<th class="tableblock halign-left valign-top">Lightning Network</th>
+<th class="tableblock halign-left valign-top">Cashu Ecash</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Custody model</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Self-custodial</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Self-custodial (with own node)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Custodial (single Mint operator)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Can exit without permission?</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Yes (native)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Yes (force-close channel on-chain)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">No (requires Mint cooperation)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Privacy from issuer / network</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Public global ledger</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Onion-routed; channel graph &amp; balances partially visible</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Blinded issuance unlinkable to ordinary spend (metadata still leaks)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Settlement &amp; fees</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">~10 min blocks; on-chain fee market</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Sub-second possible; routing fees &amp; channel liquidity</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Token handed over instantly; receiver swaps at Mint to finalize (swaps/melts may charge input fees)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Wallet infrastructure</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Full or light Bitcoin wallet</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Channels, backups, always-online monitoring</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Plain HTTP client storing small bearer tokens</p></td>
+</tr>
+</tbody>
+</table>
+<div class="paragraph">
+<p>Most Cashu Mints use standard Lightning payment invoices (called <code>BOLT11</code> invoices) to accept deposits and pay withdrawals, turning one Lightning node into an ecash issuer for thousands of lightweight wallets. Receiving ecash requires no inbound Lightning liquidity—only an HTTP call to swap at the Mint—though funding a Mint or melting out to Lightning still depends on the Mint&#8217;s Lightning liquidity.</p>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_trust_and_privacy_trade_offs">Trust and Privacy Trade-Offs</h3>
+<div class="paragraph">
+<p>Separate what the math guarantees from what you must trust.</p>
+</div>
+<div class="sect3">
+<h4 id="_what_you_must_trust_the_mint_with">What You Must Trust the Mint With</h4>
+<div class="ulist">
+<ul>
+<li>
+<p><strong>Custody risk:</strong> The Mint holds the underlying bitcoin, and a dishonest or compromised operator can disappear with the reserves at any time. Federation (such as Fedimint) still leaves you trusting a custodian, because any off-chain system without permissionless on-chain exit is custodial; as an early contributor explained, Cashu chose a single operator to ship fast and stay easy to run.<sup class="footnote">[<a id="_footnoteref_1" class="footnote" href="#_footnotedef_1" title="View footnote.">1</a>]</sup> Users manage custody risk the same way they manage physical cash: keep small balances and spread them across independent Mints.</p>
+</li>
+<li>
+<p><strong>Honest backing (fractional-reserve risk):</strong> Blind signatures leave no public ledger. A Mint can sign a blinded message without receiving a matching deposit, producing a coin that passes every cryptographic check.<sup class="footnote">[<a id="_footnoteref_2" class="footnote" href="#_footnotedef_2" title="View footnote.">2</a>]</sup> No merged specification lets a user verify solvency; experimental Proof of Liabilities proposals remain in draft and can only account for the Mint&#8217;s outstanding obligations (liabilities), not prove it still holds the bitcoin reserves to back them.<sup class="footnote">[<a id="_footnoteref_3" class="footnote" href="#_footnotedef_3" title="View footnote.">3</a>]</sup></p>
+</li>
+<li>
+<p><strong>Availability:</strong> If a Mint goes offline, coins issued by that Mint cannot be swapped or melted until it returns.</p>
+</li>
+<li>
+<p><strong>Bearer &amp; backup risk:</strong> Ecash is a bearer instrument: lose your device without a backup—or paste a token into the wrong chat—and whoever swaps it first owns the sats. Optional deterministic secrets (<code>NUT-13</code>, <a href="/book/ch08#ch08_wallets_and_recovery" data-book-nav="ch08">[ch08_wallets_and_recovery]</a>) let wallets recover unspent coins from a single seed phrase.</p>
+</li>
+</ul>
+</div>
+</div>
+<div class="sect3">
+<h4 id="_what_blind_signatures_protectand_their_real_world_limits">What Blind Signatures Protect—and Their Real-World Limits</h4>
+<div class="paragraph">
+<p>For a uniformly random blinding factor <code>r</code>, <code>B_ = Y + r · G</code> reveals no information about <code>Y</code> (and wallets must use fresh, never-reused secrets <code>x</code> so coins remain unlinkable and unspent). Blinding alone, however, does not stop leaks or attacks around the math:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><strong>Key mismatch vs. unique keysets (<code>NUT-12</code> DLEQ):</strong> Because Alice does not know Bob&#8217;s secret <code>k</code>, a malicious Mint could sign Alice&#8217;s coin with a mismatched private key <code>k' ≠ k</code> (silently corrupting <code>C</code> under <code>K</code>). Optional <code>NUT-12</code> DLEQ proofs (Discrete Log Equality—a zero-knowledge receipt proving Bob signed with the key behind <code>K</code>) let Alice detect any mismatch against <code>K</code> and also let Carol verify Bob&#8217;s signature offline; whenever a Mint or token supplies a DLEQ proof, a <code>NUT-12</code>-supporting wallet <strong>MUST</strong> verify it. By contrast, if a Mint advertises a valid, <strong>unique</strong> keyset <code>K'</code> solely for Alice and signs consistently with <code>k'</code>, DLEQ against <code>K'</code> will pass—so defending against targeted keysets also relies on checking keys against a shared public view. Wallets <strong>SHOULD</strong> strip the entire <code>dleq</code> field before sending a proof back to the Mint, because the DLEQ challenge <code>e</code> and response <code>s</code> Bob issued—as well as Alice&#8217;s blinding factor <code>r</code>—can each link the redeemed coin back to issuance (<a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">[ch04_blind_signatures]</a>).</p>
+</li>
+<li>
+<p><strong>Wallet fingerprinting:</strong> If different wallet apps format the plain secret string <code>x</code> differently, a Mint can identify which software created a coin. <code>NUT-00</code> recommends generating plain secrets as 64-character hex strings from 32 random bytes.<sup class="footnote">[<a id="_footnoteref_4" class="footnote" href="#_footnotedef_4" title="View footnote.">4</a>]</sup></p>
+</li>
+<li>
+<p><strong>Network, timing, and amount correlation:</strong> Even with perfect blinding, minting a lone coin on a quiet Mint and redeeming the same amount seconds later from the same IP address leaks linkage.</p>
+</li>
+<li>
+<p><strong>Transport security:</strong> Wallets identify a Mint by its URL and should talk to Mints over HTTPS (or an authenticated Tor <code>.onion</code> service) so a network attacker cannot tamper with requests or responses in flight.<sup class="footnote">[<a id="_footnoteref_5" class="footnote" href="#_footnotedef_5" title="View footnote.">5</a>]</sup></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_the_nuts_specification">The NUTs Specification</h3>
+<div class="paragraph">
+<p>Cashu is specified by a numbered set of Markdown documents in <code>cashubtc/nuts</code> called <strong>NUTs</strong>—short for <strong>N</strong>otation, <strong>U</strong>sage, and <strong>T</strong>erminology.<sup class="footnote">[<a id="_footnoteref_6" class="footnote" href="#_footnotedef_6" title="View footnote.">6</a>]</sup> Every Mint and Wallet must implement the seven mandatory NUTs and may implement optional extensions:</p>
+</div>
+<table class="tableblock frame-all grid-all stretch">
+<colgroup>
+<col style="width: 20%;">
+<col style="width: 60%;">
+<col style="width: 20%;">
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">Range</th>
+<th class="tableblock halign-left valign-top">Scope</th>
+<th class="tableblock halign-left valign-top">Requirement</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-00</code> – <code>NUT-06</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Cryptography &amp; models (<code>00</code>), Mint public keys (<code>01</code>), Keysets &amp; fees (<code>02</code>), Swapping (<code>03</code>), Minting (<code>04</code>), Melting (<code>05</code>), Mint info (<code>06</code>)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Mandatory</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-07</code> – <code>NUT-30</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Token state checks (<code>07</code>), spending conditions (<code>10</code>/<code>11</code>/<code>14</code>), offline ecash signature validation via DLEQ proofs (<code>12</code>), deterministic secrets (<code>13</code>), payment requests (<code>18</code>/<code>26</code>), Lightning <code>BOLT11</code>/<code>BOLT12</code> (<code>23</code>/<code>25</code>), and more (see <a href="/book/appa#appa_nuts_index" data-book-nav="appa">[appa_nuts_index]</a>)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Optional</p></td>
+</tr>
+</tbody>
+</table>
+<div class="paragraph">
+<p>Draft v3 proposals (such as BLS12-381 signatures and Nutroot spending conditions) are not yet merged into the core spec; we cover them separately in <a href="/book/ch12#ch12_v3_bls_and_transcripts" data-book-nav="ch12">[ch12_v3_bls_and_transcripts]</a> and <a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">[ch13_v3_nutroot_and_blinding]</a>.</p>
+</div>
+<div class="admonitionblock tip">
+<table>
+<tr>
+<td class="icon">
+<div class="title">Tip</div>
+</td>
+<td class="content">
+<div class="paragraph">
+<p><code>NUT-04</code> (minting) and <code>NUT-05</code> (melting) are mandatory, yet <code>NUT-23</code> (BOLT11 Lightning invoices) is optional because Cashu decouples ecash mechanics from the funding rail. In practice, the production mints listed in <code>cashubtc/nuts/README.md</code> (<code>Nutshell</code>, <code>cdk-mintd</code>, <code>Nutmix</code>) implement <code>NUT-23</code> alongside the mandatory core.</p>
+</div>
+</td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>New NUTs use standard specification keywords (<code>MUST</code>, <code>SHOULD</code>, <code>MAY</code> per RFC 2119), open under a <code>NUT-XX</code> placeholder until maintainers assign a number, require two approving reviews from core maintainers and contributors, and merge only once at least two independent implementation pull requests across different projects (typically <code>cdk</code>, <code>cashu-ts</code>, <code>nutshell</code>, or other public reviewed implementations) are ready to merge—after which the spec merges first (<code>cashubtc/nuts/CONTRIBUTING.md</code>).</p>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_contributor_map_where_this_lives_in_production">Contributor Map: Where This Lives in Production</h3>
+<div class="paragraph">
+<p>Before we write our minimal Mint and Wallet, note how the three primary upstream implementations organize these exact layers so you can jump straight into their repositories:</p>
+</div>
+<table class="tableblock frame-all grid-all stretch">
+<colgroup>
+<col style="width: 25%;">
+<col style="width: 37.5%;">
+<col style="width: 37.5%;">
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">Repository</th>
+<th class="tableblock halign-left valign-top">Core Separation</th>
+<th class="tableblock halign-left valign-top">First Files to Open</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>cashubtc/cdk</code> (Rust)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Pure protocol types (<code>cashu</code>) → feature-gated <code>Mint</code>/<code>Wallet</code> (<code>cdk</code>) → HTTP/WS router (<code>cdk-axum</code>), where payment-method routes (<code>bolt11</code>, <code>bolt12</code>, and custom methods) mount dynamically via <code>create_custom_routers</code>.</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>crates/cashu/src/lib.rs</code>, <code>crates/cdk/src/lib.rs</code>, <code>crates/cdk-axum/src/lib.rs</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>cashubtc/cashu-ts</code> (TypeScript)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Low-level HTTP/WS client (<code>Mint</code>) separated from a mostly-stateless <code>Wallet</code> facade (calling app owns proof storage; bootstrap with <code>await wallet.loadMint()</code>).</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/index.ts</code>, <code>src/mint/Mint.ts</code>, <code>src/wallet/Wallet.ts</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>cashubtc/nutshell</code> (Python)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">FastAPI <code>app.py</code> + <code>router.py</code> over a mixin-composed <code>Ledger</code>; stateful <code>Wallet</code> with built-in SQLite/Postgres persistence.</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>cashu/mint/app.py</code>, <code>cashu/mint/ledger.py</code>, <code>cashu/wallet/wallet.py</code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="sect2">
+<h3 id="_minimal_proof_of_concept_poc_milestone_initializing_the_workspace">Minimal Proof-of-Concept (PoC) Milestone: Initializing the Workspace</h3>
+<div class="paragraph">
+<p>As outlined in the Preface, this chapter lays the foundation for both codebases (<code>code/rust-mint-poc/</code> and <code>code/ts-wallet-poc/</code> hold the finished Chapter 14 codebase and manifests—including <code>Cargo.toml</code> with <code>[lints.rust] unsafe_code = "forbid"</code>, <code>package.json</code>, and <code>tsconfig.json</code>—while <code>generated/ch01/</code> holds the extracted Chapter 1 snapshot; see <a href="/book/appb#appb_minimal_poc_architecture" data-book-nav="appb">[appb_minimal_poc_architecture]</a>):</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><strong>Rust Mint (<code>code/rust-mint-poc/</code>):</strong> Keeps pure, transport-agnostic routing (<code>handle_request</code>) separate from the TCP socket loop (<code>main.rs</code>).</p>
+</li>
+<li>
+<p><strong>TypeScript Wallet (<code>code/ts-wallet-poc/</code>):</strong> Separates a thin <code>MintClient</code> HTTP transport (with an injectable <code>fetch</code> function) from a mostly-stateless <code>Wallet</code> facade.</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>We wire up our first HTTP handshake: a PoC-only <code>GET /health</code> endpoint outside the Cashu spec (production Mints do not serve <code>/health</code>, so <code>Wallet.connect()</code> targets our local Mint until we add <code>/v1/keys</code> in <a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">[ch05_keysets_and_mints]</a>), a minimal <code>GET /v1/info</code> stub (production <code>cdk</code> and <code>cashu-ts</code> wallets expect the <code>nuts</code> object added in <a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">[ch05_keysets_and_mints]</a>), and a JSON error helper borrowing <code>NUT-00</code>'s <code>{"detail": "route not found", "code": 10000}</code> shape (using an unregistered PoC-local code <code>10000</code>).</p>
+</div>
+<div class="sect3">
+<h4 id="_the_rust_mint_coderust_mint_poc">The Rust Mint (<code>code/rust-mint-poc/</code>)</h4>
+<div class="paragraph">
+<p>First, <code>src/lib.rs</code> declares <code>MintConfig</code> and exports our transport-agnostic <code>http</code> module:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="rust"><span class="k">pub</span> <span class="k">mod</span> <span class="n">http</span><span class="p">;</span>
+
+<span class="cd">/// Static metadata for this minimal Mint instance.</span>
+<span class="nd">#[derive(Debug,</span> <span class="nd">Clone)]</span>
+<span class="k">pub</span> <span class="k">struct</span> <span class="n">MintConfig</span> <span class="p">{</span>
+    <span class="k">pub</span> <span class="n">name</span><span class="p">:</span> <span class="nb">String</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">version</span><span class="p">:</span> <span class="nb">String</span><span class="p">,</span>
+<span class="p">}</span>
+
+<span class="k">impl</span> <span class="nb">Default</span> <span class="k">for</span> <span class="n">MintConfig</span> <span class="p">{</span>
+    <span class="k">fn</span> <span class="nf">default</span><span class="p">()</span> <span class="k">-&gt;</span> <span class="k">Self</span> <span class="p">{</span>
+        <span class="k">Self</span> <span class="p">{</span>
+            <span class="n">name</span><span class="p">:</span> <span class="s">"mastering-cashu-mint"</span><span class="nf">.to_string</span><span class="p">(),</span>
+            <span class="n">version</span><span class="p">:</span> <span class="nd">format!</span><span class="p">(</span>
+                <span class="s">"mastering-cashu/{}"</span><span class="p">,</span>
+                <span class="nd">env!</span><span class="p">(</span><span class="s">"CARGO_PKG_VERSION"</span><span class="p">)</span>
+            <span class="p">),</span>
+        <span class="p">}</span>
+    <span class="p">}</span>
+<span class="p">}</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Next, <code>src/http.rs</code> implements <code>handle_request</code> as a pure function taking <code>(config, method, path, body)</code> and returning an <code>HttpResponse</code>—zero sockets and zero global state, so every route is unit-testable in memory:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="rust"><span class="k">use</span> <span class="k">crate</span><span class="p">::</span><span class="n">MintConfig</span><span class="p">;</span>
+
+<span class="nd">#[derive(Debug,</span> <span class="nd">Clone,</span> <span class="nd">PartialEq,</span> <span class="nd">Eq)]</span>
+<span class="k">pub</span> <span class="k">struct</span> <span class="n">HttpResponse</span> <span class="p">{</span>
+    <span class="k">pub</span> <span class="n">status_code</span><span class="p">:</span> <span class="nb">u16</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">reason</span><span class="p">:</span> <span class="o">&amp;</span><span class="k">'static</span> <span class="nb">str</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">body</span><span class="p">:</span> <span class="nb">String</span><span class="p">,</span>
+<span class="p">}</span>
+
+<span class="k">impl</span> <span class="n">HttpResponse</span> <span class="p">{</span>
+    <span class="k">pub</span> <span class="k">fn</span> <span class="nf">ok_json</span><span class="p">(</span><span class="n">body</span><span class="p">:</span> <span class="nb">String</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="k">Self</span> <span class="p">{</span>
+        <span class="k">Self</span> <span class="p">{</span> <span class="n">status_code</span><span class="p">:</span> <span class="mi">200</span><span class="p">,</span> <span class="n">reason</span><span class="p">:</span> <span class="s">"OK"</span><span class="p">,</span> <span class="n">body</span> <span class="p">}</span>
+    <span class="p">}</span>
+
+    <span class="k">pub</span> <span class="k">fn</span> <span class="nf">nut00_error</span><span class="p">(</span>
+        <span class="n">status_code</span><span class="p">:</span> <span class="nb">u16</span><span class="p">,</span>
+        <span class="n">reason</span><span class="p">:</span> <span class="o">&amp;</span><span class="k">'static</span> <span class="nb">str</span><span class="p">,</span>
+        <span class="n">code</span><span class="p">:</span> <span class="nb">u32</span><span class="p">,</span>
+        <span class="n">detail</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">,</span>
+    <span class="p">)</span> <span class="k">-&gt;</span> <span class="k">Self</span> <span class="p">{</span>
+        <span class="k">let</span> <span class="n">body</span> <span class="o">=</span> <span class="nd">format!</span><span class="p">(</span>
+            <span class="s">r#"{{"detail":"{}","code":{}}}"#</span><span class="p">,</span>
+            <span class="nf">json_escape</span><span class="p">(</span><span class="n">detail</span><span class="p">),</span>
+            <span class="n">code</span>
+        <span class="p">);</span>
+        <span class="k">Self</span> <span class="p">{</span> <span class="n">status_code</span><span class="p">,</span> <span class="n">reason</span><span class="p">,</span> <span class="n">body</span> <span class="p">}</span>
+    <span class="p">}</span>
+
+    <span class="k">pub</span> <span class="k">fn</span> <span class="nf">to_wire_bytes</span><span class="p">(</span><span class="o">&amp;</span><span class="k">self</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">u8</span><span class="o">&gt;</span> <span class="p">{</span>
+        <span class="nd">format!</span><span class="p">(</span>
+            <span class="nd">concat!</span><span class="p">(</span>
+                <span class="s">"HTTP/1.1 {} {}</span><span class="se">\r\n</span><span class="s">"</span><span class="p">,</span>
+                <span class="s">"Content-Type: application/json</span><span class="se">\r\n</span><span class="s">"</span><span class="p">,</span>
+                <span class="s">"Content-Length: {}</span><span class="se">\r\n</span><span class="s">"</span><span class="p">,</span>
+                <span class="s">"Connection: close</span><span class="se">\r\n\r\n</span><span class="s">{}"</span>
+            <span class="p">),</span>
+            <span class="k">self</span><span class="py">.status_code</span><span class="p">,</span> <span class="k">self</span><span class="py">.reason</span><span class="p">,</span> <span class="k">self</span><span class="py">.body</span><span class="nf">.len</span><span class="p">(),</span> <span class="k">self</span><span class="py">.body</span>
+        <span class="p">)</span>
+        <span class="nf">.into_bytes</span><span class="p">()</span>
+    <span class="p">}</span>
+<span class="p">}</span>
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">json_escape</span><span class="p">(</span><span class="n">input</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">String</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">out</span> <span class="o">=</span> <span class="nn">String</span><span class="p">::</span><span class="nf">with_capacity</span><span class="p">(</span><span class="n">input</span><span class="nf">.len</span><span class="p">());</span>
+    <span class="k">for</span> <span class="n">ch</span> <span class="k">in</span> <span class="n">input</span><span class="nf">.chars</span><span class="p">()</span> <span class="p">{</span>
+        <span class="k">match</span> <span class="n">ch</span> <span class="p">{</span>
+            <span class="sc">'"'</span> <span class="k">=&gt;</span> <span class="n">out</span><span class="nf">.push_str</span><span class="p">(</span><span class="s">r#"\""#</span><span class="p">),</span>
+            <span class="sc">'\\'</span> <span class="k">=&gt;</span> <span class="n">out</span><span class="nf">.push_str</span><span class="p">(</span><span class="s">r#"\\"#</span><span class="p">),</span>
+            <span class="sc">'\n'</span> <span class="k">=&gt;</span> <span class="n">out</span><span class="nf">.push_str</span><span class="p">(</span><span class="s">r#"\n"#</span><span class="p">),</span>
+            <span class="sc">'\r'</span> <span class="k">=&gt;</span> <span class="n">out</span><span class="nf">.push_str</span><span class="p">(</span><span class="s">r#"\r"#</span><span class="p">),</span>
+            <span class="sc">'\t'</span> <span class="k">=&gt;</span> <span class="n">out</span><span class="nf">.push_str</span><span class="p">(</span><span class="s">r#"\t"#</span><span class="p">),</span>
+            <span class="n">c</span> <span class="k">if</span> <span class="n">c</span><span class="nf">.is_control</span><span class="p">()</span> <span class="k">=&gt;</span> <span class="p">{</span>
+                <span class="n">out</span><span class="nf">.push_str</span><span class="p">(</span><span class="o">&amp;</span><span class="nd">format!</span><span class="p">(</span><span class="s">r#"\u{:04x}"#</span><span class="p">,</span> <span class="n">c</span> <span class="k">as</span> <span class="nb">u32</span><span class="p">));</span>
+            <span class="p">}</span>
+            <span class="n">c</span> <span class="k">=&gt;</span> <span class="n">out</span><span class="nf">.push</span><span class="p">(</span><span class="n">c</span><span class="p">),</span>
+        <span class="p">}</span>
+    <span class="p">}</span>
+    <span class="n">out</span>
+<span class="p">}</span>
+
+<span class="cd">/// Transport-agnostic HTTP router for the minimal Mint.</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">handle_request</span><span class="p">(</span>
+    <span class="n">config</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">MintConfig</span><span class="p">,</span>
+    <span class="n">method</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">,</span>
+    <span class="n">path</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">,</span>
+    <span class="n">_body</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">],</span>
+<span class="p">)</span> <span class="k">-&gt;</span> <span class="n">HttpResponse</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="n">clean_path</span> <span class="o">=</span> <span class="n">path</span><span class="nf">.split</span><span class="p">(</span><span class="sc">'?'</span><span class="p">)</span><span class="nf">.next</span><span class="p">()</span><span class="nf">.unwrap_or</span><span class="p">(</span><span class="n">path</span><span class="p">);</span>
+    <span class="k">match</span> <span class="p">(</span><span class="n">method</span><span class="p">,</span> <span class="n">clean_path</span><span class="p">)</span> <span class="p">{</span>
+        <span class="p">(</span><span class="s">"GET"</span><span class="p">,</span> <span class="s">"/health"</span><span class="p">)</span> <span class="k">=&gt;</span> <span class="nn">HttpResponse</span><span class="p">::</span><span class="nf">ok_json</span><span class="p">(</span><span class="nd">format!</span><span class="p">(</span>
+            <span class="s">r#"{{"status":"ok","name":"{}","version":"{}"}}"#</span><span class="p">,</span>
+            <span class="nf">json_escape</span><span class="p">(</span><span class="o">&amp;</span><span class="n">config</span><span class="py">.name</span><span class="p">),</span>
+            <span class="nf">json_escape</span><span class="p">(</span><span class="o">&amp;</span><span class="n">config</span><span class="py">.version</span><span class="p">),</span>
+        <span class="p">)),</span>
+        <span class="p">(</span><span class="s">"GET"</span><span class="p">,</span> <span class="s">"/v1/info"</span><span class="p">)</span> <span class="k">=&gt;</span> <span class="nn">HttpResponse</span><span class="p">::</span><span class="nf">ok_json</span><span class="p">(</span><span class="nd">format!</span><span class="p">(</span>
+            <span class="s">r#"{{"name":"{}","version":"{}"}}"#</span><span class="p">,</span>
+            <span class="nf">json_escape</span><span class="p">(</span><span class="o">&amp;</span><span class="n">config</span><span class="py">.name</span><span class="p">),</span>
+            <span class="nf">json_escape</span><span class="p">(</span><span class="o">&amp;</span><span class="n">config</span><span class="py">.version</span><span class="p">),</span>
+        <span class="p">)),</span>
+        <span class="n">_</span> <span class="k">=&gt;</span> <span class="nn">HttpResponse</span><span class="p">::</span><span class="nf">nut00_error</span><span class="p">(</span>
+            <span class="mi">404</span><span class="p">,</span>
+            <span class="s">"Not Found"</span><span class="p">,</span>
+            <span class="mi">10000</span><span class="p">,</span>
+            <span class="s">"route not found"</span><span class="p">,</span>
+        <span class="p">),</span>
+    <span class="p">}</span>
+<span class="p">}</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p><code>NUT-00</code> defines the HTTP <code>400</code> error shape (<code>{"detail": "&lt;reason&gt;", "code": &lt;num&gt;}</code>); canonical numeric codes are catalogued in <code>cashubtc/nuts/error_codes.md</code>. Our PoC router returns HTTP <code>404</code> for unknown routes while reusing that same JSON shape with a PoC-local code <code>10000</code>.</p>
+</div>
+<div class="paragraph">
+<p>Finally, <code>src/main.rs</code> is a thin TCP wrapper around <code>handle_request</code> (draining HTTP request headers before writing the response so clients like <code>curl</code> never see a premature TCP reset):</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="rust"><span class="k">use</span> <span class="nn">std</span><span class="p">::</span><span class="nn">io</span><span class="p">::{</span><span class="n">BufRead</span><span class="p">,</span> <span class="n">BufReader</span><span class="p">,</span> <span class="n">Write</span><span class="p">};</span>
+<span class="k">use</span> <span class="nn">std</span><span class="p">::</span><span class="nn">net</span><span class="p">::</span><span class="n">TcpListener</span><span class="p">;</span>
+
+<span class="k">use</span> <span class="nn">rust_mint_poc</span><span class="p">::</span><span class="nn">http</span><span class="p">::</span><span class="n">handle_request</span><span class="p">;</span>
+<span class="k">use</span> <span class="nn">rust_mint_poc</span><span class="p">::</span><span class="n">MintConfig</span><span class="p">;</span>
+
+<span class="k">fn</span> <span class="nf">main</span><span class="p">()</span> <span class="k">-&gt;</span> <span class="nn">std</span><span class="p">::</span><span class="nn">io</span><span class="p">::</span><span class="nb">Result</span><span class="o">&lt;</span><span class="p">()</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="n">addr</span> <span class="o">=</span> <span class="nn">std</span><span class="p">::</span><span class="nn">env</span><span class="p">::</span><span class="nf">var</span><span class="p">(</span><span class="s">"MINT_ADDR"</span><span class="p">)</span>
+        <span class="nf">.unwrap_or_else</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="s">"127.0.0.1:3338"</span><span class="nf">.to_string</span><span class="p">());</span>
+    <span class="k">let</span> <span class="n">config</span> <span class="o">=</span> <span class="nn">MintConfig</span><span class="p">::</span><span class="nf">default</span><span class="p">();</span>
+    <span class="k">let</span> <span class="n">listener</span> <span class="o">=</span> <span class="nn">TcpListener</span><span class="p">::</span><span class="nf">bind</span><span class="p">(</span><span class="o">&amp;</span><span class="n">addr</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="nd">eprintln!</span><span class="p">(</span><span class="s">"rust-mint-poc listening on http://{addr}"</span><span class="p">);</span>
+
+    <span class="k">for</span> <span class="n">stream</span> <span class="k">in</span> <span class="n">listener</span><span class="nf">.incoming</span><span class="p">()</span><span class="nf">.flatten</span><span class="p">()</span> <span class="p">{</span>
+        <span class="k">let</span> <span class="k">mut</span> <span class="n">reader</span> <span class="o">=</span> <span class="nn">BufReader</span><span class="p">::</span><span class="nf">new</span><span class="p">(</span><span class="o">&amp;</span><span class="n">stream</span><span class="p">);</span>
+        <span class="k">let</span> <span class="k">mut</span> <span class="n">req_line</span> <span class="o">=</span> <span class="nn">String</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+        <span class="k">if</span> <span class="n">reader</span><span class="nf">.read_line</span><span class="p">(</span><span class="o">&amp;</span><span class="k">mut</span> <span class="n">req_line</span><span class="p">)</span><span class="nf">.is_err</span><span class="p">()</span> <span class="p">||</span> <span class="n">req_line</span><span class="nf">.is_empty</span><span class="p">()</span> <span class="p">{</span>
+            <span class="k">continue</span><span class="p">;</span>
+        <span class="p">}</span>
+        <span class="k">let</span> <span class="k">mut</span> <span class="n">hdr</span> <span class="o">=</span> <span class="nn">String</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+        <span class="k">while</span> <span class="n">reader</span><span class="nf">.read_line</span><span class="p">(</span><span class="o">&amp;</span><span class="k">mut</span> <span class="n">hdr</span><span class="p">)</span><span class="nf">.map</span><span class="p">(|</span><span class="n">n</span><span class="p">|</span> <span class="n">n</span> <span class="o">&gt;</span> <span class="mi">2</span><span class="p">)</span><span class="nf">.unwrap_or</span><span class="p">(</span><span class="k">false</span><span class="p">)</span> <span class="p">{</span>
+            <span class="n">hdr</span><span class="nf">.clear</span><span class="p">();</span>
+        <span class="p">}</span>
+        <span class="k">let</span> <span class="k">mut</span> <span class="n">parts</span> <span class="o">=</span> <span class="n">req_line</span><span class="nf">.split_whitespace</span><span class="p">();</span>
+        <span class="k">let</span> <span class="n">method</span> <span class="o">=</span> <span class="n">parts</span><span class="nf">.next</span><span class="p">()</span><span class="nf">.unwrap_or</span><span class="p">(</span><span class="s">""</span><span class="p">);</span>
+        <span class="k">let</span> <span class="n">path</span> <span class="o">=</span> <span class="n">parts</span><span class="nf">.next</span><span class="p">()</span><span class="nf">.unwrap_or</span><span class="p">(</span><span class="s">"/"</span><span class="p">);</span>
+        <span class="k">let</span> <span class="n">resp</span> <span class="o">=</span> <span class="nf">handle_request</span><span class="p">(</span><span class="o">&amp;</span><span class="n">config</span><span class="p">,</span> <span class="n">method</span><span class="p">,</span> <span class="n">path</span><span class="p">,</span> <span class="o">&amp;</span><span class="p">[]);</span>
+        <span class="k">let</span> <span class="k">mut</span> <span class="n">writer</span> <span class="o">=</span> <span class="o">&amp;</span><span class="n">stream</span><span class="p">;</span>
+        <span class="k">let</span> <span class="n">_</span> <span class="o">=</span> <span class="n">writer</span><span class="nf">.write_all</span><span class="p">(</span><span class="o">&amp;</span><span class="n">resp</span><span class="nf">.to_wire_bytes</span><span class="p">());</span>
+    <span class="p">}</span>
+    <span class="nf">Ok</span><span class="p">(())</span>
+<span class="p">}</span></code></pre>
+</div>
+</div>
+</div>
+<div class="sect3">
+<h4 id="_the_typescript_wallet_codets_wallet_poc">The TypeScript Wallet (<code>code/ts-wallet-poc/</code>)</h4>
+<div class="paragraph">
+<p><code>NUT-00</code> requires stripping trailing slashes from Mint URLs in serialized tokens, and <code>MintClient</code> applies the same normalization to its HTTP base URL while accepting an injectable <code>fetchFn</code> for deterministic unit tests:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="typescript"><span class="k">export</span> <span class="kd">type</span> <span class="nx">FetchFn</span> <span class="o">=</span> <span class="k">typeof</span> <span class="nx">fetch</span><span class="p">;</span>
+
+<span class="k">export</span> <span class="kr">interface</span> <span class="nx">HealthResponse</span> <span class="p">{</span>
+  <span class="nl">status</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">name</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">version</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kr">interface</span> <span class="nx">MintInfoStub</span> <span class="p">{</span>
+  <span class="nl">name</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">version</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">class</span> <span class="nc">MintClient</span> <span class="p">{</span>
+  <span class="k">readonly</span> <span class="nx">mintUrl</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="k">private</span> <span class="k">readonly</span> <span class="nx">fetchFn</span><span class="p">:</span> <span class="nx">FetchFn</span><span class="p">;</span>
+
+  <span class="nf">constructor</span><span class="p">(</span><span class="nx">mintUrl</span><span class="p">:</span> <span class="kr">string</span><span class="p">,</span> <span class="nx">fetchFn</span><span class="p">:</span> <span class="nx">FetchFn</span> <span class="o">=</span> <span class="nx">fetch</span><span class="p">)</span> <span class="p">{</span>
+    <span class="c1">// Strip trailing slashes (matching NUT-00's token Mint URL rule).</span>
+    <span class="k">this</span><span class="p">.</span><span class="nx">mintUrl</span> <span class="o">=</span> <span class="nx">mintUrl</span><span class="p">.</span><span class="nf">replace</span><span class="p">(</span><span class="sr">/</span><span class="se">\/</span><span class="sr">+$/</span><span class="p">,</span> <span class="dl">""</span><span class="p">);</span>
+    <span class="k">this</span><span class="p">.</span><span class="nx">fetchFn</span> <span class="o">=</span> <span class="nx">fetchFn</span><span class="p">;</span>
+  <span class="p">}</span>
+
+  <span class="k">private</span> <span class="k">async</span> <span class="nx">getJson</span><span class="o">&lt;</span><span class="nx">T</span><span class="o">&gt;</span><span class="p">(</span><span class="nx">path</span><span class="p">:</span> <span class="kr">string</span><span class="p">):</span> <span class="nb">Promise</span><span class="o">&lt;</span><span class="nx">T</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="kd">const</span> <span class="nx">res</span> <span class="o">=</span> <span class="k">await</span> <span class="k">this</span><span class="p">.</span><span class="nf">fetchFn</span><span class="p">(</span><span class="s2">`</span><span class="p">${</span><span class="k">this</span><span class="p">.</span><span class="nx">mintUrl</span><span class="p">}${</span><span class="nx">path</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+    <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nx">res</span><span class="p">.</span><span class="nx">ok</span><span class="p">)</span> <span class="p">{</span>
+      <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Mint HTTP </span><span class="p">${</span><span class="nx">res</span><span class="p">.</span><span class="nx">status</span><span class="p">}</span><span class="s2"> on GET </span><span class="p">${</span><span class="nx">path</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="k">return </span><span class="p">(</span><span class="k">await</span> <span class="nx">res</span><span class="p">.</span><span class="nf">json</span><span class="p">())</span> <span class="kd">as </span><span class="nx">T</span><span class="p">;</span>
+  <span class="p">}</span>
+
+  <span class="k">async</span> <span class="nf">checkHealth</span><span class="p">():</span> <span class="nb">Promise</span><span class="o">&lt;</span><span class="nx">HealthResponse</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">return</span> <span class="k">this</span><span class="p">.</span><span class="nx">getJson</span><span class="o">&lt;</span><span class="nx">HealthResponse</span><span class="o">&gt;</span><span class="p">(</span><span class="dl">"</span><span class="s2">/health</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+
+  <span class="k">async</span> <span class="nf">getInfo</span><span class="p">():</span> <span class="nb">Promise</span><span class="o">&lt;</span><span class="nx">MintInfoStub</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">return</span> <span class="k">this</span><span class="p">.</span><span class="nx">getJson</span><span class="o">&lt;</span><span class="nx">MintInfoStub</span><span class="o">&gt;</span><span class="p">(</span><span class="dl">"</span><span class="s2">/v1/info</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+<span class="p">}</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p><code>Wallet</code> wraps <code>MintClient</code>, checks that <code>/health</code> returns <code>"status": "ok"</code>, and caches <code>/v1/info</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="typescript"><span class="k">import</span> <span class="p">{</span>
+  <span class="nx">MintClient</span><span class="p">,</span>
+  <span class="kd">type</span> <span class="nx">FetchFn</span><span class="p">,</span>
+  <span class="kd">type</span> <span class="nx">HealthResponse</span><span class="p">,</span>
+  <span class="kd">type</span> <span class="nx">MintInfoStub</span><span class="p">,</span>
+<span class="p">}</span> <span class="k">from</span> <span class="dl">"</span><span class="s2">./mint.js</span><span class="dl">"</span><span class="p">;</span>
+
+<span class="k">export</span> <span class="kd">class</span> <span class="nc">Wallet</span> <span class="p">{</span>
+  <span class="k">readonly</span> <span class="nx">mint</span><span class="p">:</span> <span class="nx">MintClient</span><span class="p">;</span>
+  <span class="k">private</span> <span class="nx">cachedInfo</span><span class="p">:</span> <span class="nx">MintInfoStub</span> <span class="o">|</span> <span class="kc">null</span> <span class="o">=</span> <span class="kc">null</span><span class="p">;</span>
+
+  <span class="nf">constructor</span><span class="p">(</span><span class="nx">mintUrl</span><span class="p">:</span> <span class="kr">string</span><span class="p">,</span> <span class="nx">fetchFn</span><span class="p">:</span> <span class="nx">FetchFn</span> <span class="o">=</span> <span class="nx">fetch</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">this</span><span class="p">.</span><span class="nx">mint</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">MintClient</span><span class="p">(</span><span class="nx">mintUrl</span><span class="p">,</span> <span class="nx">fetchFn</span><span class="p">);</span>
+  <span class="p">}</span>
+
+  <span class="k">async</span> <span class="nf">connect</span><span class="p">():</span> <span class="nb">Promise</span><span class="o">&lt;</span><span class="p">{</span> <span class="na">health</span><span class="p">:</span> <span class="nx">HealthResponse</span><span class="p">;</span> <span class="nl">info</span><span class="p">:</span> <span class="nx">MintInfoStub</span> <span class="p">}</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="kd">const</span> <span class="nx">health</span> <span class="o">=</span> <span class="k">await</span> <span class="k">this</span><span class="p">.</span><span class="nx">mint</span><span class="p">.</span><span class="nf">checkHealth</span><span class="p">();</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">health</span><span class="p">.</span><span class="nx">status</span> <span class="o">!==</span> <span class="dl">"</span><span class="s2">ok</span><span class="dl">"</span><span class="p">)</span> <span class="p">{</span>
+      <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Mint unhealthy: </span><span class="p">${</span><span class="nx">health</span><span class="p">.</span><span class="nx">status</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="kd">const</span> <span class="nx">info</span> <span class="o">=</span> <span class="k">await</span> <span class="k">this</span><span class="p">.</span><span class="nx">mint</span><span class="p">.</span><span class="nf">getInfo</span><span class="p">();</span>
+    <span class="k">this</span><span class="p">.</span><span class="nx">cachedInfo</span> <span class="o">=</span> <span class="nx">info</span><span class="p">;</span>
+    <span class="k">return</span> <span class="p">{</span> <span class="nx">health</span><span class="p">,</span> <span class="nx">info</span> <span class="p">};</span>
+  <span class="p">}</span>
+
+  <span class="kd">get</span> <span class="nf">info</span><span class="p">():</span> <span class="nx">MintInfoStub</span> <span class="o">|</span> <span class="kc">null</span> <span class="p">{</span>
+    <span class="k">return</span> <span class="k">this</span><span class="p">.</span><span class="nx">cachedInfo</span><span class="p">;</span>
+  <span class="p">}</span>
+<span class="p">}</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>And <code>src/index.ts</code> re-exports the public surface:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="typescript"><span class="k">export</span> <span class="p">{</span>
+  <span class="nx">MintClient</span><span class="p">,</span>
+  <span class="kd">type</span> <span class="nx">FetchFn</span><span class="p">,</span>
+  <span class="kd">type</span> <span class="nx">HealthResponse</span><span class="p">,</span>
+  <span class="kd">type</span> <span class="nx">MintInfoStub</span><span class="p">,</span>
+<span class="p">}</span> <span class="k">from</span> <span class="dl">"</span><span class="s2">./mint.js</span><span class="dl">"</span><span class="p">;</span>
+<span class="k">export</span> <span class="p">{</span> <span class="nx">Wallet</span> <span class="p">}</span> <span class="k">from</span> <span class="dl">"</span><span class="s2">./wallet.js</span><span class="dl">"</span><span class="p">;</span></code></pre>
+</div>
+</div>
+</div>
+<div class="sect3">
+<h4 id="_running_the_live_handshake">Running the Live Handshake</h4>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p>To test a live Rust-to-TypeScript handshake (with Rust <code>cargo</code>, Node 22+, and <code>tsc</code> installed), start the Mint in one terminal (<code>127.0.0.1:3338</code> by default, configurable via <code>MINT_ADDR</code>) and connect the compiled Wallet from another:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="bash"><span class="c"># Terminal 1: start the Mint on the default port (127.0.0.1:3338)</span>
+<span class="o">(</span><span class="nb">cd </span>code/rust-mint-poc <span class="o">&amp;&amp;</span> cargo run<span class="o">)</span>
+
+<span class="c"># Terminal 2: build and connect from the TypeScript Wallet</span>
+<span class="o">(</span><span class="nb">cd </span>code/ts-wallet-poc <span class="o">&amp;&amp;</span> tsc <span class="nt">-p</span> tsconfig.json<span class="o">)</span>
+node <span class="nt">--input-type</span><span class="o">=</span>module <span class="nt">-e</span> <span class="s1">'
+  import { Wallet } from "./code/ts-wallet-poc/dist/index.js";
+  const res = await new Wallet("http://127.0.0.1:3338/").connect();
+  console.log(res);
+'</span></code></pre>
+</div>
+</div>
+</div>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_hands_on_exercises">Hands-On Exercises</h3>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p><strong>Verify blind signing by hand:</strong> Using Bob&#8217;s toy parameters (<code>G = 10</code>, <code>k = 7</code>, <code>K = 70</code>), pick <code>Y = 11</code> and <code>r = 4</code>. Compute <code>B_</code>, Bob&#8217;s <code>C_</code>, and Alice&#8217;s unblinded <code>C</code>. Confirm that <code>C == k × Y</code> without using <code>k</code> during unblinding.</p>
+</li>
+<li>
+<p><strong>Simulate a mismatched signing key:</strong> Using our chapter example (<code>G = 10</code>, <code>K = 70</code>, <code>Y = 6</code>, <code>r = 3</code>, <code>B_ = 36</code>), suppose Bob signs Alice&#8217;s <code>B_</code> with a different private key <code>k' = 9</code> instead of his advertised <code>k = 7</code>. Compute <code>C_ = 9 × 36</code>, then unblind as Alice using <code>K = 70</code> (<code>C = C_ - 3 × 70</code>). Confirm that the resulting <code>C = 114</code> matches neither <code>7 × 6 = 42</code> nor <code>9 × 6 = 54</code> and would fail ordinary redemption under <code>K</code>. In our toy integer model Alice could divide <code>K / G = 7</code> to catch Bob, but on <code>secp256k1</code> she cannot recover <code>k</code>—which is why <code>NUT-12</code> DLEQ proofs are needed to <strong>detect</strong> a mismatched signing key.</p>
+</li>
+<li>
+<p><strong>Inspect the wire handshake:</strong> Start <code>code/rust-mint-poc</code> with <code>cargo run</code>, then run <code>curl -i http://127.0.0.1:3338/health</code> (expect <code>200 OK</code>) and <code>curl -i http://127.0.0.1:3338/v1/unknown</code> (expect <code>404 Not Found</code> with the PoC&#8217;s JSON error body following <code>NUT-00</code>).</p>
+</li>
+</ol>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_review_questions">Review Questions</h3>
+<div class="paragraph">
+<p>Check your intuition before moving on (answers appear in <a href="/book/appd#appd_answer_key" data-book-nav="appd">Appendix D</a>).</p>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p><strong>1. In the carbon-lined envelope analogy, why can&#8217;t Bob (the Mint) link Alice&#8217;s withdrawal to Carol&#8217;s redemption from the cryptographic transcript alone?</strong></p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><a href="/book/appd#ans-ch01-q1-A" data-book-nav="appd">A. Alice encrypts the serial number with Carol&#8217;s public key before handing the sealed envelope to Bob.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch01-q1-B">B. Bob deletes his database of issued blind signatures as soon as Alice disconnects from the Mint.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch01-q1-C">C. Bob stamps the sealed envelope without seeing the serial, and Alice unseals it before paying Carol.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch01-q1-D">D. Bob compares his mint stamp C_ with Carol&#8217;s C, but Lightning routing scrambles C in transit.</a></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p><strong>2. Even when the cryptographic transcript keeps Alice unlinkable from Carol, what can Bob still prevent — and how?</strong></p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><a href="/book/appd#ans-ch01-q2-A" data-book-nav="appd">A. Double-spending, by recording every redeemed serial in a spent list and rejecting repeats.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch01-q2-B">B. Double-spending, because a valid blind signature mathematically proves the coin is fresh.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch01-q2-C">C. Custodial loss, by letting Carol reclaim her sats on-chain even if Bob shuts down.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch01-q2-D">D. Fractional-reserve issuance, because blind signatures publish every satoshi to a public ledger.</a></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p><strong>3. In the toy example (G = 10, k = 7, K = 70, Y = 6, r = 3), Bob returns C_ = 252. Why does Alice subtract r × K (210) instead of subtracting the r × G (30) she originally added?</strong></p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><a href="/book/appd#ans-ch01-q3-A" data-book-nav="appd">A. Alice actually divides C_ by her blinding factor r = 3 rather than subtracting either value.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch01-q3-B">B. Multiplying (Y + r × G) by k scaled the mask into r × (k × G) = r × K, which public K cancels.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch01-q3-C">C. Subtracting r × G (30) is enough because Alice added 30 before Bob signed the blinded message.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch01-q3-D">D. Subtracting 210 only works because Alice applies SHA-256 to C_ to remove both r and G.</a></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p><strong>4. What does an optional NUT-12 DLEQ proof let a wallet detect — and why should the wallet strip the entire dleq field before sending the coin back to Bob?</strong></p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><a href="/book/appd#ans-ch01-q4-A" data-book-nav="appd">A. It proves the coin is still unspent so Carol never swaps it; stripping it keeps tokens compact.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch01-q4-B">B. It detects a key mismatch against public key K; stripping it removes r, e, and s that link issuance.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch01-q4-C">C. It proves Bob holds matching Bitcoin reserves on Lightning; stripping it hides Alice&#8217;s balance.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch01-q4-D">D. It is mandatory under NUT-00 for every proof, and wallets only strip it when melting to Lightning.</a></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_what_comes_next">What Comes Next</h3>
+<div class="paragraph">
+<p>Our Mint and Wallet can talk over HTTP, and you have checked the blind-signature cancellation algebra by hand. But there is a hole: Bob checks his spent-secrets list at redemption, and even if Carol asks a supporting Mint for proof state (<code>NUT-07</code>), a state check neither reserves the proof nor proves it was ever issued. When and how must Carol swap a coin (<code>NUT-03</code>) to be sure Alice did not already spend a copy, and what exact bytes travel between the three parties? In <a href="/book/ch02#ch02_how_cashu_works" data-book-nav="ch02">[ch02_how_cashu_works]</a>, we answer both questions by tracing 13 sats through their full four-stage lifecycle—Minting, Peer-to-Peer Transfer, Swapping, and Melting—and defining the four core <code>NUT-00</code> data structures (<code>BlindedMessage</code>, <code>BlindSignature</code>, <code>Proof</code>, and <code>Token</code>) in both Rust and TypeScript.</p>
+</div>
+</div>
+</div>
+</div>
+<div id="footnotes">
+<hr>
+<div class="footnote" id="_footnotedef_1">
+<a href="#_footnoteref_1">1</a>. <code>cashubtc/nuts#45</code>.
+</div>
+<div class="footnote" id="_footnotedef_2">
+<a href="#_footnoteref_2">2</a>. <code>cashubtc/nuts#451</code>.
+</div>
+<div class="footnote" id="_footnotedef_3">
+<a href="#_footnoteref_3">3</a>. <code>cashubtc/nuts#388</code>.
+</div>
+<div class="footnote" id="_footnotedef_4">
+<a href="#_footnoteref_4">4</a>. <code>cashubtc/nuts/00.md</code> and <code>cashubtc/nuts#54</code>.
+</div>
+<div class="footnote" id="_footnotedef_5">
+<a href="#_footnoteref_5">5</a>. <code>cashubtc/nuts#38</code>.
+</div>
+<div class="footnote" id="_footnotedef_6">
+<a href="#_footnoteref_6">6</a>. <code>NUT-00</code> expands the <code>U</code> as "Utilization", while <code>cashubtc/nuts/README.md</code> uses "Usage".
+</div>
+</div>

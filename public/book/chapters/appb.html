@@ -1,0 +1,280 @@
+<div class="sect1">
+<h2 id="appb_minimal_poc_architecture">Appendix A: Minimal Proof-of-Concept Architecture</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>Throughout this book we built two deliberately minimal, readable implementations side by side so every cryptographic formula, database lock, and wire format could be verified against real code and official NUT test vectors. Rather than maintaining separate out-of-band source repositories that can drift from the prose, <strong>this book is the single source of truth</strong>: every source file is extracted directly from the tagged chapter code listings (<code>[source,...,file="..."]</code>) into <code>generated/ch14/</code> by <code>./tools/verify-book-code.sh</code> (83 cumulative extracted blocks across Chapters 1–14):</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><code>generated/ch14/rust-mint-poc/</code> — A minimal Rust Mint (19 source files under <code>src/</code>) modeled after <code>cashubtc/cdk</code>, forbidding <code>unsafe</code> Rust via <code>[lints.rust] unsafe_code = "forbid"</code> in <code>Cargo.toml</code> and verified by 34 automated tests across 14 chapter test suites (<code>code/book-tests/ch01..ch14/rust/</code>).</p>
+</li>
+<li>
+<p><code>generated/ch14/ts-wallet-poc/</code> — A minimal TypeScript Wallet (17 source files under <code>src/</code>) modeled after <code>cashubtc/cashu-ts</code>, built to be <strong>100% browser-native with zero third-party runtime npm dependencies</strong> (zero <code>node:*</code> imports, zero <code>Buffer</code>, zero <code>require</code>) and verified by 37 TypeScript unit tests plus 14 Rust-to-TypeScript harmony tests (8 against a live Mint over HTTP, 6 against shared test vectors; <code>code/book-tests/ch01..ch14/{ts,harmony}/</code>).</p>
+</li>
+</ul>
+</div>
+<div class="admonitionblock warning">
+<table>
+<tr>
+<td class="icon">
+<div class="title">Warning</div>
+</td>
+<td class="content">
+<div class="paragraph">
+<p>Both proof-of-concept implementations are educational codebases built for clarity and spec-vector verification. They use a simulated Lightning backend, non-constant-time <code>BigInt</code> elliptic-curve arithmetic in TypeScript, and simplified HTTP/storage layers—do <strong>not</strong> run them with real bitcoin.</p>
+</div>
+</td>
+</tr>
+</table>
+</div>
+<div class="sect2">
+<h3 id="_system_overview">System Overview</h3>
+<div class="paragraph">
+<p>The diagram below maps the live HTTP request path between the extracted TypeScript Wallet and Rust Mint alongside the standalone protocol modules exercised in-process by the test suites (<code>ws.rs</code>, <code>cache.rs</code>, <code>auth.rs</code>, <code>signatory.rs</code>, <code>v3_transcript.rs</code>, and <code>nutroot.rs</code> are not wired into <code>http.rs</code> TCP routes):</p>
+</div>
+<div id="fig_appb_poc_architecture" class="imageblock text-center">
+<div class="content">
+<img src="/book/images/appb-poc-architecture.svg" alt="Book-as-Source-of-Truth PoC architecture diagram" width="98%">
+</div>
+<div class="title">Figure 1. Book-as-Source-of-Truth architecture connecting ts-wallet-poc and rust-mint-poc</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_rust_mint_generatedch14rust_mint_poc">Rust Mint (<code>generated/ch14/rust-mint-poc/</code>)</h3>
+<div class="sect3">
+<h4 id="_dependencies">Dependencies</h4>
+<div class="paragraph">
+<p><code>Cargo.toml</code> keeps the dependency tree small and auditable: <code>secp256k1</code> (real elliptic-curve arithmetic and BIP-340 Schnorr), <code>sha2</code> and <code>hmac</code> (hashing and domain separation), <code>hex</code> (encoding), <code>serde</code> and <code>serde_json</code> (wire JSON), and <code>rusqlite</code> with <code>bundled</code> SQLite for ACID <code>PENDING</code>/<code>SPENT</code> state transitions (using WAL mode for file-backed databases and defaulting to an in-memory store when <code>MINT_DB</code> is unset).</p>
+</div>
+</div>
+<div class="sect3">
+<h4 id="_module_map">Module Map</h4>
+<table class="tableblock frame-all grid-all stretch">
+<colgroup>
+<col style="width: 25%;">
+<col style="width: 25%;">
+<col style="width: 50%;">
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">File</th>
+<th class="tableblock halign-left valign-top">Chapter(s)</th>
+<th class="tableblock halign-left valign-top">Responsibility</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/lib.rs</code>, <code>src/main.rs</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch01#ch01_intro" data-book-nav="ch01">Ch. 1</a>, <a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">Ch. 5</a>–<a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">Ch. 13</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>MintConfig</code> metadata, keyset rotation (<code>rotate_keyset</code>), module exports, and TCP server entry point.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/model.rs</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch02#ch02_how_cashu_works" data-book-nav="ch02">Ch. 2</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Core data structures (<code>BlindedMessage</code>, <code>BlindSignature</code>, <code>Proof</code>, <code>Token</code>) and power-of-two splitting.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/curve.rs</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">Ch. 3</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Real <code>secp256k1</code> <code>hash_to_curve</code> (<code>Secp256k1_HashToCurve_Cashu_</code>) and strict 33-byte compressed SEC1 point parsing.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/dhke.rs</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">Ch. 4</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Real <code>secp256k1</code> BDHKE (<code>blind_message</code>, <code>sign_blinded_message</code>, <code>unblind_signature</code>, <code>verify_proof</code>) and <code>NUT-12</code> DLEQ.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/keyset.rs</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">Ch. 5</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Deterministic keyset derivation, <code>NUT-02</code> V1 (<code>00</code>) and V2 (<code>01</code>) keyset IDs, and exact integer <code>input_fee_ppk</code> rounding.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/store.rs</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">Ch. 6</a>, <a href="/book/ch07#ch07_minting_and_melting" data-book-nav="ch07">Ch. 7</a>, <a href="/book/ch08#ch08_wallets_and_recovery" data-book-nav="ch08">Ch. 8</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">SQLite <code>MintStore</code> (<code>Mutex&lt;Connection&gt;</code>), atomic <code>PENDING</code> to <code>SPENT</code> swap reservations, quote state, and blind-signature persistence.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/swap.rs</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">Ch. 6</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-03</code> <code>process_swap</code> (input/output validation, fee balance, spending conditions, DLEQ signing) and <code>NUT-07</code> <code>process_checkstate</code>.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/http.rs</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch01#ch01_intro" data-book-nav="ch01">Ch. 1</a>, <a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">Ch. 5</a>–<a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">Ch. 9</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Minimal synchronous HTTP/1.1 router for <code>/health</code>, <code>/v1/info</code>, <code>/v1/keys</code>, <code>/v1/keysets</code>, <code>/v1/swap</code>, <code>/v1/checkstate</code>, <code>/v1/restore</code>, and BOLT11 mint/melt quote routes.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/quotes.rs</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch07#ch07_minting_and_melting" data-book-nav="ch07">Ch. 7</a>, <a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">Ch. 9</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Simulated-backend <code>NUT-04</code>/<code>05</code>/<code>23</code> BOLT11 mint/melt quotes, <code>NUT-08</code> blank change outputs, <code>NUT-20</code> quote locks, and spending-condition checks on melts.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/restore.rs</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch08#ch08_wallets_and_recovery" data-book-nav="ch08">Ch. 8</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-09</code> <code>/v1/restore</code> endpoint returning previously signed blind signatures across active and rotated keysets.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/conditions.rs</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">Ch. 9</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-10</code>/<code>11</code>/<code>14</code> P2PK multisig, <code>SIG_INPUTS</code> / <code>SIG_ALL</code>, locktimes, refund keys, and HTLC preimage verification.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/ws.rs</code>, <code>src/cache.rs</code>, <code>src/mpp.rs</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch10#ch10_payment_requests_and_transport" data-book-nav="ch10">Ch. 10</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Standalone <code>NUT-17</code> WebSocket subscription state machine, <code>NUT-19</code> <code>200 OK</code>-only TTL response cache, and <code>NUT-15</code> MPP option parsing.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/signatory.rs</code>, <code>src/auth.rs</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch11#ch11_authentication_and_ops" data-book-nav="ch11">Ch. 11</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Standalone <code>Signatory</code> key-isolation trait (<code>InMemorySignatory</code>), <code>NUT-21</code>/<code>22</code> non-regex path matcher, <code>BlindAuthGate</code>, and <code>authA</code> verification.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/v3_transcript.rs</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch12#ch12_v3_bls_and_transcripts" data-book-nav="ch12">Ch. 12</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Draft <code>NUT-02</code> v3 Keyset ID (<code>02</code> prefix) and canonical TLV transaction transcripts (<code>0x11</code>/<code>0x12</code>/<code>0x21</code>/<code>0x22</code>/<code>0xF1</code>).</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/nutroot.rs</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">Ch. 13</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Draft <code>NUT-10</code> Nutroot Merkle fold, <code>nutroot_tweak</code>, NUMS internal key, <code>NUT-28</code> P2BK slot blinding, and <code>Cashu_NutrootScript</code> digest.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_typescript_wallet_generatedch14ts_wallet_poc">TypeScript Wallet (<code>generated/ch14/ts-wallet-poc/</code>)</h3>
+<div class="sect3">
+<h4 id="_dependency_philosophy">Dependency Philosophy</h4>
+<div class="paragraph">
+<p><code>package.json</code> has <strong>zero third-party runtime dependencies</strong>, and every file under <code>src/</code> is strictly <strong>browser-native</strong> (zero <code>node:*</code> imports, zero <code>Buffer</code>, zero <code>require</code>). Real <code>secp256k1</code> elliptic-curve arithmetic, SHA-256 / HMAC-SHA256, BIP-340 Schnorr signing and verification, CBOR encoding/decoding (<code>cashuB</code>), Bech32m (<code>creqB</code>), canonical TLV transcripts, and Nutroot/P2BK helpers are all implemented directly in readable TypeScript using <code>BigInt</code> and standard Web APIs (<code>Uint8Array</code>, <code>TextEncoder</code>, <code>TextDecoder</code>, <code>fetch</code>).</p>
+</div>
+</div>
+<div class="sect3">
+<h4 id="_module_map_2">Module Map</h4>
+<table class="tableblock frame-all grid-all stretch">
+<colgroup>
+<col style="width: 25%;">
+<col style="width: 25%;">
+<col style="width: 50%;">
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">File</th>
+<th class="tableblock halign-left valign-top">Chapter(s)</th>
+<th class="tableblock halign-left valign-top">Responsibility</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/index.ts</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch01#ch01_intro" data-book-nav="ch01">Ch. 1</a>–<a href="/book/ch14#ch14_security_and_applications" data-book-nav="ch14">Ch. 14</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Barrel export of the public wallet library surface.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/mint.ts</code>, <code>src/wallet.ts</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch01#ch01_intro" data-book-nav="ch01">Ch. 1</a>, <a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">Ch. 5</a>, <a href="/book/ch07#ch07_minting_and_melting" data-book-nav="ch07">Ch. 7</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>MintClient</code> (trailing-slash normalization, HTTP/BOLT11 wrappers) and <code>Wallet</code> connection/info cache.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/model.ts</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch02#ch02_how_cashu_works" data-book-nav="ch02">Ch. 2</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Core proof/token interfaces, <code>splitAmount</code>, <code>totalProofAmount</code>, and <code>cashuA</code> (<code>TokenV3</code>) codec.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/curve.ts</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">Ch. 3</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Pure-TS <code>BigInt</code> <code>secp256k1</code> curve arithmetic, SHA-256, strict SEC1 compression, and <code>NUT-00</code> <code>hashToCurve</code>.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/dhke.ts</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">Ch. 4</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Real <code>secp256k1</code> BDHKE (<code>blindMessage</code>, <code>signBlindedMessage</code>, <code>unblindSignature</code>) and <code>NUT-12</code> DLEQ creation/verification.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/keyset.ts</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">Ch. 5</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-02</code> V1/V2 keyset ID derivation and verification, short-ID resolution, exact integer fee math, and <code>KeyChain</code> cache.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/cbor.ts</code>, <code>src/swap.ts</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">Ch. 6</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Pure-TS CBOR codec (<code>cashuB</code> / <code>crawB</code>), fee-aware coin selection, <code>swapProofs</code>, <code>sendTokens</code>, and <code>receiveToken</code> (with <code>dleq</code> strip).</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/quotes.ts</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch07#ch07_minting_and_melting" data-book-nav="ch07">Ch. 7</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-08</code> blank output counts and change unblinding, plus <code>NUT-20</code> mint-quote transcript builder and signer.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/nut13.ts</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch08#ch08_wallets_and_recovery" data-book-nav="ch08">Ch. 8</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">BIP-32/HMAC-SHA256 <code>NUT-13</code> V1/V2 secret and blinding derivation, <code>CounterStore</code>, and <code>NUT-09</code> <code>restoreKeyset</code>.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/conditions.ts</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">Ch. 9</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Pure-TS BIP-340 Schnorr, <code>NUT-10</code>/<code>11</code>/<code>14</code> P2PK and HTLC secret builders, <code>SIG_INPUTS</code>, and <code>SIG_ALL</code> signing.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/payment_request.ts</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch10#ch10_payment_requests_and_transport" data-book-nav="ch10">Ch. 10</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-18</code> <code>creqA</code> (base64url CBOR), <code>NUT-26</code> <code>creqB</code> (Bech32m + TLV), payload validation, UUIDv7, <code>NUT-17</code> JSON-RPC, and <code>NUT-15</code> MPP builders.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/auth.ts</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch11#ch11_authentication_and_ops" data-book-nav="ch11">Ch. 11</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-21</code>/<code>22</code> endpoint matcher, <code>authA</code> codec (stripping <code>dleq</code>, fatal UTF-8), and <code>BatPool</code> token pool.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/v3_transcript.ts</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch12#ch12_v3_bls_and_transcripts" data-book-nav="ch12">Ch. 12</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Draft <code>NUT-02</code> v3 Keyset ID derivation and canonical TLV transaction transcript builder.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/nutroot.ts</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">Ch. 13</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Draft Nutroot leaf codecs, Merkle root, <code>nutrootTweak</code>, <code>NUT-28</code> P2BK slot blinding, and <code>nutspA</code> signing package codec.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/http402.ts</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch14#ch14_security_and_applications" data-book-nav="ch14">Ch. 14</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-24</code> HTTP 402 <code>X-Cashu</code> challenge encoder/parser, <code>stripProofMetadata</code> (<code>dleq</code> + <code>p2pk_e</code>), and stateless preflight validator.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_building_and_verifying_the_book_code_quizzes_and_pdf">Building and Verifying the Book Code, Quizzes, and PDF</h3>
+<div class="paragraph">
+<p>Every chapter stage (1 through 14) can be extracted, compiled, and tested end-to-end without any external Lightning node or remote Mint. Offline execution requires a cached Cargo registry + Rust/C toolchain for Rust, and <code>tsc</code> + Node 22+ for TypeScript.</p>
+</div>
+<div class="sect3">
+<h4 id="_extract_and_verify_all_14_stages_34_rust_37_ts_14_harmony_tests">Extract and Verify All 14 Stages (34 Rust + 37 TS + 14 Harmony Tests)</h4>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="bash">./tools/verify-book-code.sh <span class="nt">--all</span> <span class="nt">--require-blocks</span> <span class="nt">--export</span></code></pre>
+</div>
+</div>
+</div>
+<div class="sect3">
+<h4 id="_verify_chapter_quizzes_56_questions_100_branch_coverage">Verify Chapter Quizzes (56 Questions, 100% Branch Coverage)</h4>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="bash">python3 tools/verify-quizzes.py <span class="nt">--up-to</span> 14</code></pre>
+</div>
+</div>
+</div>
+<div class="sect3">
+<h4 id="_rebuild_the_book_pdf">Rebuild the Book PDF</h4>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="bash">./tools/build-pdf.sh</code></pre>
+</div>
+</div>
+</div>
+</div>
+</div>
+</div>

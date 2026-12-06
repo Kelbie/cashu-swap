@@ -1,0 +1,43 @@
+=== Review Questions
+
+Check your intuition before moving on (answers appear in <<appd_answer_key,Appendix D>>).
+
+[%unbreakable]
+--
+*1. How does Nutroot's tweak computation differ from Bitcoin BIP-341 Taproot, and why must wallets check all 33 bytes of a received secret P?*
+
+* <<ans-ch13-q1-A,A. Nutroot hashes all 33 bytes of K (parity included); an opposite-parity twin still verifies x-only BIP-340 yet fails the 33-byte commitment.>>
+* <<ans-ch13-q1-B,B. Nutroot hashes a 32-byte x-only K like BIP-341, while Mint databases store only the 32-byte x-coordinate without the parity prefix byte.>>
+* <<ans-ch13-q1-C,C. Nutroot hashes K together with the Mint's G2 public key, so an opposite-parity secret fails BLS12-381 pairing verification at spend time.>>
+* <<ans-ch13-q1-D,D. Nutroot hashes K without a domain tag, so checking all 33 bytes prevents the Mint from confusing a Nutroot coin with a NUT-14 HTLC.>>
+--
+
+[%unbreakable]
+--
+*2. Why does Nutroot add a fresh offset scalar u (K = H + u * G) to the NUMS point H instead of using raw H as the internal key?*
+
+* <<ans-ch13-q2-A,A. Adding u gives the sender an emergency Key-Path backdoor so they can reclaim an escrow coin if co-signers go offline.>>
+* <<ans-ch13-q2-B,B. Adding fresh u avoids reusing raw H across script-only coins while keeping K's discrete log computationally unknowable.>>
+* <<ans-ch13-q2-C,C. Adding u guarantees K has an even y-coordinate, because Nutroot rejects any internal key K starting with prefix byte 03.>>
+* <<ans-ch13-q2-D,D. Adding u binds the Merkle root directly into K so script-only coins do not need a separate Cashu_NutrootTweak step.>>
+--
+
+[%unbreakable]
+--
+*3. Why must a receiver sweep a NUT-28 (P2BK) coin at the Mint rather than forwarding the blinded private key (p + r) mod n?*
+
+* <<ans-ch13-q3-A,A. Forwarding the blinded key leaks the sender's ephemeral secret e to the Mint, letting the Mint link all outputs from that swap.>>
+* <<ans-ch13-q3-B,B. Forwarding the blinded key breaks NUT-28's slot-0 parity recovery, so the next receiver cannot reconstruct the 33-byte secret P.>>
+* <<ans-ch13-q3-C,C. The sender knows blinding offset r from ephemeral e, so anyone holding both the blinded key and r can subtract r to steal static key p.>>
+* <<ans-ch13-q3-D,D. Forwarding the blinded key omits the Nutroot tweak t, so the next receiver can spend only via Script Path and never via Key Path.>>
+--
+
+[%unbreakable]
+--
+*4. Why do published Nutroot Script-Path witnesses sign a leaf-bound script digest instead of signing the raw input digest?*
+
+* <<ans-ch13-q4-A,A. Hashing the leaf hash stops a signature approved for one leaf from being replayed onto a leaf with a different hash.>>
+* <<ans-ch13-q4-B,B. Hashing the leaf hash compresses multiple co-signer BIP-340 signatures into a single 64-byte aggregate witness.>>
+* <<ans-ch13-q4-C,C. Hashing the leaf hash replaces the transaction digest so offline co-signers do not need to inspect transaction outputs.>>
+* <<ans-ch13-q4-D,D. Hashing the leaf hash hides the executed leaf's spending rules from the Mint during Script-Path verification.>>
+--

@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 262" width="640" height="262">
+
+  <!-- Title -->
+  <text x="16" y="22" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="13" font-weight="bold" fill="#111111">Cashu Trust Boundary: Cryptographic Guarantees vs. Custodial Risk</text>
+
+  <!-- PROVEN BY CRYPTOGRAPHY -->
+  <rect x="16" y="36" width="296" height="214" rx="5" fill="#FAFAFA" stroke="#B45309" stroke-width="1.5"/>
+  <rect x="16" y="36" width="296" height="28" rx="5" fill="#B45309"/>
+  <rect x="16" y="50" width="296" height="14" fill="#B45309"/>
+  <text x="164" y="55" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#FFFFFF" text-anchor="middle">PROVEN BY CRYPTOGRAPHY</text>
+  <rect x="26" y="74" width="276" height="42" rx="3" fill="#FFFFFF" stroke="#CCCCCC" stroke-width="1"/>
+  <text x="36" y="91" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#B45309">NUT-00 BDHKE Unlinkability</text>
+  <text x="36" y="107" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">Mint cannot link B_ to unblinded (secret, C)</text>
+  <rect x="26" y="123" width="276" height="42" rx="3" fill="#FFFFFF" stroke="#CCCCCC" stroke-width="1"/>
+  <text x="36" y="140" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#B45309">NUT-02 Keyset ID + NUT-12 DLEQ</text>
+  <text x="36" y="156" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">Signed with advertised pubkey K (A)</text>
+  <rect x="26" y="172" width="276" height="42" rx="3" fill="#FFFFFF" stroke="#CCCCCC" stroke-width="1"/>
+  <text x="36" y="189" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#B45309">NUT-11 / NUT-14 Lock Proofs</text>
+  <text x="36" y="205" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">BIP-340 / HTLC math (Mint-enforced)</text>
+  <text x="164" y="237" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#B45309" text-anchor="middle">Strip dleq (NUT-12) and p2pk_e (NUT-28)</text>
+
+  <!-- MINT-ENFORCED / CUSTODIAL RISK -->
+  <rect x="328" y="36" width="296" height="214" rx="5" fill="#FAFAFA" stroke="#991B1B" stroke-width="1.5"/>
+  <rect x="328" y="36" width="296" height="28" rx="5" fill="#991B1B"/>
+  <rect x="328" y="50" width="296" height="14" fill="#991B1B"/>
+  <text x="476" y="55" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#FFFFFF" text-anchor="middle">MINT-ENFORCED / CUSTODIAL RISK</text>
+  <rect x="338" y="74" width="276" height="42" rx="3" fill="#FFFFFF" stroke="#CCCCCC" stroke-width="1"/>
+  <text x="348" y="91" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#991B1B">100% Reserve Backing (Solvency)</text>
+  <text x="348" y="107" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">Unbacked blind sigs verify identically</text>
+  <rect x="338" y="123" width="276" height="42" rx="3" fill="#FFFFFF" stroke="#CCCCCC" stroke-width="1"/>
+  <text x="348" y="140" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#991B1B">Spend Uniqueness (NUT-03 / 07)</text>
+  <text x="348" y="156" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">Enforced by Mint DB state, not BDHKE</text>
+  <rect x="338" y="172" width="276" height="42" rx="3" fill="#FFFFFF" stroke="#CCCCCC" stroke-width="1"/>
+  <text x="348" y="189" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#991B1B">Operational Mitigations</text>
+  <text x="348" y="205" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">Cap balances, diversify, sweep to BTC</text>
+  <text x="476" y="237" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#991B1B" text-anchor="middle">PoL (#388 PR, #451 issue): not merged</text>
+</svg>

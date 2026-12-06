@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 376" width="640" height="376">
+  <rect x="0" y="0" width="640" height="376" fill="#FFFFFF"/>
+  <text x="16" y="22" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="13" font-weight="bold" fill="#111111">Wallet Discovery and KeyChain Sync Sequence</text>
+  <text x="16" y="38" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" fill="#4A4A4A">How a wallet discovers capabilities, syncs active/inactive keysets, and verifies every ID locally</text>
+  <rect x="16" y="92" width="608" height="56" fill="#FAFAFA"/>
+  <rect x="16" y="148" width="608" height="56" fill="#FFFFFF"/>
+  <rect x="16" y="204" width="608" height="70" fill="#FAFAFA"/>
+  <line x1="150" y1="84" x2="150" y2="274" stroke="#CCCCCC" stroke-width="1.2" stroke-dasharray="4,3"/>
+  <line x1="560" y1="84" x2="560" y2="274" stroke="#CCCCCC" stroke-width="1.2" stroke-dasharray="4,3"/>
+  <rect x="80" y="50" width="140" height="34" rx="4" fill="#FFFFFF" stroke="#1A1A1A" stroke-width="1.5"/>
+  <text x="150" y="71" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#111111" text-anchor="middle">Wallet (KeyChain)</text>
+  <rect x="496" y="50" width="128" height="34" rx="4" fill="#111111"/>
+  <text x="560" y="71" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#FFFFFF" text-anchor="middle">Mint HTTP API</text>
+  <text x="22" y="109" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#111111">1. Info</text>
+  <text x="22" y="122" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#4A4A4A">NUT-06</text>
+  <line x1="150" y1="114" x2="554" y2="114" stroke="#1A1A1A" stroke-width="1.4"/>
+  <polygon points="560,114 552,110.5 552,117.5" fill="#1A1A1A"/>
+  <text x="355" y="107" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#111111" text-anchor="middle">GET /v1/info (capability discovery)</text>
+  <line x1="560" y1="138" x2="156" y2="138" stroke="#1A1A1A" stroke-width="1.4"/>
+  <polygon points="150,138 158,134.5 158,141.5" fill="#1A1A1A"/>
+  <text x="355" y="131" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#111111" text-anchor="middle">200 OK -- name, pubkey, version, motd, max_array_length, nuts{...}</text>
+  <text x="22" y="165" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#111111">2. Keysets</text>
+  <text x="22" y="178" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#4A4A4A">NUT-02</text>
+  <line x1="150" y1="170" x2="554" y2="170" stroke="#1A1A1A" stroke-width="1.4"/>
+  <polygon points="560,170 552,166.5 552,173.5" fill="#1A1A1A"/>
+  <text x="355" y="163" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#111111" text-anchor="middle">GET /v1/keysets (all active + inactive metadata)</text>
+  <line x1="560" y1="194" x2="156" y2="194" stroke="#1A1A1A" stroke-width="1.4"/>
+  <polygon points="150,194 158,190.5 158,197.5" fill="#1A1A1A"/>
+  <text x="355" y="187" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#111111" text-anchor="middle">200 OK -- [{ id, unit, active, input_fee_ppk, final_expiry }, ...]</text>
+  <text x="22" y="221" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#111111">3. Keys</text>
+  <text x="22" y="234" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#4A4A4A">NUT-01</text>
+  <line x1="150" y1="226" x2="554" y2="226" stroke="#1A1A1A" stroke-width="1.4"/>
+  <polygon points="560,226 552,222.5 552,229.5" fill="#1A1A1A"/>
+  <text x="355" y="219" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#111111" text-anchor="middle">GET /v1/keys (active pubkey maps; or /v1/keys/{id} on demand)</text>
+  <line x1="560" y1="264" x2="156" y2="264" stroke="#1A1A1A" stroke-width="1.4"/>
+  <polygon points="150,264 158,260.5 158,267.5" fill="#1A1A1A"/>
+  <text x="355" y="257" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#111111" text-anchor="middle">keys: {"1":"02...", ...} }]</text>
+  <text x="355" y="245" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#111111" text-anchor="middle">200 OK -- [{ id, unit, active, input_fee_ppk, final_expiry,</text>
+  <rect x="16" y="286" width="608" height="74" rx="4" fill="#FEF3C7" stroke="#B45309" stroke-width="1.5"/>
+  <circle cx="32" cy="302" r="8" fill="#111111"/>
+  <text x="32" y="305.6" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#FFFFFF" text-anchor="middle">4</text>
+  <text x="46" y="306" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#111111">Local Wallet Verification &amp; Selection (Never Trust Unverified Keyset IDs)</text>
+  <circle cx="30" cy="320.6" r="1.6" fill="#B45309"/>
+  <text x="37" y="324" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#1A1A1A">Validate every pubkey is 33-byte compressed secp256k1 (02/03) and re-derive V1 (00) or V2 (01) ID locally</text>
+  <circle cx="30" cy="335.6" r="1.6" fill="#B45309"/>
+  <text x="37" y="339" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#1A1A1A">Reject colliding IDs; resolve 16-hex s_id unambiguously; pick cheapest active keyset</text>
+  <text x="37" y="352" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#1A1A1A">(tie-break: latest</text>
+  <text x="115.64" y="352" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#1A1A1A">final_expiry</text>
+  <text x="189.88" y="352" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#1A1A1A">)</text>
+</svg>

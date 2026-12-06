@@ -1,0 +1,130 @@
+{
+  "chapter": 3,
+  "title": "Chapter 3: Cryptographic Foundations",
+  "questions": [
+    {
+      "id": "ch03-q1",
+      "prompt": "Why can't Alice turn her secret x into a scalar a and set Y = a * G instead of using NUT-00 hash_to_curve(x)?",
+      "options": {
+        "A": "Scalar multiplication a * G produces an uncompressed 65-byte point that Cashu tokens reject.",
+        "B": "Knowing a lets Alice forge a valid signature C = a * K = k * Y without ever contacting Bob.",
+        "C": "Points generated as a * G cannot be negated when Alice later tries to unblind Bob's C_.",
+        "D": "Bob's Mint cannot verify C == k * Y unless Y has an even y-coordinate from hash_to_curve."
+      },
+      "correct": "B",
+      "onWrong": {
+        "A": "Any non-infinity secp256k1 point compresses cleanly to 33 bytes (0x02 or 0x03 || x).",
+        "C": "Every curve point (x, y) has a straightforward negation (x, p - y); unblinding doesn't fail.",
+        "D": "Bob verifies C == k * Y for any valid point Y regardless of whether Y's y-coordinate is even or odd."
+      },
+      "onWrongPair": {
+        "A,C": "Points a * G compress to 33 bytes (A) and negate normally (C). Think about what Alice can compute using a and Bob's public key K = k * G.",
+        "A,D": "Neither compression (A) nor even-y parity (D) blocks a * G. Ask: if Alice knows a and K = k * G, what equals k * (a * G)?",
+        "C,D": "Negation (C) and parity (D) aren't the issue. Check the algebra: a * K = a * (k * G) = k * (a * G) = k * Y."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — because K = k * G is public, knowing a with Y = a * G lets Alice compute C = a * K = k * Y and mint free ecash.",
+        "A": "Right! Compression isn't the problem — knowing the discrete log a lets Alice forge C = a * K = k * Y without Bob.",
+        "C": "Right! Negation works on any point — the real disaster is that knowing a lets Alice forge C = a * K = k * Y offline.",
+        "D": "Right! Bob can verify any curve point — hash_to_curve exists so nobody knows a discrete log a that would forge C = a * K.",
+        "A,C": "Exactly — a * G compresses and negates fine; the security break is forging C = a * K = k * Y offline.",
+        "A,D": "Exactly — compression and parity aren't the break; knowing a lets Alice forge Bob's signature C = a * K.",
+        "C,D": "Exactly — neither negation nor parity stops it; knowing a lets Alice compute C = a * K = k * Y without Bob.",
+        "A,C,D": "Quick reset: Because Bob's public key K = k * G is public, anyone who knows a such that Y = a * G can compute a * K = k * Y and forge valid ecash without Bob."
+      }
+    },
+    {
+      "id": "ch03-q2",
+      "prompt": "On secp256k1, two different prime numbers govern the math: field prime p and group order n. Which modulus applies to a Mint private key k or blinding scalar r?",
+      "options": {
+        "A": "Field prime p, because private keys are multiplied directly against curve coordinates (x, y).",
+        "B": "Either p or n works interchangeably because both primes have identical 256-bit lengths.",
+        "C": "Group order n, because repeated additions of G wrap back to O after n steps.",
+        "D": "The smaller 32-bit hash_to_curve counter modulus so scalars stay compatible with LE32."
+      },
+      "correct": "C",
+      "onWrong": {
+        "A": "Coordinates (x, y) wrap modulo field prime p, whereas scalar multiplication k * G wraps modulo the number of curve points n.",
+        "B": "p and n differ by ~4.3 * 10^38; reducing a scalar mod p instead of mod n breaks group arithmetic (since n * G = O).",
+        "D": "The LE32 counter is only for hash_to_curve retries; private keys and blinding factors are full 256-bit scalars modulo n."
+      },
+      "onWrongPair": {
+        "A,B": "p governs (x, y) coordinates (A), and p != n (B). Ask: how many points are in the secp256k1 group before k * G wraps back to O?",
+        "A,D": "p governs coordinates (A) and LE32 is only the hash_to_curve counter (D). Scalars wrap modulo the total number of curve points.",
+        "B,D": "p and n are distinct primes (B) and LE32 isn't a scalar modulus (D). Which prime equals the number of points on secp256k1?"
+      },
+      "onCorrectByHistory": {
+        "": "Nailed it — coordinates (x, y) live in F_p, while scalars (k, r) live modulo the prime group order n with 1 <= scalar < n.",
+        "A": "Right! Coordinates wrap mod p, while scalars wrap mod n because n * G = O.",
+        "B": "Right! p and n are distinct 256-bit primes — scalars always live modulo the group order n.",
+        "D": "Right! LE32 is only the hash_to_curve counter — scalars are 256-bit integers in 1..n-1.",
+        "A,B": "Exactly — p is for coordinates, n is for scalars (and p != n).",
+        "A,D": "Exactly — coordinates use p, LE32 is for hash_to_curve, and scalars live modulo group order n.",
+        "B,D": "Exactly — p and n are different primes, and scalars always wrap modulo the group order n.",
+        "A,B,D": "Quick reset: Think of p = 43 vs. n = 31 on the teaching curve: (x, y) coordinates live mod p, while scalars k and r live mod n (the group order where n * G = O)."
+      }
+    },
+    {
+      "id": "ch03-q3",
+      "prompt": "A wallet builds a plain NUT-00 Proof.secret as the 64-character hex string \"a3f0...91c2\" (generated from 32 random bytes). What exact bytes must both wallet and Mint feed into hash_to_curve?",
+      "options": {
+        "A": "The 64 UTF-8 ASCII bytes of the secret string itself, not the 32 hex-decoded bytes.",
+        "B": "The 32 raw hex-decoded bytes, matching how the three tests/00-tests.md vectors are written.",
+        "C": "Either encoding works as long as the wallet prepends a 0x02 prefix before hashing.",
+        "D": "The 32-byte SHA-256 digest of the secret with no NUT-00 domain separator prefix."
+      },
+      "correct": "A",
+      "onWrong": {
+        "B": "That is the #1 cross-implementation trap! tests/00-tests.md passes raw 32 bytes to test low-level hash_to_curve, whereas production Proof.secret is hashed as UTF-8 string bytes.",
+        "C": "Hashing 64 ASCII bytes vs. 32 decoded bytes produces completely different Y points, so wallet and Mint would never agree.",
+        "D": "hash_to_curve always prepends the 28-byte DOMAIN_SEPARATOR before the initial SHA-256."
+      },
+      "onWrongPair": {
+        "B,C": "32 decoded bytes vs. 64 UTF-8 bytes produce different Y points (C), and production Proof.secret uses string bytes rather than raw test-vector decoding (B).",
+        "B,D": "Production Proof.secret is not hex-decoded first (B), and DOMAIN_SEPARATOR is always prepended (D). What bytes does secret.as_bytes() / TextEncoder produce?",
+        "C,D": "The two encodings give different points (C) and DOMAIN_SEPARATOR is mandatory (D). Check what cdk, cashu-ts, and nutshell pass for Proof.secret."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — cdk, cashu-ts, and nutshell all hash the UTF-8 bytes of Proof.secret (64 ASCII bytes for a 64-char hex string), never hex-decoding it first.",
+        "B": "Right! Good catch distinguishing the raw-byte unit test vectors in 00-tests.md from production Proof.secret UTF-8 hashing.",
+        "C": "Right! The two encodings yield completely different Y points, so everyone must hash the UTF-8 bytes of Proof.secret.",
+        "D": "Right! hash_to_curve always prepends DOMAIN_SEPARATOR and hashes the UTF-8 bytes of Proof.secret.",
+        "B,C": "Exactly — raw hex decoding gives a different point Y, so production Proof.secret is always hashed as UTF-8 bytes.",
+        "B,D": "Exactly — hash the UTF-8 string bytes of Proof.secret with DOMAIN_SEPARATOR prepended.",
+        "C,D": "Exactly — encoding matters and DOMAIN_SEPARATOR is mandatory: always feed the UTF-8 bytes of Proof.secret.",
+        "B,C,D": "Quick reset: In production, Proof.secret is a UTF-8 string (typically 64 hex chars). Both wallet and Mint hash those 64 UTF-8 ASCII bytes — never hex-decoding them into 32 bytes."
+      }
+    },
+    {
+      "id": "ch03-q4",
+      "prompt": "Why does a 33-byte SEC1 compressed secp256k1 point only need a single 0x02 or 0x03 prefix byte alongside the 32-byte x-coordinate?",
+      "options": {
+        "A": "Every valid x-coordinate has one positive root y, and 0x02/0x03 flags whether x is compressed.",
+        "B": "0x02 means the point came from hash_to_curve, while 0x03 means it is a Mint public key K.",
+        "C": "The 32-byte x-coordinate already stores y in its lowest bit, so the prefix is just padding.",
+        "D": "For any valid x, y^2 = x^3 + 7 (mod p) has one even and one odd root, which 0x02/0x03 selects."
+      },
+      "correct": "D",
+      "onWrong": {
+        "A": "Every valid x on secp256k1 has two roots (y and p - y), not one positive root, and 0x02/0x03 selects even vs. odd parity.",
+        "B": "0x02/0x03 only encodes whether y is even (0x02) or odd (0x03) — Mint keys K can start with either 0x02 or 0x03.",
+        "C": "x does not embed y's parity; you recover y via square root mod p and use 0x02 (even) or 0x03 (odd) to pick the right sign."
+      },
+      "onWrongPair": {
+        "A,B": "Each valid x has two roots y and p - y (A), and 0x02/0x03 encodes y's parity rather than key role (B).",
+        "A,C": "Valid x has two roots (A) and x doesn't store y's bit (C). Since p is odd, what is true about the parity of y versus p - y?",
+        "B,C": "The prefix isn't a key-type tag (B) or padding (C). Given odd prime p, one of y and p - y is even and the other is odd."
+      },
+      "onCorrectByHistory": {
+        "": "Exactly — because p is odd, the two roots y and p - y always have opposite parity, so 0x02 (even) or 0x03 (odd) pins down y uniquely.",
+        "A": "Right! Every valid x has two roots (y and p - y), and 0x02/0x03 picks the even or odd one.",
+        "B": "Right! Mint keys can start with either 0x02 or 0x03 — the byte strictly selects even vs. odd y.",
+        "C": "Right! Decompression solves y^2 = x^3 + 7 (mod p) and uses 0x02/0x03 to pick the even or odd root.",
+        "A,B": "Exactly — valid x has two roots of opposite parity, and 0x02/0x03 selects even vs. odd y.",
+        "A,C": "Exactly — you compute the square root mod p and use 0x02/0x03 to pick between the even root and the odd root.",
+        "B,C": "Exactly — 0x02/0x03 is the parity selector between the two opposite-parity roots y and p - y.",
+        "A,B,C": "Quick reset: On secp256k1 (y^2 = x^3 + 7 mod p), every valid x has two roots y and p - y — one even (0x02), one odd (0x03)."
+      }
+    }
+  ]
+}

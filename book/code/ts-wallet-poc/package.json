@@ -1,0 +1,10 @@
+{
+  "name": "ts-wallet-poc",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Minimal Cashu Wallet proof-of-concept for Mastering Cashu",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "tsc -p tsconfig.json && node --test test/*.test.mjs"
+  }
+}

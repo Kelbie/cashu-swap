@@ -1,0 +1,130 @@
+{
+  "chapter": 4,
+  "title": "Chapter 4: Blind Signatures: BDHKE and DLEQ Proofs",
+  "questions": [
+    {
+      "id": "ch04-q1",
+      "prompt": "Why does reusing the same DLEQ nonce r_dleq under the same denomination key k across two transcripts with distinct challenges (e1 != e2 mod n) compromise Bob's Mint?",
+      "options": {
+        "A": "Both proofs produce identical R1 points, which lets Alice link Carol's later spend to issuance.",
+        "B": "Subtracting s2 - s1 cancels r_dleq and lets anyone solve for Bob's private key k modulo n.",
+        "C": "Reusing r_dleq causes hash_e to return zero, making every wallet reject Bob's blind signatures.",
+        "D": "It exposes Alice's blinding factor r so Bob can unblind C_ and read Alice's secret x."
+      },
+      "correct": "B",
+      "onWrong": {
+        "A": "Far worse than a privacy leak: two transcripts with the same nonce r_dleq let anyone recover Bob's actual private signing key k!",
+        "C": "Both transcripts still verify cleanly — the catastrophe is algebraic key recovery from (s2 - s1) * (e2 - e1)^(-1) mod n.",
+        "D": "r_dleq is Bob's Mint-side nonce, unrelated to Alice's blinding factor r; reusing it leaks Bob's private key k, not Alice's secret."
+      },
+      "onWrongPair": {
+        "A,C": "Reused nonces don't just link spends (A) and don't break hash_e (C). Subtract s1 = r_dleq + e1*k from s2 = r_dleq + e2*k — what cancels?",
+        "A,D": "It isn't just a privacy link (A) and it doesn't expose Alice's r (D). Subtract the two response equations mod n to see what gets solved.",
+        "C,D": "hash_e still succeeds (C) and Alice's r isn't involved (D). Look at s2 - s1 = (e2 - e1) * k (mod n)."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — subtracting s2 - s1 cancels r_dleq completely, yielding k = (s2 - s1) * (e2 - e1)^(-1) mod n and letting anyone forge coins.",
+        "A": "Right! It's much worse than linkability — subtracting the two equations cancels r_dleq and exposes Bob's private key k directly.",
+        "C": "Right! Both proofs verify fine, which is what makes nonce reuse so dangerous: anyone can algebraically solve for Bob's private key k.",
+        "D": "Right! r_dleq is Bob's prover nonce, so reusing it exposes Bob's denomination key k (not Alice's blinding factor).",
+        "A,C": "Exactly — the proofs still verify, and subtracting s2 - s1 cancels r_dleq to reveal Bob's private key k.",
+        "A,D": "Exactly — reusing Bob's nonce leaks Bob's private key k via (s2 - s1) * (e2 - e1)^(-1) mod n.",
+        "C,D": "Exactly — subtracting the two response equations cancels r_dleq and recovers Bob's private key k.",
+        "A,C,D": "Quick reset: Since s1 = r_dleq + e1*k and s2 = r_dleq + e2*k (mod n), subtracting them cancels r_dleq and solves directly for Bob's private key k."
+      }
+    },
+    {
+      "id": "ch04-q2",
+      "prompt": "Before submitting a Proof back to Bob in POST /v1/swap or POST /v1/melt/{method}, why does NUT-12 say wallets SHOULD strip the entire dleq object ({ e, s, r }) rather than only removing r?",
+      "options": {
+        "A": "Mints reject any swap input that contains extra JSON fields beyond amount, id, secret, and C.",
+        "B": "Removing r without removing e and s breaks the Mint's C == k * Y signature verification check.",
+        "C": "Even without r, keeping { e, s } lets Bob match or re-derive issued proofs to link the coin.",
+        "D": "Keeping { e, s } inflates the NUT-02 input fee because fees scale with each proof's byte length."
+      },
+      "correct": "C",
+      "onWrong": {
+        "A": "Mints don't reject for privacy; the reason to strip all three fields is that Bob can use { e, s } to link redemption back to issuance.",
+        "B": "Bob's swap verification checks C == k * hash_to_curve(secret) without needing dleq at all.",
+        "D": "NUT-02 input fees depend on keyset input_fee_ppk per proof, never on JSON byte length."
+      },
+      "onWrongPair": {
+        "A,B": "Mints verify C == k * Y without dleq (B), and stripping is a wallet privacy defense rather than a strict JSON error (A). What can Bob do if he sees { e, s }?",
+        "A,D": "Fees don't scale with byte size (D), and this is a privacy defense (A). Remember Bob knows his own key a: what can he compute from { e, s }?",
+        "B,D": "Bob ignores dleq for C == k * Y (B) and fees are per-proof (D). Think about how Bob can link { e, s } back to the issuance transcript."
+      },
+      "onCorrectByHistory": {
+        "": "Nailed it — r lets Bob recompute B' = Y + r*G, and { e, s } alone still lets Bob match stored issuance proofs or deterministically re-derive them from stored (B', C') pairs.",
+        "A": "Right! Stripping is a privacy defense: even without r, { e, s } uniquely links the redeemed coin back to Bob's issuance transcript.",
+        "B": "Right! Bob's swap check only needs (secret, C) — keeping { e, s } only helps Bob link the coin to issuance.",
+        "D": "Right! Fees are per-proof, not per-byte — stripping the entire dleq protects unlinkability because { e, s } identifies the issuance.",
+        "A,B": "Exactly — Bob doesn't need dleq to verify C == k * Y, and leaving { e, s } lets him link redemption back to issuance.",
+        "A,D": "Exactly — it's about unlinkability, not fees or syntax: { e, s } lets Bob match the original blind signature.",
+        "B,D": "Exactly — swap checks don't use dleq and fees don't depend on byte size; stripping all of dleq prevents Bob from linking { e, s }.",
+        "A,B,D": "Quick reset: r lets Bob rebuild B' = Y + r*G, while { e, s } alone still lets Bob match stored DLEQ transcripts or recover r_dleq = (s - e*a) mod n. Strip all three."
+      }
+    },
+    {
+      "id": "ch04-q3",
+      "prompt": "How does NUT-12's challenge function hash_e(R1, R2, A, C') encode its four secp256k1 points before running SHA-256?",
+      "options": {
+        "A": "As 520 ASCII bytes: four 130-character lowercase hex strings of 65-byte uncompressed SEC1 points.",
+        "B": "As 132 raw bytes: four 33-byte compressed SEC1 points (0x02 or 0x03 || x) concatenated directly.",
+        "C": "As 260 raw bytes: four 65-byte uncompressed SEC1 points (0x04 || x || y) concatenated directly.",
+        "D": "As 264 ASCII bytes: four 66-character lowercase hex strings of 33-byte compressed SEC1 points."
+      },
+      "correct": "A",
+      "onWrong": {
+        "B": "Wire JSON uses 33-byte compressed points, but NUT-12's hash_e expands to 65-byte uncompressed points and hashes their lowercase ASCII hex text.",
+        "C": "Careful! Raw 65-byte uncompressed bytes are used for the deterministic nonce HMAC, whereas hash_e hex-encodes them into 520 ASCII characters first.",
+        "D": "hash_e uses uncompressed 65-byte points (130 hex chars each = 520 ASCII bytes), not 33-byte compressed points."
+      },
+      "onWrongPair": {
+        "B,C": "Compressed bytes (B) are wire format, and raw uncompressed bytes (C) are used in the nonce HMAC — hash_e hashes the lowercase ASCII hex of uncompressed points.",
+        "B,D": "Neither compressed bytes (B) nor compressed hex (D) matches hash_e — NUT-12 expands all four points to 65-byte uncompressed SEC1.",
+        "C,D": "Raw uncompressed bytes (C) are for the nonce HMAC, and compressed hex (D) is wrong length — combine uncompressed (65B) with lowercase ASCII hex (130 chars each)."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — nonce HMAC hashes raw 65-byte uncompressed points, while hash_e hashes 4 x 130 = 520 lowercase ASCII hex characters of those uncompressed points.",
+        "B": "Right! Wire JSON uses 33-byte compressed points, whereas hash_e expands to uncompressed points and hashes their 520-char lowercase ASCII hex.",
+        "C": "Right! Great distinction: raw 65-byte uncompressed bytes go into the nonce HMAC, while hash_e hashes their 520-byte ASCII hex strings.",
+        "D": "Right! hash_e expands each point to 65-byte uncompressed SEC1 (130 hex chars each, 520 total), not 33-byte compressed.",
+        "B,C": "Exactly — nonce HMAC takes raw uncompressed bytes, while hash_e hashes 520 lowercase ASCII hex chars of the four uncompressed points.",
+        "B,D": "Exactly — hash_e uses uncompressed 65-byte points encoded as 520 lowercase ASCII hex characters.",
+        "C,D": "Exactly — uncompressed points + lowercase ASCII hex = 4 x 130 = 520 ASCII bytes.",
+        "B,C,D": "Quick reset: NUT-12 has two uncompressed encodings: raw 65-byte points for the nonce HMAC, and 4 x 130 = 520 lowercase ASCII hex bytes for hash_e."
+      }
+    },
+    {
+      "id": "ch04-q4",
+      "prompt": "Carol receives a Proof with a valid NUT-12 dleq ({ e, s, r }) and her wallet's offline verifyProofDleq check returns true against Bob's key A. What has Carol actually proved?",
+      "options": {
+        "A": "Both that Bob signed the coin under key A and that Alice has not already double-spent it.",
+        "B": "That Bob never showed Alice a different split-view keyset than the one other users received.",
+        "C": "That Carol can safely skip swapping the coin at Bob because r locks the proof to her wallet.",
+        "D": "That the signature C is genuine under key A, while settling against double-spends still requires a swap."
+      },
+      "correct": "D",
+      "onWrong": {
+        "A": "Offline DLEQ proves authenticity under key A, but checking spent state requires NUT-07 and settling against double-spends still requires POST /v1/swap.",
+        "B": "DLEQ proves consistency with the key A Carol checked against; detecting a split-view Mint requires consistent keyset publication across users.",
+        "C": "Alice's r only lets Carol reblind (secret, C) to verify the signature — it does not lock the proof or prevent Alice from spending her copy."
+      },
+      "onWrongPair": {
+        "A,B": "Offline DLEQ cannot check spent state (A) or detect split-view keysets (B). What *does* a valid Chaum-Pedersen proof under A establish?",
+        "A,C": "Neither spent state (A) nor ownership locking (C) comes from DLEQ — Alice still holds (secret, C) until Carol swaps at Bob.",
+        "B,C": "DLEQ doesn't prevent split-view keys (B) or lock proofs to Carol (C). Focus on signature authenticity vs. double-spend settlement."
+      },
+      "onCorrectByHistory": {
+        "": "Exactly — offline DLEQ proves Bob genuinely signed the coin under key A, while settling against double-spends still requires POST /v1/swap.",
+        "A": "Right! Offline DLEQ proves signature authenticity under A, not unspent state — Carol must still swap to settle.",
+        "B": "Right! DLEQ proves Bob signed with the private key for A, not global keyset consistency — and Carol still swaps to settle.",
+        "C": "Right! Sharing r only lets Carol verify the signature offline; she still swaps at Bob to invalidate Alice's copy.",
+        "A,B": "Exactly — DLEQ proves authenticity under A, while spent state requires a swap and split-view defense requires consistent key publication.",
+        "A,C": "Exactly — DLEQ proves the signature is genuine under A, not that Alice hasn't already spent her copy.",
+        "B,C": "Exactly — offline DLEQ proves signature authenticity under A, while settlement still requires POST /v1/swap.",
+        "A,B,C": "Quick reset: Offline DLEQ proves Bob's signature C is genuine under key A, nothing more — confirming unspent state and settling still require POST /v1/swap."
+      }
+    }
+  ]
+}

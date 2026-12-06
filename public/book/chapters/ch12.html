@@ -1,0 +1,1161 @@
+<div class="sect1">
+<h2 id="ch12_v3_bls_and_transcripts">Keysets v3: BLS12-381 Pairings and Whole-Transaction Transcripts</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>In <a href="/book/ch11#ch11_authentication_and_ops" data-book-nav="ch11">[ch11_authentication_and_ops]</a>, we ran into two structural limits of <code>secp256k1</code> BDHKE: without an accompanying <code>NUT-12</code> DLEQ proof, only the Mint&#8217;s private key can verify a proof&#8217;s signature, and wallets need DLEQ proofs at issuance to confirm the Mint signed with its published key.</p>
+</div>
+<div class="paragraph">
+<p>Cashu&#8217;s proposed <strong>Keysets v3</strong> architecture removes both limits by switching Mint signatures from <code>secp256k1</code> BDHKE to <strong>BLS12-381 bilinear pairings</strong>, and pairs that upgrade with <strong>canonical binary TLV transaction transcripts</strong> that bind every input and output cleanly.</p>
+</div>
+<div class="admonitionblock note">
+<table>
+<tr>
+<td class="icon">
+<div class="title">Note</div>
+</td>
+<td class="content">
+<div class="title">Draft Proposal &amp; Repository Status</div>
+<div class="paragraph">
+<p>Keysets v3 is an <strong>open specification proposal</strong> (<code>cashubtc/nuts#443</code>, pinned here to <code>cb1190a</code>; the separate <code>POST /v1/transaction</code> endpoint is draft <code>cashubtc/nuts#445</code>, stacked on <code>#443</code>)—it is <strong>not</strong> yet merged into <code>cashubtc/nuts</code> <code>main</code>.
+As of this writing, <strong><code>cashu-ts</code></strong> (<code>origin/main</code> <code>49a0acdd</code>) has Keysets v3, BLS12-381, and TLV transcripts merged on <code>main</code> (while new keysets still default to v2), whereas <strong><code>cdk</code></strong> (<code>origin/nutroot-v3</code>) and <strong><code>nutshell</code></strong> (<code>origin/feature/bls12-381-v3-keyset</code>) implement v3 on unmerged feature branches and <strong><code>coco</code></strong> <code>master</code> does not yet support v3 (explicitly filtering/rejecting v3 keysets and proofs).
+Treat exact wire layouts as subject to change until <code>#443</code> merges.</p>
+</div>
+</td>
+</tr>
+</table>
+</div>
+<div class="sect2">
+<h3 id="_multiplicative_blinding_and_bilinear_pairings">Multiplicative Blinding and Bilinear Pairings</h3>
+<div class="paragraph">
+<p>In <code>secp256k1</code> BDHKE (<a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">[ch04_blind_signatures]</a>), Alice blinded her point <strong>additively</strong> (<code>B_ = Y + r * G</code>) and unblinded by subtracting <code>r * K</code>.
+Why couldn&#8217;t Carol verify <code>C == k * Y</code> using only the Mint&#8217;s public key <code>K = k * G</code>?
+Because checking whether <code>C</code> and <code>K</code> share the same secret scalar relative to <code>Y</code> and <code>G</code> is the Decisional Diffie-Hellman problem—on <code>secp256k1</code>, no efficient operation lets a third party compare those two relationships without a separate DLEQ proof.</p>
+</div>
+<div class="paragraph">
+<p>A <strong>bilinear pairing</strong> <code>e(P, Q)</code> solves that problem.
+Think of it as a two-sided mathematical comparator that takes one point <code>P</code> from a compact elliptic-curve group <strong>G1</strong>, one point <code>Q</code> from a larger companion group <strong>G2</strong> (with agreed generator <code>g2</code>), and produces a comparable fingerprint in a target group <strong>G_T</strong>.
+Cashu puts high-volume objects (coins and signatures) in the smaller, faster <strong>G1</strong> (48 bytes) and rarely transmitted Mint public keys in <strong>G2</strong> (96 bytes).</p>
+</div>
+<div class="paragraph">
+<p>The pairing has one defining superpower—you can slide a secret scalar multiplier <code>a</code> from one side to the other without ever knowing <code>a</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="text">e(a * P, Q)  ==  e(P, a * Q)  ==  e(P, Q)^a</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>That identity replaces additive blinding with <strong>multiplicative blinding</strong> and makes every Mint signature <strong>publicly verifiable</strong> using only the Mint&#8217;s public key <code>K = a * g2</code> (<a href="#fig_ch12_bls_blinding">BLS12-381 multiplicative blinding and public pairing verification</a>):</p>
+</div>
+<div id="fig_ch12_bls_blinding" class="imageblock">
+<div class="content">
+<img src="/book/images/ch12-bls-multiplicative-blinding.svg" alt="BLS12-381 multiplicative blinding and pairing verification" width="100%">
+</div>
+<div class="title">Figure 1. BLS12-381 multiplicative blinding and public pairing verification</div>
+</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p><strong>Blind (Alice):</strong> Pick a random scalar <code>r</code> in <code>[1, BLS_FR_ORDER)</code>, compute <code>Y = hash_to_curve_G1(x)</code>, and multiply: <code>B_ = r * Y</code>.</p>
+</li>
+<li>
+<p><strong>Sign (Bob):</strong> Validate <code>B_</code> is in the prime-order <code>G1</code> subgroup and multiply by the Mint&#8217;s secret denomination scalar <code>a</code>: <code>C_ = a * B_ = a * r * Y</code>.</p>
+</li>
+<li>
+<p><strong>Unblind (Alice):</strong> Multiply by the modular inverse <code>r^-1 mod BLS_FR_ORDER</code> (the scalar that cancels <code>r</code>): <code>C = r^-1 * C_ = r^-1 * a * r * Y = a * Y</code>. Notice Alice does not even need <code>K</code> to unblind.</p>
+</li>
+<li>
+<p><strong>Verify (Anyone):</strong> Check <code>e(C, g2) == e(Y, K)</code> (equivalently <code>e(-C, g2) * e(Y, K) == 1</code>). Because <code>C = a * Y</code> and <code>K = a * g2</code>, both sides equal <code>e(Y, g2)^a</code>—proving Bob signed <code>Y</code> with the exact private key behind <code>K</code>, with <strong>zero DLEQ proof required</strong>.</p>
+</li>
+</ol>
+</div>
+<div class="paragraph">
+<p>Even though Alice does not need <code>K</code> to unblind, she runs this pairing check against the pinned <code>K</code> to catch key-tagging.
+Public verification lets Mint signature checks move outside the private-key <code>Signatory</code> boundary from <a href="/book/ch11#ch11_authentication_and_ops" data-book-nav="ch11">[ch11_authentication_and_ops]</a>, though the Mint still needs its spent-<code>Y</code> database to stop double-spends, and spending a v3 proof still requires its BIP-340 spend-authorization witness (below and in <a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">[ch13_v3_nutroot_and_blinding]</a>).</p>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_real_bls12_381_parameters_and_defenses">Real BLS12-381 Parameters and Defenses</h3>
+<div class="paragraph">
+<p>Keysets v3 runs this protocol on the pairing-friendly <strong>BLS12-381</strong> curve (<code>00.md</code> in <code>nuts#443</code>):</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><strong>Groups and wire sizes:</strong> <code>Y</code>, <code>B_</code>, <code>C_</code>, and <code>C</code> live in <strong>G1</strong> (compressed to <strong>48 bytes</strong>, or 96 lowercase hex characters). Mint public keys <code>K = a * g2</code> live in <strong>G2</strong> (compressed to <strong>96 bytes</strong>, or 192 lowercase hex characters). JSON hex encodings in v3 are lowercase with no <code>0x</code> prefix (<code>00.md</code>), and strict verifiers reject uppercase hex.</p>
+</li>
+<li>
+<p><strong>Hash-to-curve (<code>hash_to_curve_G1</code>):</strong> Uses the RFC 9380 random-oracle suite <code>BLS12381G1_XMD:SHA-256_SSWU_RO_</code> with Cashu&#8217;s domain separation tag <code>CASHU_BLS12_381_G1_XMD:SHA-256_SSWU_RO_</code> (ASCII, no trailing null).</p>
+</li>
+<li>
+<p><strong>v3 Secret encoding:</strong> In v3, <code>Proof.secret</code> is a 33-byte compressed <code>secp256k1</code> public key (66 lowercase hex characters, explained in <a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">[ch13_v3_nutroot_and_blinding]</a>). <code>hash_to_curve_G1</code> <code>MUST</code> hash the <strong>decoded 33 raw bytes</strong>—hashing the 66 ASCII hex characters produces a completely different point <code>Y</code> and fails verification.</p>
+</li>
+<li>
+<p><strong>No DLEQ on v3:</strong> Because <code>e(C, g2) == e(Y, K)</code> already verifies the signature under <code>K</code>, senders <code>MUST NOT</code> include <code>dleq</code> on v3 blind signatures or proofs, and receivers <code>SHOULD</code> treat any v3 <code>BlindSignature</code> or <code>Proof</code> carrying <code>dleq</code> as malformed.</p>
+</li>
+</ul>
+</div>
+<div class="admonitionblock warning">
+<table>
+<tr>
+<td class="icon">
+<div class="title">Warning</div>
+</td>
+<td class="content">
+<div class="title">Mandatory BLS12-381 Defenses and Production Hardening</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p><strong>Canonical coordinate, on-curve, and subgroup validation (spec <code>MUST</code>):</strong> Unlike <code>secp256k1</code>, BLS12-381 has extra cofactor components ("side pockets") outside the prime-order subgroup. Implementations <code>MUST</code> reject uncompressed encodings, non-canonical field coordinates <code>&gt;= p</code> (some libraries such as <code>@noble/curves</code> silently reduce coordinates <code>mod p</code> unless the caller clears the top 3 flag bits and checks <code>&lt; p</code> first), off-curve points, the identity point <code>O</code>, and points outside the prime-order subgroup for every <code>B_</code>, <code>C_</code>, <code>C</code>, and <code>K</code>. Signing a crafted small-subgroup <code>B_</code> leaks bits of <code>a</code>.</p>
+</li>
+<li>
+<p><strong>Rejection-sampled scalars (spec <code>MUST</code>, never <code>mod BLS_FR_ORDER</code>):</strong> Imagine mapping a 10-sided die (<code>0..9</code>) onto <code>0..3</code> using <code>roll mod 4</code>: results <code>0</code> and <code>1</code> each have <strong>3</strong> winning faces while <code>2</code> and <code>3</code> have only <strong>2</strong>. The same bias hits BLS12-381 because the scalar field&#8217;s order <code>BLS_FR_ORDER</code> is roughly <code>0.4528 * 2^256</code>: since <code>2^256 = 2 * BLS_FR_ORDER + rho</code>, reducing a 32-byte hash modulo <code>BLS_FR_ORDER</code> makes values in <code>[0, rho)</code> (<code>~21%</code> of the field) <code>1.5x</code> as likely. Wallets and Mints therefore use <strong>rejection sampling</strong>—discard any candidate <code>0</code> or <code>&gt;= BLS_FR_ORDER</code> and draw again (~<code>2.2</code> draws on average) until it lands uniformly in <code>[1, BLS_FR_ORDER)</code>.</p>
+</li>
+<li>
+<p><strong>Denial-of-Service (DoS) point-work limits (operational hardening):</strong> Subgroup validation on BLS12-381 is far more expensive than decoding a <code>secp256k1</code> point. Production Mints should cap how many curve points a single HTTP request can force the Mint to validate.</p>
+</li>
+</ol>
+</div>
+</td>
+</tr>
+</table>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_batch_verification_with_fiat_shamir_weights">Batch Verification with Fiat-Shamir Weights</h3>
+<div class="paragraph">
+<p>Verifying dozens of proofs one by one requires dozens of expensive pairings.
+Keysets v3 supports optional <strong>batch verification</strong>, collapsing an entire token or swap into one multi-pairing (batch-verifying separate signatures rather than aggregating them into one signature).</p>
+</div>
+<div class="paragraph">
+<p>Naive addition—checking <code>e(C_1 + C_2, g2) == e(Y_1 + Y_2, K)</code>—is unsafe because an attacker can submit two invalid signatures whose errors cancel (<code>C_1 + Delta</code> and <code>C_2 - Delta</code>).
+Multiplying each signature by an unpredictable public weight prevents cancellation.
+The <strong>Fiat-Shamir</strong> transform derives deterministic weights <code>w_i</code> by hashing the entire ordered batch so an attacker cannot learn <code>w_i</code> before committing to every signature (<code>u32_BE</code> is a 4-byte big-endian integer, <code>i</code> is the zero-based proof index, and <code>ctr = 0, 1, 2, ...</code> is the rejection-sampling counter):</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="text">transcript = "Cashu_BLS_Batch_v1"
+             || concat_i(C_i(48B) || K_i(96B) || u32_BE(len(x_i)) || x_i)
+challenge  = SHA256(transcript)
+w_i        = first SHA256(challenge || u32_BE(i) || u32_BE(ctr)) in [1, Fr)
+check:       e(sum_i w_i * C_i, g2) == prod_k e(sum_{i in k} w_i * Y_i, K_k)</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Here <code>x_i</code> is the exact byte input fed to <code>hash_to_curve_G1</code> (the decoded 33 raw bytes for a v3 point secret), and <code>w_i</code> is rejection-sampled in <code>[1, Fr)</code>.
+On the right-hand side, the verifier groups proofs that share the same denomination key <code>K_k</code>, combines each group&#8217;s weighted <code>Y_i</code> points, pairs each group with <code>K_k</code>, and multiplies the results (<code>prod_k</code>).
+If a weighted sum ever equals the identity point <code>O</code>, it contributes the neutral factor <code>1</code> and must be skipped before calling pairing APIs that reject identity inputs.</p>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_keyset_v3_ids_0x02_and_nut13_v3_derivation">Keyset v3 IDs (<code>0x02</code>) and <code>NUT&#8209;13</code> v3 Derivation</h3>
+<div class="paragraph">
+<p>Keyset versions are zero-indexed on the wire: <code>0x00</code> is v1, <code>0x01</code> is v2, and <strong><code>0x02</code> is v3</strong>—so every v3 keyset ID starts with <code>"02"</code>, not <code>"03"</code>.
+Because text delimiters like <code>|</code> in v2 keyset IDs risk ambiguity, draft <code>NUT-02</code> replaces them with a <strong>length-framed binary preimage</strong> where <code>len32(x) = u32_BE(len(x)) || x</code> (<a href="#fig_ch12_keyset_id">NUT-02 Keyset v3 (0x02) length-framed binary preimage</a>):</p>
+</div>
+<div id="fig_ch12_keyset_id" class="imageblock">
+<div class="content">
+<img src="/book/images/ch12-v3-keyset-id-preimage.svg" alt="NUT-02 Keyset v3 length-framed binary preimage" width="100%">
+</div>
+<div class="title">Figure 2. NUT-02 Keyset v3 (0x02) length-framed binary preimage</div>
+</div>
+<div class="paragraph">
+<p>Three rules govern the preimage:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><strong>Numeric amount sorting:</strong> Amounts <code>MUST</code> be sorted numerically ascending (<code>1, 2, 4, 8, 16</code>), never lexicographically (<code>"16"</code> before <code>"2"</code>).</p>
+</li>
+<li>
+<p><strong>Minimal big-endian integers and strict units:</strong> <code>minimal_be(n)</code> encodes <code>n</code> in the fewest big-endian bytes with no leading zeros (<code>0</code> encodes as empty bytes, so <code>input_fee_ppk = 0</code> appears as <code>00 00 00 00</code>). The <code>unit</code> string <code>MUST</code> match <code>[a-z0-9_-]+</code>.</p>
+</li>
+<li>
+<p><strong><code>final_expiry</code> is intentionally omitted:</strong> Unlike v2 keyset IDs (<a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">[ch05_keysets_and_mints]</a>), v3 omits <code>final_expiry</code> from the preimage. Operators can set or extend expiry dates without rotating the keyset ID, at the trade-off that wallets must re-fetch keyset metadata to observe expiry updates.</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>Draft <code>NUT-13</code> (<code>13.md</code> in <code>nuts#443</code>) also updates deterministic recovery for v3 using <code>HMAC-SHA256</code> keyed with the 64-byte BIP-39 seed and incrementing <code>attempt</code> until the digest passes rejection sampling (<code>u64_BE</code> is an 8-byte big-endian counter, and <code>suffix</code> is empty unless noted):</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="text">message_v3 = "Cashu_KDF_HMAC_SHA256"
+             || u32_BE(len(scope)) || scope
+             || u64_BE(counter)
+             || type_byte || u32_BE(attempt) || suffix</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p><code>13.md</code> defines five derivation slots: four <strong>keyset-scoped</strong> slots (<code>scope</code> = 33-byte v3 keyset ID)—<code>0x00</code> internal <code>secp256k1</code> private key, <code>0x01</code> BLS blinding factor <code>r</code> (rejection-sampled in <code>[1, BLS_FR_ORDER)</code>), <code>0x02</code> NUMS offset, and <code>0x03</code> self-owned spending-script leaf key (<code>suffix = u32_BE(leaf_index)</code>, <a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">[ch13_v3_nutroot_and_blinding]</a>)—plus one <strong>mint-scoped</strong> slot <code>0x04</code> (<code>scope</code> = 33-byte <code>NUT-06</code> mint identity key on a separate quote counter) for <code>0x12</code> mint-quote lock keys.</p>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_canonical_tlv_transaction_transcripts">Canonical TLV Transaction Transcripts</h3>
+<div class="paragraph">
+<p>In <a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">[ch09_spending_conditions]</a>, <code>NUT-11</code> <code>SIG_ALL</code> bound a swap or melt together by gluing text fields—and only when a proof opted into <code>SIG_ALL</code>.
+In draft v3, <strong>every v3 input—even a plain bearer coin—requires a BIP-340 Schnorr witness</strong> signed over a per-input digest derived from one <strong>canonical binary TLV transaction transcript</strong> (<a href="#fig_ch12_tlv_transcript">Canonical binary TLV transaction transcript and per-input digest construction</a>).</p>
+</div>
+<div class="paragraph">
+<p>Each <strong>TLV record</strong> is a 1-byte <code>type</code>, a 2-byte big-endian <code>length</code> (<code>0..=65535</code>), and <code>length</code> bytes of <code>value</code> (so <code>amount = 4</code> under tag <code>01</code> encodes as <code>01 00 01 04</code>).
+<strong>Containers</strong> are outer TLV records holding inner field TLVs in strictly ascending tag order; top-level containers are sorted stably by ascending container type (preserving request order within each type).</p>
+</div>
+<div id="fig_ch12_tlv_transcript" class="imageblock">
+<div class="content">
+<img src="/book/images/ch12-tlv-transaction-transcript.svg" alt="Canonical binary TLV transaction transcript and per-input digest" width="100%">
+</div>
+<div class="title">Figure 3. Canonical binary TLV transaction transcript and per-input digest construction</div>
+</div>
+<div class="paragraph">
+<p>The high nibble of each container type identifies its section (<code>0x1_</code> inputs, <code>0x2_</code> outputs, <code>0xF_</code> containers outside transactions such as authorized requests):</p>
+</div>
+<table class="tableblock frame-all grid-all stretch">
+<colgroup>
+<col style="width: 14.2857%;">
+<col style="width: 28.5714%;">
+<col style="width: 57.1429%;">
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">Type</th>
+<th class="tableblock halign-left valign-top">Container</th>
+<th class="tableblock halign-left valign-top">Canonical Fields (strictly ascending tags)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>0x11</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Proof input</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>01</code> amount, <code>02</code> keyset ID (raw bytes for any even-length hex ID; UTF-8 bytes otherwise), <code>03</code> <code>Y</code> (48 B v3 / 33 B pre-v3), <code>04</code> <code>C</code> (48 B / 33 B)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>0x12</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Mint quote input</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>01</code> amount requested in this draw, <code>02</code> quote ID (UTF-8), <code>03</code> 33-byte lock key, <code>04</code> <code>amount_issued</code> (always present, even if <code>0</code>)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>0x21</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Blinded output</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>01</code> amount, <code>02</code> keyset ID (same encoding as <code>0x11</code>), <code>03</code> <code>SHA256(B_)</code> (hash of compressed <code>B_</code>)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>0x22</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Melt quote output</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>01</code> amount (<code>quote.amount + fee_reserve</code>), <code>02</code> quote ID (UTF-8), <code>03</code> <code>fee_index</code> (present whenever <code>fee_options</code> is offered on the quote, including <code>03 00 00</code> for index <code>0</code>; omitted when no <code>fee_options</code> exist)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>0xF1</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Authorized request</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>01</code> uppercase ASCII HTTP method, <code>02</code> endpoint path relative to the mint URL plus query string as sent (e.g., <code>/v1/swap</code>), <code>03</code> <code>SHA256(body)</code> over the decoded body after removing HTTP content-coding (binds a v3 <code>NUT-22</code> BAT; forbidden inside transactions)</p></td>
+</tr>
+</tbody>
+</table>
+<div class="paragraph">
+<p>Including <code>03 fee_index</code> in <code>0x22</code> is critical when a melt quote offers multiple <code>fee_options</code> with identical <code>fee_reserve</code> values (for example, <code>fee_index = 0</code> for 1-block target vs. <code>fee_index = 1</code> for 6-block target, both reserving <code>3</code> sats): committing <code>03 00 00</code> vs. <code>03 00 01 01</code> guarantees distinct transcript bytes (and distinct SHA-256 digests under collision resistance).</p>
+</div>
+<div class="paragraph">
+<p>Three validity rules apply to every transaction transcript:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><strong>No raw secrets:</strong> Proof inputs commit <code>Y = hash_to_curve_G1(secret)</code> (or <code>hash_to_curve</code> for pre-v3) rather than the raw secret string, and blinded outputs commit <code>SHA256(B_)</code>.</p>
+</li>
+<li>
+<p><strong>Non-empty sides:</strong> Every transaction requires at least one input container (<code>0x11</code>/<code>0x12</code>) and at least one output container (<code>0x21</code>/<code>0x22</code>).</p>
+</li>
+<li>
+<p><strong>No duplicates:</strong> <code>nuts#443</code> <code>00.md</code> forbids duplicate proof <code>Y</code> values and duplicate mint quote IDs; stricter implementations (including CDK&#8217;s <code>origin/nutroot-v3</code> branch and our PoC below) also reject duplicate output <code>B_</code> values and duplicate melt quote IDs.</p>
+</li>
+</ul>
+</div>
+<div class="sect3">
+<h4 id="_per_input_digests_cashu_transactioninput">Per-Input Digests (<code>Cashu_TransactionInput</code>)</h4>
+<div class="paragraph">
+<p>Once the canonical TLV byte stream is assembled, wallet and Mint derive a unique per-input digest using a <strong>BIP-340 tagged hash</strong> <code>tagged_hash(tag, msg) = SHA256(SHA256(tag) || SHA256(tag) || msg)</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="text">transaction_digest = SHA256(transcript)
+input_id           = SHA256(full container record: type || len || body)
+input_digest       = tagged_hash("Cashu_TransactionInput",
+                                 transaction_digest || input_id)</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>(Similarly, a <code>0xF1</code> request-bound v3 BAT signs <code>tagged_hash("Cashu_AuthorizedRequest", SHA256(request_transcript))</code>.)</p>
+</div>
+<div class="paragraph">
+<p>Mixing <code>input_id</code> into <code>input_digest</code> stops a signature produced for Input 0 from being replayed onto Input 1 when both inputs share a signer key (such as a co-signer key in a multi-party package), while <code>transaction_digest</code> locks every committed output and quote.
+Before signing, an offline signer must receive and parse the full transcript, verify the intended input container is present, inspect the outputs and quote terms, and derive <code>input_digest</code> locally.
+Mixed-generation swaps and melts remain valid during migration (each input follows its own generation&#8217;s rules), except legacy <code>NUT-11</code> <code>SIG_ALL</code> inputs cannot mix with v3 inputs.</p>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_contributor_map_keysets_v3_bls12_381_and_tlv_transcripts">Contributor Map: Keysets v3, BLS12-381, and TLV Transcripts</h3>
+<div class="paragraph">
+<p>Use the map below to navigate Keysets v3 across the four repositories (noting which repos have v3 on their default branch vs. unmerged feature branches):</p>
+</div>
+<table id="tbl_ch12_contributor_map" class="tableblock frame-all grid-all stretch">
+<caption class="title">Table 1. Where to find Keysets v3, BLS12-381, and TLV transcripts across Cashu repositories</caption>
+<colgroup>
+<col style="width: 28.5714%;">
+<col style="width: 71.4286%;">
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">Concept</th>
+<th class="tableblock halign-left valign-top">Draft &amp; Reference Implementations</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">BLS12-381 &amp; batch verify</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><strong><code>cashu-ts</code> (<code>main</code> / <code>origin/main</code>):</strong> <code>src/crypto/curve_bls.ts</code>, <code>src/crypto/curves.ts</code><br>
+<strong><code>cdk</code>:</strong> <code>crates/cashu/src/nuts/nut02.rs</code> (<code>main</code> is v1/v2 only; BLS lives on unmerged <code>origin/nutroot-v3</code>)<br>
+<strong><code>nutshell</code>:</strong> <code>cashu/mint/keysets.py</code> (<code>main</code> is v1/v2 only; BLS lives on unmerged <code>origin/feature/bls12-381-v3-keyset</code>)<br>
+<strong><code>coco</code>:</strong> <code>packages/core/tokens/TokenDecoding.ts</code> (imports <code>isBlsKeyset</code> to filter/reject v3 on <code>master</code>; no v3 support yet)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-02</code> v3 (<code>0x02</code>) IDs &amp; <code>NUT-13</code> v3</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><strong><code>cashu-ts</code> (<code>main</code> / <code>origin/main</code>):</strong> <code>src/utils/core.ts</code>, <code>src/crypto/NUT13.ts</code><br>
+<strong><code>cdk</code> / <code>nutshell</code>:</strong> unmerged <code>origin/nutroot-v3</code> and <code>origin/feature/bls12-381-v3-keyset</code> branches</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Canonical TLV transcripts &amp; vectors</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><strong><code>cashu-ts</code> (<code>main</code> / <code>origin/main</code>):</strong> <code>src/crypto/transcript.ts</code>, <code>test/vectors/nutroot-v3.json</code><br>
+<strong><code>cdk</code> / <code>nutshell</code>:</strong> unmerged <code>origin/nutroot-v3</code> and <code>origin/feature/bls12-381-v3-keyset</code> branches</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="sect2">
+<h3 id="_minimal_proof_of_concept_real_v3_keyset_ids_canonical_tlv_transcripts">Minimal Proof of Concept: Real v3 Keyset IDs &amp; Canonical TLV Transcripts</h3>
+<div class="paragraph">
+<p>Both PoCs are standalone library modules implementing real <code>0x02</code> Keyset IDs and canonical TLV encoders (<code>0x11</code>, <code>0x12</code>, <code>0x21</code>, <code>0x22</code> with <code>03 fee_index</code>, and <code>0xF1</code>) with zero external dependencies in TypeScript (reusing the pure-TS <code>sha256</code> from <code>./curve.js</code>) and only the existing <code>sha2</code> and <code>hex</code> crates in Rust—without pulling in a 381-bit pairing library.
+Both are pinned byte-for-byte against <code>nutroot-v3.json</code> (<code>sat</code>/<code>auth</code> <code>0x02</code> keyset IDs, the 301-byte swap transcript, the <code>0x12</code> mint vector, and both equal-reserve <code>melt_fee_options</code> vectors) and the official <code>NUT-22</code> <code>tests/22-tests.md</code> <code>0xF1</code> vectors.</p>
+</div>
+<div class="sect3">
+<h4 id="_rust_mint_v3_keyset_ids_tlv_transcripts">Rust Mint: v3 Keyset IDs &amp; TLV Transcripts</h4>
+<div class="listingblock">
+<div class="title">rust-mint-poc/src/v3_transcript.rs</div>
+<div class="content">
+<pre class="rouge highlight"><code data-lang="rust"><span class="k">use</span> <span class="nn">std</span><span class="p">::</span><span class="nn">collections</span><span class="p">::{</span><span class="n">BTreeMap</span><span class="p">,</span> <span class="n">HashSet</span><span class="p">};</span>
+
+<span class="k">use</span> <span class="nn">sha2</span><span class="p">::{</span><span class="n">Digest</span><span class="p">,</span> <span class="n">Sha256</span><span class="p">};</span>
+
+<span class="nd">#[derive(Debug,</span> <span class="nd">Clone,</span> <span class="nd">PartialEq,</span> <span class="nd">Eq)]</span>
+<span class="k">pub</span> <span class="k">enum</span> <span class="n">V3Error</span> <span class="p">{</span>
+    <span class="nf">InvalidUnit</span><span class="p">(</span><span class="nb">String</span><span class="p">),</span>
+    <span class="nf">InvalidHex</span><span class="p">(</span><span class="nb">String</span><span class="p">),</span>
+    <span class="nf">InvalidMethod</span><span class="p">(</span><span class="nb">String</span><span class="p">),</span>
+    <span class="n">InvalidLength</span> <span class="p">{</span> <span class="n">expected</span><span class="p">:</span> <span class="nb">usize</span><span class="p">,</span> <span class="n">got</span><span class="p">:</span> <span class="nb">usize</span> <span class="p">},</span>
+    <span class="nf">EmptySection</span><span class="p">(</span><span class="o">&amp;</span><span class="k">'static</span> <span class="nb">str</span><span class="p">),</span>
+    <span class="nf">EmptyField</span><span class="p">(</span><span class="o">&amp;</span><span class="k">'static</span> <span class="nb">str</span><span class="p">),</span>
+    <span class="nf">DuplicateEntry</span><span class="p">(</span><span class="o">&amp;</span><span class="k">'static</span> <span class="nb">str</span><span class="p">),</span>
+    <span class="nf">TlvTooLarge</span><span class="p">(</span><span class="nb">usize</span><span class="p">),</span>
+    <span class="n">MalformedTranscript</span><span class="p">,</span>
+    <span class="n">ContainerNotInTranscript</span><span class="p">,</span>
+<span class="p">}</span>
+
+<span class="cd">/// Minimal big-endian integer encoding (0 -&gt; empty slice, no leading zeros).</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">minimal_be</span><span class="p">(</span><span class="n">value</span><span class="p">:</span> <span class="nb">u64</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">u8</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">if</span> <span class="n">value</span> <span class="o">==</span> <span class="mi">0</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nn">Vec</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="n">bytes</span> <span class="o">=</span> <span class="n">value</span><span class="nf">.to_be_bytes</span><span class="p">();</span>
+    <span class="k">let</span> <span class="n">first_nz</span> <span class="o">=</span> <span class="n">bytes</span><span class="nf">.iter</span><span class="p">()</span><span class="nf">.position</span><span class="p">(|</span><span class="o">&amp;</span><span class="n">b</span><span class="p">|</span> <span class="n">b</span> <span class="o">!=</span> <span class="mi">0</span><span class="p">)</span><span class="nf">.unwrap_or</span><span class="p">(</span><span class="mi">8</span><span class="p">);</span>
+    <span class="n">bytes</span><span class="p">[</span><span class="n">first_nz</span><span class="o">..</span><span class="p">]</span><span class="nf">.to_vec</span><span class="p">()</span>
+<span class="p">}</span>
+
+<span class="k">fn</span> <span class="nf">push_len32</span><span class="p">(</span><span class="n">buf</span><span class="p">:</span> <span class="o">&amp;</span><span class="k">mut</span> <span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">u8</span><span class="o">&gt;</span><span class="p">,</span> <span class="n">data</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">])</span> <span class="p">{</span>
+    <span class="n">buf</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="p">(</span><span class="n">data</span><span class="nf">.len</span><span class="p">()</span> <span class="k">as</span> <span class="nb">u32</span><span class="p">)</span><span class="nf">.to_be_bytes</span><span class="p">());</span>
+    <span class="n">buf</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="n">data</span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="cd">/// Strict lowercase hex decoder (rejects uppercase A-F and odd lengths).</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">decode_lowercase_hex</span><span class="p">(</span><span class="n">s</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">u8</span><span class="o">&gt;</span><span class="p">,</span> <span class="n">V3Error</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">if</span> <span class="n">s</span><span class="nf">.len</span><span class="p">()</span> <span class="o">%</span> <span class="mi">2</span> <span class="o">!=</span> <span class="mi">0</span>
+        <span class="p">||</span> <span class="o">!</span><span class="n">s</span><span class="nf">.bytes</span><span class="p">()</span><span class="nf">.all</span><span class="p">(|</span><span class="n">b</span><span class="p">|</span> <span class="nd">matches!</span><span class="p">(</span><span class="n">b</span><span class="p">,</span> <span class="sc">b'0'</span><span class="o">..=</span><span class="sc">b'9'</span> <span class="p">|</span> <span class="sc">b'a'</span><span class="o">..=</span><span class="sc">b'f'</span><span class="p">))</span>
+    <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">V3Error</span><span class="p">::</span><span class="nf">InvalidHex</span><span class="p">(</span><span class="n">s</span><span class="nf">.to_string</span><span class="p">()));</span>
+    <span class="p">}</span>
+    <span class="nn">hex</span><span class="p">::</span><span class="nf">decode</span><span class="p">(</span><span class="n">s</span><span class="p">)</span><span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">V3Error</span><span class="p">::</span><span class="nf">InvalidHex</span><span class="p">(</span><span class="n">s</span><span class="nf">.to_string</span><span class="p">()))</span>
+<span class="p">}</span>
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">tagged_hash</span><span class="p">(</span><span class="n">tag</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">,</span> <span class="n">msg</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">])</span> <span class="k">-&gt;</span> <span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">]</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="n">tag_hash</span> <span class="o">=</span> <span class="nn">Sha256</span><span class="p">::</span><span class="nf">digest</span><span class="p">(</span><span class="n">tag</span><span class="nf">.as_bytes</span><span class="p">());</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">h</span> <span class="o">=</span> <span class="nn">Sha256</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="n">h</span><span class="nf">.update</span><span class="p">(</span><span class="n">tag_hash</span><span class="p">);</span>
+    <span class="n">h</span><span class="nf">.update</span><span class="p">(</span><span class="n">tag_hash</span><span class="p">);</span>
+    <span class="n">h</span><span class="nf">.update</span><span class="p">(</span><span class="n">msg</span><span class="p">);</span>
+    <span class="n">h</span><span class="nf">.finalize</span><span class="p">()</span><span class="nf">.into</span><span class="p">()</span>
+<span class="p">}</span>
+
+<span class="cd">/// Draft NUT-02 Keyset v3 (`0x02`) ID: `len32` preimage, no `final_expiry`.</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">derive_keyset_id_v3</span><span class="p">(</span>
+    <span class="n">keys</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">BTreeMap</span><span class="o">&lt;</span><span class="nb">u64</span><span class="p">,</span> <span class="nb">String</span><span class="o">&gt;</span><span class="p">,</span>
+    <span class="n">unit</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">,</span>
+    <span class="n">input_fee_ppk</span><span class="p">:</span> <span class="nb">u64</span><span class="p">,</span>
+<span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="nb">String</span><span class="p">,</span> <span class="n">V3Error</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">if</span> <span class="n">unit</span><span class="nf">.is_empty</span><span class="p">()</span>
+        <span class="p">||</span> <span class="o">!</span><span class="n">unit</span>
+            <span class="nf">.bytes</span><span class="p">()</span>
+            <span class="nf">.all</span><span class="p">(|</span><span class="n">b</span><span class="p">|</span> <span class="nd">matches!</span><span class="p">(</span><span class="n">b</span><span class="p">,</span> <span class="sc">b'a'</span><span class="o">..=</span><span class="sc">b'z'</span> <span class="p">|</span> <span class="sc">b'0'</span><span class="o">..=</span><span class="sc">b'9'</span> <span class="p">|</span> <span class="sc">b'_'</span> <span class="p">|</span> <span class="sc">b'-'</span><span class="p">))</span>
+    <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">V3Error</span><span class="p">::</span><span class="nf">InvalidUnit</span><span class="p">(</span><span class="n">unit</span><span class="nf">.to_string</span><span class="p">()));</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">keys_bytes</span> <span class="o">=</span> <span class="nn">Vec</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="k">for</span> <span class="p">(</span><span class="o">&amp;</span><span class="n">amount</span><span class="p">,</span> <span class="n">pk_hex</span><span class="p">)</span> <span class="k">in</span> <span class="n">keys</span> <span class="p">{</span>
+        <span class="k">let</span> <span class="n">pk_bytes</span> <span class="o">=</span> <span class="nf">decode_lowercase_hex</span><span class="p">(</span><span class="n">pk_hex</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+        <span class="k">if</span> <span class="n">pk_bytes</span><span class="nf">.len</span><span class="p">()</span> <span class="o">!=</span> <span class="mi">96</span> <span class="p">{</span>
+            <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">V3Error</span><span class="p">::</span><span class="n">InvalidLength</span> <span class="p">{</span>
+                <span class="n">expected</span><span class="p">:</span> <span class="mi">96</span><span class="p">,</span>
+                <span class="n">got</span><span class="p">:</span> <span class="n">pk_bytes</span><span class="nf">.len</span><span class="p">(),</span>
+            <span class="p">});</span>
+        <span class="p">}</span>
+        <span class="nf">push_len32</span><span class="p">(</span><span class="o">&amp;</span><span class="k">mut</span> <span class="n">keys_bytes</span><span class="p">,</span> <span class="o">&amp;</span><span class="nf">minimal_be</span><span class="p">(</span><span class="n">amount</span><span class="p">));</span>
+        <span class="nf">push_len32</span><span class="p">(</span><span class="o">&amp;</span><span class="k">mut</span> <span class="n">keys_bytes</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">pk_bytes</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">preimage</span> <span class="o">=</span> <span class="nn">Vec</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="nf">push_len32</span><span class="p">(</span><span class="o">&amp;</span><span class="k">mut</span> <span class="n">preimage</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">keys_bytes</span><span class="p">);</span>
+    <span class="nf">push_len32</span><span class="p">(</span><span class="o">&amp;</span><span class="k">mut</span> <span class="n">preimage</span><span class="p">,</span> <span class="n">unit</span><span class="nf">.as_bytes</span><span class="p">());</span>
+    <span class="nf">push_len32</span><span class="p">(</span><span class="o">&amp;</span><span class="k">mut</span> <span class="n">preimage</span><span class="p">,</span> <span class="o">&amp;</span><span class="nf">minimal_be</span><span class="p">(</span><span class="n">input_fee_ppk</span><span class="p">));</span>
+    <span class="nf">Ok</span><span class="p">(</span><span class="nd">format!</span><span class="p">(</span><span class="s">"02{}"</span><span class="p">,</span> <span class="nn">hex</span><span class="p">::</span><span class="nf">encode</span><span class="p">(</span><span class="nn">Sha256</span><span class="p">::</span><span class="nf">digest</span><span class="p">(</span><span class="o">&amp;</span><span class="n">preimage</span><span class="p">))))</span> // <b class="conum">(1)</b>
+<span class="p">}</span>
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">tlv_record</span><span class="p">(</span><span class="n">tag</span><span class="p">:</span> <span class="nb">u8</span><span class="p">,</span> <span class="n">value</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">])</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">u8</span><span class="o">&gt;</span><span class="p">,</span> <span class="n">V3Error</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">if</span> <span class="n">value</span><span class="nf">.len</span><span class="p">()</span> <span class="o">&gt;</span> <span class="nn">u16</span><span class="p">::</span><span class="n">MAX</span> <span class="k">as</span> <span class="nb">usize</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">V3Error</span><span class="p">::</span><span class="nf">TlvTooLarge</span><span class="p">(</span><span class="n">value</span><span class="nf">.len</span><span class="p">()));</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">out</span> <span class="o">=</span> <span class="nn">Vec</span><span class="p">::</span><span class="nf">with_capacity</span><span class="p">(</span><span class="mi">3</span> <span class="o">+</span> <span class="n">value</span><span class="nf">.len</span><span class="p">());</span>
+    <span class="n">out</span><span class="nf">.push</span><span class="p">(</span><span class="n">tag</span><span class="p">);</span>
+    <span class="n">out</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="p">(</span><span class="n">value</span><span class="nf">.len</span><span class="p">()</span> <span class="k">as</span> <span class="nb">u16</span><span class="p">)</span><span class="nf">.to_be_bytes</span><span class="p">());</span>
+    <span class="n">out</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="n">value</span><span class="p">);</span>
+    <span class="nf">Ok</span><span class="p">(</span><span class="n">out</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="k">fn</span> <span class="nf">encode_keyset_id_bytes</span><span class="p">(</span><span class="n">id</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">u8</span><span class="o">&gt;</span><span class="p">,</span> <span class="n">V3Error</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">if</span> <span class="n">id</span><span class="nf">.is_empty</span><span class="p">()</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">V3Error</span><span class="p">::</span><span class="nf">InvalidHex</span><span class="p">(</span><span class="s">"empty keyset_id"</span><span class="nf">.into</span><span class="p">()));</span>
+    <span class="p">}</span>
+    <span class="k">if</span> <span class="n">id</span><span class="nf">.len</span><span class="p">()</span> <span class="o">%</span> <span class="mi">2</span> <span class="o">==</span> <span class="mi">0</span> <span class="o">&amp;&amp;</span> <span class="n">id</span><span class="nf">.bytes</span><span class="p">()</span><span class="nf">.all</span><span class="p">(|</span><span class="n">b</span><span class="p">|</span> <span class="n">b</span><span class="nf">.is_ascii_hexdigit</span><span class="p">())</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nn">hex</span><span class="p">::</span><span class="nf">decode</span><span class="p">(</span><span class="n">id</span><span class="p">)</span><span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">V3Error</span><span class="p">::</span><span class="nf">InvalidHex</span><span class="p">(</span><span class="n">id</span><span class="nf">.into</span><span class="p">()));</span>
+    <span class="p">}</span>
+    <span class="nf">Ok</span><span class="p">(</span><span class="n">id</span><span class="nf">.as_bytes</span><span class="p">()</span><span class="nf">.to_vec</span><span class="p">())</span>
+<span class="p">}</span>
+
+<span class="k">fn</span> <span class="nf">expected_point_len</span><span class="p">(</span><span class="n">keyset_id</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">usize</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="n">is_v3_len</span> <span class="o">=</span> <span class="n">keyset_id</span><span class="nf">.len</span><span class="p">()</span> <span class="o">==</span> <span class="mi">16</span> <span class="p">||</span> <span class="n">keyset_id</span><span class="nf">.len</span><span class="p">()</span> <span class="o">==</span> <span class="mi">66</span><span class="p">;</span>
+    <span class="k">if</span> <span class="n">keyset_id</span><span class="nf">.starts_with</span><span class="p">(</span><span class="s">"02"</span><span class="p">)</span> <span class="o">&amp;&amp;</span> <span class="n">is_v3_len</span> <span class="p">{</span>
+        <span class="mi">48</span>
+    <span class="p">}</span> <span class="k">else</span> <span class="p">{</span>
+        <span class="mi">33</span>
+    <span class="p">}</span>
+<span class="p">}</span>
+
+<span class="nd">#[derive(Debug,</span> <span class="nd">Clone)]</span>
+<span class="k">pub</span> <span class="k">struct</span> <span class="n">ProofInput</span> <span class="p">{</span>
+    <span class="k">pub</span> <span class="n">amount</span><span class="p">:</span> <span class="nb">u64</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">keyset_id</span><span class="p">:</span> <span class="nb">String</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">y_hex</span><span class="p">:</span> <span class="nb">String</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">c_hex</span><span class="p">:</span> <span class="nb">String</span><span class="p">,</span>
+<span class="p">}</span>
+
+<span class="nd">#[derive(Debug,</span> <span class="nd">Clone)]</span>
+<span class="k">pub</span> <span class="k">struct</span> <span class="n">MintQuoteInput</span> <span class="p">{</span>
+    <span class="k">pub</span> <span class="n">amount</span><span class="p">:</span> <span class="nb">u64</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">quote_id</span><span class="p">:</span> <span class="nb">String</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">pubkey_hex</span><span class="p">:</span> <span class="nb">String</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">amount_issued</span><span class="p">:</span> <span class="nb">u64</span><span class="p">,</span>
+<span class="p">}</span>
+
+<span class="nd">#[derive(Debug,</span> <span class="nd">Clone)]</span>
+<span class="k">pub</span> <span class="k">struct</span> <span class="n">BlindedOutput</span> <span class="p">{</span>
+    <span class="k">pub</span> <span class="n">amount</span><span class="p">:</span> <span class="nb">u64</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">keyset_id</span><span class="p">:</span> <span class="nb">String</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">b_hex</span><span class="p">:</span> <span class="nb">String</span><span class="p">,</span>
+<span class="p">}</span>
+
+<span class="nd">#[derive(Debug,</span> <span class="nd">Clone)]</span>
+<span class="k">pub</span> <span class="k">struct</span> <span class="n">MeltQuoteOutput</span> <span class="p">{</span>
+    <span class="k">pub</span> <span class="n">amount</span><span class="p">:</span> <span class="nb">u64</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">quote_id</span><span class="p">:</span> <span class="nb">String</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">fee_index</span><span class="p">:</span> <span class="nb">Option</span><span class="o">&lt;</span><span class="nb">u64</span><span class="o">&gt;</span><span class="p">,</span>
+<span class="p">}</span>
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">encode_proof_input</span><span class="p">(</span><span class="n">inp</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">ProofInput</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">u8</span><span class="o">&gt;</span><span class="p">,</span> <span class="n">V3Error</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="n">ks</span> <span class="o">=</span> <span class="nf">encode_keyset_id_bytes</span><span class="p">(</span><span class="o">&amp;</span><span class="n">inp</span><span class="py">.keyset_id</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="k">let</span> <span class="n">exp</span> <span class="o">=</span> <span class="nf">expected_point_len</span><span class="p">(</span><span class="o">&amp;</span><span class="n">inp</span><span class="py">.keyset_id</span><span class="p">);</span>
+    <span class="k">let</span> <span class="n">y</span> <span class="o">=</span> <span class="nf">decode_lowercase_hex</span><span class="p">(</span><span class="o">&amp;</span><span class="n">inp</span><span class="py">.y_hex</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="k">let</span> <span class="n">c</span> <span class="o">=</span> <span class="nf">decode_lowercase_hex</span><span class="p">(</span><span class="o">&amp;</span><span class="n">inp</span><span class="py">.c_hex</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="k">if</span> <span class="n">y</span><span class="nf">.len</span><span class="p">()</span> <span class="o">!=</span> <span class="n">exp</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">V3Error</span><span class="p">::</span><span class="n">InvalidLength</span> <span class="p">{</span> <span class="n">expected</span><span class="p">:</span> <span class="n">exp</span><span class="p">,</span> <span class="n">got</span><span class="p">:</span> <span class="n">y</span><span class="nf">.len</span><span class="p">()</span> <span class="p">});</span>
+    <span class="p">}</span>
+    <span class="k">if</span> <span class="n">c</span><span class="nf">.len</span><span class="p">()</span> <span class="o">!=</span> <span class="n">exp</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">V3Error</span><span class="p">::</span><span class="n">InvalidLength</span> <span class="p">{</span> <span class="n">expected</span><span class="p">:</span> <span class="n">exp</span><span class="p">,</span> <span class="n">got</span><span class="p">:</span> <span class="n">c</span><span class="nf">.len</span><span class="p">()</span> <span class="p">});</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">body</span> <span class="o">=</span> <span class="nn">Vec</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="n">body</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="nf">tlv_record</span><span class="p">(</span><span class="mi">0x01</span><span class="p">,</span> <span class="o">&amp;</span><span class="nf">minimal_be</span><span class="p">(</span><span class="n">inp</span><span class="py">.amount</span><span class="p">))</span><span class="o">?</span><span class="p">);</span>
+    <span class="n">body</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="nf">tlv_record</span><span class="p">(</span><span class="mi">0x02</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">ks</span><span class="p">)</span><span class="o">?</span><span class="p">);</span>
+    <span class="n">body</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="nf">tlv_record</span><span class="p">(</span><span class="mi">0x03</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">y</span><span class="p">)</span><span class="o">?</span><span class="p">);</span>
+    <span class="n">body</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="nf">tlv_record</span><span class="p">(</span><span class="mi">0x04</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">c</span><span class="p">)</span><span class="o">?</span><span class="p">);</span>
+    <span class="nf">tlv_record</span><span class="p">(</span><span class="mi">0x11</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">body</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">encode_mint_quote_input</span><span class="p">(</span><span class="n">inp</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">MintQuoteInput</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">u8</span><span class="o">&gt;</span><span class="p">,</span> <span class="n">V3Error</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">if</span> <span class="n">inp</span><span class="py">.quote_id</span><span class="nf">.is_empty</span><span class="p">()</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">V3Error</span><span class="p">::</span><span class="nf">EmptyField</span><span class="p">(</span><span class="s">"quote_id"</span><span class="p">));</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="n">pk</span> <span class="o">=</span> <span class="nf">decode_lowercase_hex</span><span class="p">(</span><span class="o">&amp;</span><span class="n">inp</span><span class="py">.pubkey_hex</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="k">if</span> <span class="n">pk</span><span class="nf">.len</span><span class="p">()</span> <span class="o">!=</span> <span class="mi">33</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">V3Error</span><span class="p">::</span><span class="n">InvalidLength</span> <span class="p">{</span> <span class="n">expected</span><span class="p">:</span> <span class="mi">33</span><span class="p">,</span> <span class="n">got</span><span class="p">:</span> <span class="n">pk</span><span class="nf">.len</span><span class="p">()</span> <span class="p">});</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">body</span> <span class="o">=</span> <span class="nn">Vec</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="n">body</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="nf">tlv_record</span><span class="p">(</span><span class="mi">0x01</span><span class="p">,</span> <span class="o">&amp;</span><span class="nf">minimal_be</span><span class="p">(</span><span class="n">inp</span><span class="py">.amount</span><span class="p">))</span><span class="o">?</span><span class="p">);</span>
+    <span class="n">body</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="nf">tlv_record</span><span class="p">(</span><span class="mi">0x02</span><span class="p">,</span> <span class="n">inp</span><span class="py">.quote_id</span><span class="nf">.as_bytes</span><span class="p">())</span><span class="o">?</span><span class="p">);</span>
+    <span class="n">body</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="nf">tlv_record</span><span class="p">(</span><span class="mi">0x03</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">pk</span><span class="p">)</span><span class="o">?</span><span class="p">);</span>
+    <span class="n">body</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="nf">tlv_record</span><span class="p">(</span><span class="mi">0x04</span><span class="p">,</span> <span class="o">&amp;</span><span class="nf">minimal_be</span><span class="p">(</span><span class="n">inp</span><span class="py">.amount_issued</span><span class="p">))</span><span class="o">?</span><span class="p">);</span>
+    <span class="nf">tlv_record</span><span class="p">(</span><span class="mi">0x12</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">body</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">encode_blinded_output</span><span class="p">(</span><span class="n">out</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">BlindedOutput</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">u8</span><span class="o">&gt;</span><span class="p">,</span> <span class="n">V3Error</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="n">ks</span> <span class="o">=</span> <span class="nf">encode_keyset_id_bytes</span><span class="p">(</span><span class="o">&amp;</span><span class="n">out</span><span class="py">.keyset_id</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="k">let</span> <span class="n">exp</span> <span class="o">=</span> <span class="nf">expected_point_len</span><span class="p">(</span><span class="o">&amp;</span><span class="n">out</span><span class="py">.keyset_id</span><span class="p">);</span>
+    <span class="k">let</span> <span class="n">b</span> <span class="o">=</span> <span class="nf">decode_lowercase_hex</span><span class="p">(</span><span class="o">&amp;</span><span class="n">out</span><span class="py">.b_hex</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="k">if</span> <span class="n">b</span><span class="nf">.len</span><span class="p">()</span> <span class="o">!=</span> <span class="n">exp</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">V3Error</span><span class="p">::</span><span class="n">InvalidLength</span> <span class="p">{</span> <span class="n">expected</span><span class="p">:</span> <span class="n">exp</span><span class="p">,</span> <span class="n">got</span><span class="p">:</span> <span class="n">b</span><span class="nf">.len</span><span class="p">()</span> <span class="p">});</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="n">b_hash</span> <span class="o">=</span> <span class="nn">Sha256</span><span class="p">::</span><span class="nf">digest</span><span class="p">(</span><span class="o">&amp;</span><span class="n">b</span><span class="p">);</span> // <b class="conum">(2)</b>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">body</span> <span class="o">=</span> <span class="nn">Vec</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="n">body</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="nf">tlv_record</span><span class="p">(</span><span class="mi">0x01</span><span class="p">,</span> <span class="o">&amp;</span><span class="nf">minimal_be</span><span class="p">(</span><span class="n">out</span><span class="py">.amount</span><span class="p">))</span><span class="o">?</span><span class="p">);</span>
+    <span class="n">body</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="nf">tlv_record</span><span class="p">(</span><span class="mi">0x02</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">ks</span><span class="p">)</span><span class="o">?</span><span class="p">);</span>
+    <span class="n">body</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="nf">tlv_record</span><span class="p">(</span><span class="mi">0x03</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">b_hash</span><span class="p">)</span><span class="o">?</span><span class="p">);</span>
+    <span class="nf">tlv_record</span><span class="p">(</span><span class="mi">0x21</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">body</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">encode_melt_quote_output</span><span class="p">(</span><span class="n">out</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">MeltQuoteOutput</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">u8</span><span class="o">&gt;</span><span class="p">,</span> <span class="n">V3Error</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">if</span> <span class="n">out</span><span class="py">.quote_id</span><span class="nf">.is_empty</span><span class="p">()</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">V3Error</span><span class="p">::</span><span class="nf">EmptyField</span><span class="p">(</span><span class="s">"quote_id"</span><span class="p">));</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">body</span> <span class="o">=</span> <span class="nn">Vec</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="n">body</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="nf">tlv_record</span><span class="p">(</span><span class="mi">0x01</span><span class="p">,</span> <span class="o">&amp;</span><span class="nf">minimal_be</span><span class="p">(</span><span class="n">out</span><span class="py">.amount</span><span class="p">))</span><span class="o">?</span><span class="p">);</span>
+    <span class="n">body</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="nf">tlv_record</span><span class="p">(</span><span class="mi">0x02</span><span class="p">,</span> <span class="n">out</span><span class="py">.quote_id</span><span class="nf">.as_bytes</span><span class="p">())</span><span class="o">?</span><span class="p">);</span>
+    <span class="k">if</span> <span class="k">let</span> <span class="nf">Some</span><span class="p">(</span><span class="n">idx</span><span class="p">)</span> <span class="o">=</span> <span class="n">out</span><span class="py">.fee_index</span> <span class="p">{</span>
+        <span class="n">body</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="nf">tlv_record</span><span class="p">(</span><span class="mi">0x03</span><span class="p">,</span> <span class="o">&amp;</span><span class="nf">minimal_be</span><span class="p">(</span><span class="n">idx</span><span class="p">))</span><span class="o">?</span><span class="p">);</span> // <b class="conum">(3)</b>
+    <span class="p">}</span>
+    <span class="nf">tlv_record</span><span class="p">(</span><span class="mi">0x22</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">body</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="nd">#[derive(Debug,</span> <span class="nd">Clone)]</span>
+<span class="k">pub</span> <span class="k">struct</span> <span class="n">BuiltTranscript</span> <span class="p">{</span>
+    <span class="k">pub</span> <span class="n">bytes</span><span class="p">:</span> <span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">u8</span><span class="o">&gt;</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">digest</span><span class="p">:</span> <span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">],</span>
+    <span class="k">pub</span> <span class="n">input_containers</span><span class="p">:</span> <span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">u8</span><span class="o">&gt;&gt;</span><span class="p">,</span>
+<span class="p">}</span>
+
+<span class="cd">/// Assemble a canonical TLV transaction transcript (`0x11`, `0x12`, `0x21`, `0x22`).</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">build_transaction_transcript</span><span class="p">(</span>
+    <span class="n">proof_inputs</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="n">ProofInput</span><span class="p">],</span>
+    <span class="n">mint_inputs</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="n">MintQuoteInput</span><span class="p">],</span>
+    <span class="n">blinded_outputs</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="n">BlindedOutput</span><span class="p">],</span>
+    <span class="n">melt_outputs</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="n">MeltQuoteOutput</span><span class="p">],</span>
+<span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="n">BuiltTranscript</span><span class="p">,</span> <span class="n">V3Error</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">if</span> <span class="n">proof_inputs</span><span class="nf">.is_empty</span><span class="p">()</span> <span class="o">&amp;&amp;</span> <span class="n">mint_inputs</span><span class="nf">.is_empty</span><span class="p">()</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">V3Error</span><span class="p">::</span><span class="nf">EmptySection</span><span class="p">(</span><span class="s">"inputs"</span><span class="p">));</span>
+    <span class="p">}</span>
+    <span class="k">if</span> <span class="n">blinded_outputs</span><span class="nf">.is_empty</span><span class="p">()</span> <span class="o">&amp;&amp;</span> <span class="n">melt_outputs</span><span class="nf">.is_empty</span><span class="p">()</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">V3Error</span><span class="p">::</span><span class="nf">EmptySection</span><span class="p">(</span><span class="s">"outputs"</span><span class="p">));</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">bytes</span> <span class="o">=</span> <span class="nn">Vec</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">input_containers</span> <span class="o">=</span> <span class="nn">Vec</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">seen_y</span> <span class="o">=</span> <span class="nn">HashSet</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="k">for</span> <span class="n">p</span> <span class="k">in</span> <span class="n">proof_inputs</span> <span class="p">{</span>
+        <span class="k">if</span> <span class="o">!</span><span class="n">seen_y</span><span class="nf">.insert</span><span class="p">(</span><span class="n">p</span><span class="py">.y_hex</span><span class="nf">.as_str</span><span class="p">())</span> <span class="p">{</span>
+            <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">V3Error</span><span class="p">::</span><span class="nf">DuplicateEntry</span><span class="p">(</span><span class="s">"proof Y"</span><span class="p">));</span>
+        <span class="p">}</span>
+        <span class="k">let</span> <span class="n">rec</span> <span class="o">=</span> <span class="nf">encode_proof_input</span><span class="p">(</span><span class="n">p</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+        <span class="n">bytes</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="n">rec</span><span class="p">);</span>
+        <span class="n">input_containers</span><span class="nf">.push</span><span class="p">(</span><span class="n">rec</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">seen_mint</span> <span class="o">=</span> <span class="nn">HashSet</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="k">for</span> <span class="n">m</span> <span class="k">in</span> <span class="n">mint_inputs</span> <span class="p">{</span>
+        <span class="k">if</span> <span class="o">!</span><span class="n">seen_mint</span><span class="nf">.insert</span><span class="p">(</span><span class="n">m</span><span class="py">.quote_id</span><span class="nf">.as_str</span><span class="p">())</span> <span class="p">{</span>
+            <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">V3Error</span><span class="p">::</span><span class="nf">DuplicateEntry</span><span class="p">(</span><span class="s">"mint quote_id"</span><span class="p">));</span>
+        <span class="p">}</span>
+        <span class="k">let</span> <span class="n">rec</span> <span class="o">=</span> <span class="nf">encode_mint_quote_input</span><span class="p">(</span><span class="n">m</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+        <span class="n">bytes</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="n">rec</span><span class="p">);</span>
+        <span class="n">input_containers</span><span class="nf">.push</span><span class="p">(</span><span class="n">rec</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">seen_b</span> <span class="o">=</span> <span class="nn">HashSet</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="k">for</span> <span class="n">o</span> <span class="k">in</span> <span class="n">blinded_outputs</span> <span class="p">{</span>
+        <span class="k">if</span> <span class="o">!</span><span class="n">seen_b</span><span class="nf">.insert</span><span class="p">(</span><span class="n">o</span><span class="py">.b_hex</span><span class="nf">.as_str</span><span class="p">())</span> <span class="p">{</span>
+            <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">V3Error</span><span class="p">::</span><span class="nf">DuplicateEntry</span><span class="p">(</span><span class="s">"blinded output B_"</span><span class="p">));</span>
+        <span class="p">}</span>
+        <span class="n">bytes</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="nf">encode_blinded_output</span><span class="p">(</span><span class="n">o</span><span class="p">)</span><span class="o">?</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">seen_melt</span> <span class="o">=</span> <span class="nn">HashSet</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="k">for</span> <span class="n">q</span> <span class="k">in</span> <span class="n">melt_outputs</span> <span class="p">{</span>
+        <span class="k">if</span> <span class="o">!</span><span class="n">seen_melt</span><span class="nf">.insert</span><span class="p">(</span><span class="n">q</span><span class="py">.quote_id</span><span class="nf">.as_str</span><span class="p">())</span> <span class="p">{</span>
+            <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">V3Error</span><span class="p">::</span><span class="nf">DuplicateEntry</span><span class="p">(</span><span class="s">"melt quote_id"</span><span class="p">));</span>
+        <span class="p">}</span>
+        <span class="n">bytes</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="nf">encode_melt_quote_output</span><span class="p">(</span><span class="n">q</span><span class="p">)</span><span class="o">?</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="n">digest</span><span class="p">:</span> <span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">]</span> <span class="o">=</span> <span class="nn">Sha256</span><span class="p">::</span><span class="nf">digest</span><span class="p">(</span><span class="o">&amp;</span><span class="n">bytes</span><span class="p">)</span><span class="nf">.into</span><span class="p">();</span>
+    <span class="nf">Ok</span><span class="p">(</span><span class="n">BuiltTranscript</span> <span class="p">{</span>
+        <span class="n">bytes</span><span class="p">,</span>
+        <span class="n">digest</span><span class="p">,</span>
+        <span class="n">input_containers</span><span class="p">,</span>
+    <span class="p">})</span>
+<span class="p">}</span>
+
+<span class="cd">/// Parse top-level TLV containers and verify `input_container` belongs to a</span>
+<span class="cd">/// caller-validated canonical `transcript`.</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">compute_input_digest</span><span class="p">(</span>
+    <span class="n">transcript</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">],</span>
+    <span class="n">input_container</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">],</span>
+<span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="p">([</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">],</span> <span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">]),</span> <span class="n">V3Error</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">off</span> <span class="o">=</span> <span class="mi">0usize</span><span class="p">;</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">found</span> <span class="o">=</span> <span class="k">false</span><span class="p">;</span>
+    <span class="k">while</span> <span class="n">off</span> <span class="o">&lt;</span> <span class="n">transcript</span><span class="nf">.len</span><span class="p">()</span> <span class="p">{</span>
+        <span class="k">if</span> <span class="n">off</span> <span class="o">+</span> <span class="mi">3</span> <span class="o">&gt;</span> <span class="n">transcript</span><span class="nf">.len</span><span class="p">()</span> <span class="p">{</span>
+            <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">V3Error</span><span class="p">::</span><span class="n">MalformedTranscript</span><span class="p">);</span>
+        <span class="p">}</span>
+        <span class="k">let</span> <span class="n">tag</span> <span class="o">=</span> <span class="n">transcript</span><span class="p">[</span><span class="n">off</span><span class="p">];</span>
+        <span class="k">let</span> <span class="n">len_bytes</span> <span class="o">=</span> <span class="p">[</span><span class="n">transcript</span><span class="p">[</span><span class="n">off</span> <span class="o">+</span> <span class="mi">1</span><span class="p">],</span> <span class="n">transcript</span><span class="p">[</span><span class="n">off</span> <span class="o">+</span> <span class="mi">2</span><span class="p">]];</span>
+        <span class="k">let</span> <span class="n">len</span> <span class="o">=</span> <span class="nn">u16</span><span class="p">::</span><span class="nf">from_be_bytes</span><span class="p">(</span><span class="n">len_bytes</span><span class="p">)</span> <span class="k">as</span> <span class="nb">usize</span><span class="p">;</span>
+        <span class="k">let</span> <span class="n">end</span> <span class="o">=</span> <span class="n">off</span> <span class="o">+</span> <span class="mi">3</span> <span class="o">+</span> <span class="n">len</span><span class="p">;</span>
+        <span class="k">if</span> <span class="n">end</span> <span class="o">&gt;</span> <span class="n">transcript</span><span class="nf">.len</span><span class="p">()</span> <span class="p">{</span>
+            <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">V3Error</span><span class="p">::</span><span class="n">MalformedTranscript</span><span class="p">);</span>
+        <span class="p">}</span>
+        <span class="k">if</span> <span class="p">(</span><span class="n">tag</span> <span class="o">==</span> <span class="mi">0x11</span> <span class="p">||</span> <span class="n">tag</span> <span class="o">==</span> <span class="mi">0x12</span><span class="p">)</span> <span class="o">&amp;&amp;</span> <span class="o">&amp;</span><span class="n">transcript</span><span class="p">[</span><span class="n">off</span><span class="o">..</span><span class="n">end</span><span class="p">]</span> <span class="o">==</span> <span class="n">input_container</span> <span class="p">{</span>
+            <span class="n">found</span> <span class="o">=</span> <span class="k">true</span><span class="p">;</span>
+        <span class="p">}</span>
+        <span class="n">off</span> <span class="o">=</span> <span class="n">end</span><span class="p">;</span>
+    <span class="p">}</span>
+    <span class="k">if</span> <span class="o">!</span><span class="n">found</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">V3Error</span><span class="p">::</span><span class="n">ContainerNotInTranscript</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="n">tx_digest</span><span class="p">:</span> <span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">]</span> <span class="o">=</span> <span class="nn">Sha256</span><span class="p">::</span><span class="nf">digest</span><span class="p">(</span><span class="n">transcript</span><span class="p">)</span><span class="nf">.into</span><span class="p">();</span>
+    <span class="k">let</span> <span class="n">input_id</span><span class="p">:</span> <span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">]</span> <span class="o">=</span> <span class="nn">Sha256</span><span class="p">::</span><span class="nf">digest</span><span class="p">(</span><span class="n">input_container</span><span class="p">)</span><span class="nf">.into</span><span class="p">();</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">msg</span> <span class="o">=</span> <span class="p">[</span><span class="mi">0u8</span><span class="p">;</span> <span class="mi">64</span><span class="p">];</span>
+    <span class="n">msg</span><span class="p">[</span><span class="o">..</span><span class="mi">32</span><span class="p">]</span><span class="nf">.copy_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="n">tx_digest</span><span class="p">);</span>
+    <span class="n">msg</span><span class="p">[</span><span class="mi">32</span><span class="o">..</span><span class="p">]</span><span class="nf">.copy_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="n">input_id</span><span class="p">);</span>
+    <span class="nf">Ok</span><span class="p">((</span><span class="n">input_id</span><span class="p">,</span> <span class="nf">tagged_hash</span><span class="p">(</span><span class="s">"Cashu_TransactionInput"</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">msg</span><span class="p">)))</span>
+<span class="p">}</span>
+
+<span class="cd">/// Build a `0xF1` authorized-request digest for request-bound v3 BATs.</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">build_authorized_request_digest</span><span class="p">(</span>
+    <span class="n">method</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">,</span>
+    <span class="n">path_and_query</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">,</span>
+    <span class="n">body</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">],</span>
+<span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="p">([</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">],</span> <span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">u8</span><span class="o">&gt;</span><span class="p">),</span> <span class="n">V3Error</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">if</span> <span class="n">method</span><span class="nf">.is_empty</span><span class="p">()</span> <span class="p">||</span> <span class="o">!</span><span class="n">method</span><span class="nf">.bytes</span><span class="p">()</span><span class="nf">.all</span><span class="p">(|</span><span class="n">b</span><span class="p">|</span> <span class="n">b</span><span class="nf">.is_ascii_alphabetic</span><span class="p">())</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">V3Error</span><span class="p">::</span><span class="nf">InvalidMethod</span><span class="p">(</span><span class="n">method</span><span class="nf">.to_string</span><span class="p">()));</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="n">upper</span> <span class="o">=</span> <span class="n">method</span><span class="nf">.to_ascii_uppercase</span><span class="p">();</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">inner</span> <span class="o">=</span> <span class="nn">Vec</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="n">inner</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="nf">tlv_record</span><span class="p">(</span><span class="mi">0x01</span><span class="p">,</span> <span class="n">upper</span><span class="nf">.as_bytes</span><span class="p">())</span><span class="o">?</span><span class="p">);</span>
+    <span class="n">inner</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="nf">tlv_record</span><span class="p">(</span><span class="mi">0x02</span><span class="p">,</span> <span class="n">path_and_query</span><span class="nf">.as_bytes</span><span class="p">())</span><span class="o">?</span><span class="p">);</span>
+    <span class="n">inner</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="nf">tlv_record</span><span class="p">(</span><span class="mi">0x03</span><span class="p">,</span> <span class="o">&amp;</span><span class="nn">Sha256</span><span class="p">::</span><span class="nf">digest</span><span class="p">(</span><span class="n">body</span><span class="p">))</span><span class="o">?</span><span class="p">);</span>
+    <span class="k">let</span> <span class="n">rec</span> <span class="o">=</span> <span class="nf">tlv_record</span><span class="p">(</span><span class="mi">0xF1</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">inner</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="k">let</span> <span class="n">req_hash</span> <span class="o">=</span> <span class="nn">Sha256</span><span class="p">::</span><span class="nf">digest</span><span class="p">(</span><span class="o">&amp;</span><span class="n">rec</span><span class="p">);</span>
+    <span class="nf">Ok</span><span class="p">((</span><span class="nf">tagged_hash</span><span class="p">(</span><span class="s">"Cashu_AuthorizedRequest"</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">req_hash</span><span class="p">),</span> <span class="n">rec</span><span class="p">))</span>
+<span class="p">}</span></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<ol>
+<li>
+<p><code>derive_keyset_id_v3</code> prefixes <code>"02"</code> (<code>0x02</code> = v3), sorts amounts numerically via <code>BTreeMap</code>, and omits <code>final_expiry</code>.</p>
+</li>
+<li>
+<p>Blinded outputs commit <code>SHA256(B_)</code> (32 bytes) rather than raw <code>B_</code>.</p>
+</li>
+<li>
+<p><code>0x22</code> includes tag <code>03</code> (<code>fee_index</code>) whenever <code>fee_options</code> is present—encoding <code>fee_index = 0</code> as <code>03 00 00</code>.</p>
+</li>
+</ol>
+</div>
+<div class="listingblock">
+<div class="title">rust-mint-poc/src/lib.rs (appended Ch 12 v3 transcript module)</div>
+<div class="content">
+<pre class="rouge highlight"><code data-lang="rust"><span class="k">pub</span> <span class="k">mod</span> <span class="n">v3_transcript</span><span class="p">;</span></code></pre>
+</div>
+</div>
+</div>
+<div class="sect3">
+<h4 id="_typescript_wallet_zero_dep_browser_native_v3_transcript_ts">TypeScript Wallet: Zero-Dep Browser-Native <code>v3_transcript.ts</code></h4>
+<div class="listingblock">
+<div class="title">ts-wallet-poc/src/v3_transcript.ts</div>
+<div class="content">
+<pre class="rouge highlight"><code data-lang="typescript"><span class="k">import</span> <span class="p">{</span> <span class="nx">bytesToHex</span><span class="p">,</span> <span class="nx">sha256</span> <span class="p">}</span> <span class="k">from</span> <span class="dl">"</span><span class="s2">./curve.js</span><span class="dl">"</span><span class="p">;</span>
+
+<span class="kd">const</span> <span class="nx">ENC</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">TextEncoder</span><span class="p">();</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">minimalBe</span><span class="p">(</span><span class="nx">value</span><span class="p">:</span> <span class="nx">bigint</span><span class="p">):</span> <span class="nb">Uint8Array</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">value</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="nx">n</span> <span class="o">||</span> <span class="nx">value</span> <span class="o">&gt;</span> <span class="mh">0xffffffffffffffff</span><span class="nx">n</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">RangeError</span><span class="p">(</span><span class="s2">`u64 out of range: </span><span class="p">${</span><span class="nx">value</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">value</span> <span class="o">===</span> <span class="mi">0</span><span class="nx">n</span><span class="p">)</span> <span class="k">return</span> <span class="k">new</span> <span class="nc">Uint8Array</span><span class="p">(</span><span class="mi">0</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">out</span><span class="p">:</span> <span class="kr">number</span><span class="p">[]</span> <span class="o">=</span> <span class="p">[];</span>
+  <span class="kd">let</span> <span class="nx">n</span> <span class="o">=</span> <span class="nx">value</span><span class="p">;</span>
+  <span class="k">while </span><span class="p">(</span><span class="nx">n</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="nx">n</span><span class="p">)</span> <span class="p">{</span>
+    <span class="nx">out</span><span class="p">.</span><span class="nf">push</span><span class="p">(</span><span class="nc">Number</span><span class="p">(</span><span class="nx">n</span> <span class="o">&amp;</span> <span class="mh">0xff</span><span class="nx">n</span><span class="p">));</span>
+    <span class="nx">n</span> <span class="o">&gt;&gt;=</span> <span class="mi">8</span><span class="nx">n</span><span class="p">;</span>
+  <span class="p">}</span>
+  <span class="nx">out</span><span class="p">.</span><span class="nf">reverse</span><span class="p">();</span>
+  <span class="k">return</span> <span class="k">new</span> <span class="nc">Uint8Array</span><span class="p">(</span><span class="nx">out</span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="kd">function</span> <span class="nf">concatBytes</span><span class="p">(...</span><span class="nx">parts</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">[]):</span> <span class="nb">Uint8Array</span> <span class="p">{</span>
+  <span class="kd">let</span> <span class="nx">len</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">const</span> <span class="nx">p</span> <span class="k">of</span> <span class="nx">parts</span><span class="p">)</span> <span class="nx">len</span> <span class="o">+=</span> <span class="nx">p</span><span class="p">.</span><span class="nx">length</span><span class="p">;</span>
+  <span class="kd">const</span> <span class="nx">out</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">Uint8Array</span><span class="p">(</span><span class="nx">len</span><span class="p">);</span>
+  <span class="kd">let</span> <span class="nx">off</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">const</span> <span class="nx">p</span> <span class="k">of</span> <span class="nx">parts</span><span class="p">)</span> <span class="p">{</span>
+    <span class="nx">out</span><span class="p">.</span><span class="nf">set</span><span class="p">(</span><span class="nx">p</span><span class="p">,</span> <span class="nx">off</span><span class="p">);</span>
+    <span class="nx">off</span> <span class="o">+=</span> <span class="nx">p</span><span class="p">.</span><span class="nx">length</span><span class="p">;</span>
+  <span class="p">}</span>
+  <span class="k">return</span> <span class="nx">out</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="kd">function</span> <span class="nf">len32</span><span class="p">(</span><span class="nx">data</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">):</span> <span class="nb">Uint8Array</span> <span class="p">{</span>
+  <span class="kd">const</span> <span class="nx">hdr</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">Uint8Array</span><span class="p">(</span><span class="mi">4</span><span class="p">);</span>
+  <span class="k">new</span> <span class="nc">DataView</span><span class="p">(</span><span class="nx">hdr</span><span class="p">.</span><span class="nx">buffer</span><span class="p">).</span><span class="nf">setUint32</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="nx">data</span><span class="p">.</span><span class="nx">length</span><span class="p">,</span> <span class="kc">false</span><span class="p">);</span>
+  <span class="k">return</span> <span class="nf">concatBytes</span><span class="p">(</span><span class="nx">hdr</span><span class="p">,</span> <span class="nx">data</span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">decodeLowercaseHex</span><span class="p">(</span><span class="nx">hex</span><span class="p">:</span> <span class="kr">string</span><span class="p">):</span> <span class="nb">Uint8Array</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">hex</span><span class="p">.</span><span class="nx">length</span> <span class="o">%</span> <span class="mi">2</span> <span class="o">!==</span> <span class="mi">0</span> <span class="o">||</span> <span class="o">!</span><span class="sr">/^</span><span class="se">[</span><span class="sr">0-9a-f</span><span class="se">]</span><span class="sr">*$/</span><span class="p">.</span><span class="nf">test</span><span class="p">(</span><span class="nx">hex</span><span class="p">))</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Invalid lowercase hex: </span><span class="p">${</span><span class="nx">hex</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="kd">const</span> <span class="nx">out</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">Uint8Array</span><span class="p">(</span><span class="nx">hex</span><span class="p">.</span><span class="nx">length</span> <span class="o">/</span> <span class="mi">2</span><span class="p">);</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">let</span> <span class="nx">i</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span> <span class="nx">i</span> <span class="o">&lt;</span> <span class="nx">out</span><span class="p">.</span><span class="nx">length</span><span class="p">;</span> <span class="nx">i</span><span class="o">++</span><span class="p">)</span> <span class="p">{</span>
+    <span class="nx">out</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span> <span class="o">=</span> <span class="nf">parseInt</span><span class="p">(</span><span class="nx">hex</span><span class="p">.</span><span class="nf">slice</span><span class="p">(</span><span class="nx">i</span> <span class="o">*</span> <span class="mi">2</span><span class="p">,</span> <span class="nx">i</span> <span class="o">*</span> <span class="mi">2</span> <span class="o">+</span> <span class="mi">2</span><span class="p">),</span> <span class="mi">16</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="k">return</span> <span class="nx">out</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">taggedHash</span><span class="p">(</span><span class="nx">tag</span><span class="p">:</span> <span class="kr">string</span><span class="p">,</span> <span class="nx">msg</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">):</span> <span class="nb">Uint8Array</span> <span class="p">{</span>
+  <span class="kd">const</span> <span class="nx">th</span> <span class="o">=</span> <span class="nf">sha256</span><span class="p">(</span><span class="nx">ENC</span><span class="p">.</span><span class="nf">encode</span><span class="p">(</span><span class="nx">tag</span><span class="p">));</span>
+  <span class="k">return</span> <span class="nf">sha256</span><span class="p">(</span><span class="nx">th</span><span class="p">,</span> <span class="nx">th</span><span class="p">,</span> <span class="nx">msg</span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">deriveKeysetIdV3</span><span class="p">(</span>
+  <span class="nx">keys</span><span class="p">:</span> <span class="nb">Record</span><span class="o">&lt;</span><span class="kr">string</span><span class="p">,</span> <span class="kr">string</span><span class="o">&gt;</span><span class="p">,</span>
+  <span class="nx">unit</span><span class="p">:</span> <span class="kr">string</span><span class="p">,</span>
+  <span class="nx">inputFeePpk</span> <span class="o">=</span> <span class="mi">0</span><span class="nx">n</span>
+<span class="p">):</span> <span class="kr">string</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="sr">/^</span><span class="se">[</span><span class="sr">a-z0-9_-</span><span class="se">]</span><span class="sr">+$/</span><span class="p">.</span><span class="nf">test</span><span class="p">(</span><span class="nx">unit</span><span class="p">))</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Invalid v3 unit: </span><span class="p">${</span><span class="nx">unit</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="kd">const</span> <span class="nx">entries</span> <span class="o">=</span> <span class="nb">Object</span><span class="p">.</span><span class="nf">entries</span><span class="p">(</span><span class="nx">keys</span><span class="p">).</span><span class="nf">map</span><span class="p">(([</span><span class="nx">amtStr</span><span class="p">,</span> <span class="nx">pkHex</span><span class="p">])</span> <span class="o">=&gt;</span> <span class="p">{</span>
+    <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="sr">/^</span><span class="se">(</span><span class="sr">0|</span><span class="se">[</span><span class="sr">1-9</span><span class="se">][</span><span class="sr">0-9</span><span class="se">]</span><span class="sr">*</span><span class="se">)</span><span class="sr">$/</span><span class="p">.</span><span class="nf">test</span><span class="p">(</span><span class="nx">amtStr</span><span class="p">))</span> <span class="p">{</span>
+      <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Non-canonical amount key: </span><span class="p">${</span><span class="nx">amtStr</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="kd">const</span> <span class="nx">amt</span> <span class="o">=</span> <span class="nc">BigInt</span><span class="p">(</span><span class="nx">amtStr</span><span class="p">);</span>
+    <span class="kd">const</span> <span class="nx">pk</span> <span class="o">=</span> <span class="nf">decodeLowercaseHex</span><span class="p">(</span><span class="nx">pkHex</span><span class="p">);</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">pk</span><span class="p">.</span><span class="nx">length</span> <span class="o">!==</span> <span class="mi">96</span><span class="p">)</span> <span class="p">{</span>
+      <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Expected 96-byte G2 pubkey, got </span><span class="p">${</span><span class="nx">pk</span><span class="p">.</span><span class="nx">length</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="k">return</span> <span class="p">{</span> <span class="nx">amt</span><span class="p">,</span> <span class="nx">pk</span> <span class="p">};</span>
+  <span class="p">});</span>
+  <span class="nx">entries</span><span class="p">.</span><span class="nf">sort</span><span class="p">((</span><span class="nx">a</span><span class="p">,</span> <span class="nx">b</span><span class="p">)</span> <span class="o">=&gt;</span> <span class="p">(</span><span class="nx">a</span><span class="p">.</span><span class="nx">amt</span> <span class="o">&lt;</span> <span class="nx">b</span><span class="p">.</span><span class="nx">amt</span> <span class="p">?</span> <span class="o">-</span><span class="mi">1</span> <span class="p">:</span> <span class="nx">a</span><span class="p">.</span><span class="nx">amt</span> <span class="o">&gt;</span> <span class="nx">b</span><span class="p">.</span><span class="nx">amt</span> <span class="p">?</span> <span class="mi">1</span> <span class="p">:</span> <span class="mi">0</span><span class="p">));</span> // <b class="conum">(1)</b>
+  <span class="kd">const</span> <span class="nx">keyChunks</span> <span class="o">=</span> <span class="nx">entries</span><span class="p">.</span><span class="nf">flatMap</span><span class="p">(({</span> <span class="nx">amt</span><span class="p">,</span> <span class="nx">pk</span> <span class="p">})</span> <span class="o">=&gt;</span> <span class="p">[</span>
+    <span class="nf">len32</span><span class="p">(</span><span class="nf">minimalBe</span><span class="p">(</span><span class="nx">amt</span><span class="p">)),</span>
+    <span class="nf">len32</span><span class="p">(</span><span class="nx">pk</span><span class="p">),</span>
+  <span class="p">]);</span>
+  <span class="kd">const</span> <span class="nx">preimage</span> <span class="o">=</span> <span class="nf">concatBytes</span><span class="p">(</span>
+    <span class="nf">len32</span><span class="p">(</span><span class="nf">concatBytes</span><span class="p">(...</span><span class="nx">keyChunks</span><span class="p">)),</span>
+    <span class="nf">len32</span><span class="p">(</span><span class="nx">ENC</span><span class="p">.</span><span class="nf">encode</span><span class="p">(</span><span class="nx">unit</span><span class="p">)),</span>
+    <span class="nf">len32</span><span class="p">(</span><span class="nf">minimalBe</span><span class="p">(</span><span class="nx">inputFeePpk</span><span class="p">))</span>
+  <span class="p">);</span>
+  <span class="k">return</span> <span class="s2">`02</span><span class="p">${</span><span class="nf">bytesToHex</span><span class="p">(</span><span class="nf">sha256</span><span class="p">(</span><span class="nx">preimage</span><span class="p">))}</span><span class="s2">`</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">tlvRecord</span><span class="p">(</span><span class="nx">tag</span><span class="p">:</span> <span class="kr">number</span><span class="p">,</span> <span class="nx">value</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">):</span> <span class="nb">Uint8Array</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nb">Number</span><span class="p">.</span><span class="nf">isInteger</span><span class="p">(</span><span class="nx">tag</span><span class="p">)</span> <span class="o">||</span> <span class="nx">tag</span> <span class="o">&lt;</span> <span class="mi">0</span> <span class="o">||</span> <span class="nx">tag</span> <span class="o">&gt;</span> <span class="mh">0xff</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">RangeError</span><span class="p">(</span><span class="s2">`TLV tag out of range: </span><span class="p">${</span><span class="nx">tag</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">value</span><span class="p">.</span><span class="nx">length</span> <span class="o">&gt;</span> <span class="mh">0xffff</span><span class="p">)</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`TLV too large: </span><span class="p">${</span><span class="nx">value</span><span class="p">.</span><span class="nx">length</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">hdr</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">Uint8Array</span><span class="p">([</span><span class="nx">tag</span><span class="p">,</span> <span class="p">(</span><span class="nx">value</span><span class="p">.</span><span class="nx">length</span> <span class="o">&gt;&gt;</span> <span class="mi">8</span><span class="p">)</span> <span class="o">&amp;</span> <span class="mh">0xff</span><span class="p">,</span> <span class="nx">value</span><span class="p">.</span><span class="nx">length</span> <span class="o">&amp;</span> <span class="mh">0xff</span><span class="p">]);</span>
+  <span class="k">return</span> <span class="nf">concatBytes</span><span class="p">(</span><span class="nx">hdr</span><span class="p">,</span> <span class="nx">value</span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="kd">function</span> <span class="nf">encodeKeysetIdBytes</span><span class="p">(</span><span class="nx">id</span><span class="p">:</span> <span class="kr">string</span><span class="p">):</span> <span class="nb">Uint8Array</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">id</span><span class="p">.</span><span class="nx">length</span> <span class="o">===</span> <span class="mi">0</span><span class="p">)</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Empty keyset_id</span><span class="dl">"</span><span class="p">);</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">id</span><span class="p">.</span><span class="nx">length</span> <span class="o">%</span> <span class="mi">2</span> <span class="o">===</span> <span class="mi">0</span> <span class="o">&amp;&amp;</span> <span class="sr">/^</span><span class="se">[</span><span class="sr">0-9a-fA-F</span><span class="se">]</span><span class="sr">+$/</span><span class="p">.</span><span class="nf">test</span><span class="p">(</span><span class="nx">id</span><span class="p">))</span> <span class="p">{</span>
+    <span class="k">return</span> <span class="nf">decodeLowercaseHex</span><span class="p">(</span><span class="nx">id</span><span class="p">.</span><span class="nf">toLowerCase</span><span class="p">());</span>
+  <span class="p">}</span>
+  <span class="k">return</span> <span class="nx">ENC</span><span class="p">.</span><span class="nf">encode</span><span class="p">(</span><span class="nx">id</span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="kd">function</span> <span class="nf">expectedPointLen</span><span class="p">(</span><span class="nx">keysetId</span><span class="p">:</span> <span class="kr">string</span><span class="p">):</span> <span class="kr">number</span> <span class="p">{</span>
+  <span class="kd">const</span> <span class="nx">isV3Len</span> <span class="o">=</span> <span class="nx">keysetId</span><span class="p">.</span><span class="nx">length</span> <span class="o">===</span> <span class="mi">16</span> <span class="o">||</span> <span class="nx">keysetId</span><span class="p">.</span><span class="nx">length</span> <span class="o">===</span> <span class="mi">66</span><span class="p">;</span>
+  <span class="k">return</span> <span class="nx">keysetId</span><span class="p">.</span><span class="nf">startsWith</span><span class="p">(</span><span class="dl">"</span><span class="s2">02</span><span class="dl">"</span><span class="p">)</span> <span class="o">&amp;&amp;</span> <span class="nx">isV3Len</span> <span class="p">?</span> <span class="mi">48</span> <span class="p">:</span> <span class="mi">33</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kr">interface</span> <span class="nx">V3ProofInput</span> <span class="p">{</span>
+  <span class="nl">amount</span><span class="p">:</span> <span class="nx">bigint</span><span class="p">;</span>
+  <span class="nl">keysetId</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">yHex</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">cHex</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kr">interface</span> <span class="nx">V3MintQuoteInput</span> <span class="p">{</span>
+  <span class="nl">amount</span><span class="p">:</span> <span class="nx">bigint</span><span class="p">;</span>
+  <span class="nl">quoteId</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">pubkeyHex</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">amountIssued</span><span class="p">:</span> <span class="nx">bigint</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kr">interface</span> <span class="nx">V3BlindedOutput</span> <span class="p">{</span>
+  <span class="nl">amount</span><span class="p">:</span> <span class="nx">bigint</span><span class="p">;</span>
+  <span class="nl">keysetId</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">bHex</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kr">interface</span> <span class="nx">V3MeltQuoteOutput</span> <span class="p">{</span>
+  <span class="nl">amount</span><span class="p">:</span> <span class="nx">bigint</span><span class="p">;</span>
+  <span class="nl">quoteId</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">feeIndex</span><span class="p">?:</span> <span class="nx">bigint</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kr">interface</span> <span class="nx">BuiltV3Transcript</span> <span class="p">{</span>
+  <span class="nl">bytes</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">;</span>
+  <span class="nl">digest</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">;</span>
+  <span class="nl">inputContainers</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">[];</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">buildTransactionTranscript</span><span class="p">(</span><span class="nx">tx</span><span class="p">:</span> <span class="p">{</span>
+  <span class="nl">proofInputs</span><span class="p">?:</span> <span class="k">readonly</span> <span class="nx">V3ProofInput</span><span class="p">[];</span>
+  <span class="nl">mintInputs</span><span class="p">?:</span> <span class="k">readonly</span> <span class="nx">V3MintQuoteInput</span><span class="p">[];</span>
+  <span class="nl">blindedOutputs</span><span class="p">?:</span> <span class="k">readonly</span> <span class="nx">V3BlindedOutput</span><span class="p">[];</span>
+  <span class="nl">meltOutputs</span><span class="p">?:</span> <span class="k">readonly</span> <span class="nx">V3MeltQuoteOutput</span><span class="p">[];</span>
+<span class="p">}):</span> <span class="nx">BuiltV3Transcript</span> <span class="p">{</span>
+  <span class="kd">const</span> <span class="nx">proofInputs</span> <span class="o">=</span> <span class="nx">tx</span><span class="p">.</span><span class="nx">proofInputs</span> <span class="o">??</span> <span class="p">[];</span>
+  <span class="kd">const</span> <span class="nx">mintInputs</span> <span class="o">=</span> <span class="nx">tx</span><span class="p">.</span><span class="nx">mintInputs</span> <span class="o">??</span> <span class="p">[];</span>
+  <span class="kd">const</span> <span class="nx">blindedOutputs</span> <span class="o">=</span> <span class="nx">tx</span><span class="p">.</span><span class="nx">blindedOutputs</span> <span class="o">??</span> <span class="p">[];</span>
+  <span class="kd">const</span> <span class="nx">meltOutputs</span> <span class="o">=</span> <span class="nx">tx</span><span class="p">.</span><span class="nx">meltOutputs</span> <span class="o">??</span> <span class="p">[];</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">proofInputs</span><span class="p">.</span><span class="nx">length</span> <span class="o">===</span> <span class="mi">0</span> <span class="o">&amp;&amp;</span> <span class="nx">mintInputs</span><span class="p">.</span><span class="nx">length</span> <span class="o">===</span> <span class="mi">0</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Transaction requires at least one input</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">blindedOutputs</span><span class="p">.</span><span class="nx">length</span> <span class="o">===</span> <span class="mi">0</span> <span class="o">&amp;&amp;</span> <span class="nx">meltOutputs</span><span class="p">.</span><span class="nx">length</span> <span class="o">===</span> <span class="mi">0</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Transaction requires at least one output</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+
+  <span class="kd">const</span> <span class="nx">parts</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">[]</span> <span class="o">=</span> <span class="p">[];</span>
+  <span class="kd">const</span> <span class="nx">inputContainers</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">[]</span> <span class="o">=</span> <span class="p">[];</span>
+  <span class="kd">const</span> <span class="nx">seenY</span> <span class="o">=</span> <span class="k">new</span> <span class="nb">Set</span><span class="o">&lt;</span><span class="kr">string</span><span class="o">&gt;</span><span class="p">();</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">const</span> <span class="nx">p</span> <span class="k">of</span> <span class="nx">proofInputs</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">seenY</span><span class="p">.</span><span class="nf">has</span><span class="p">(</span><span class="nx">p</span><span class="p">.</span><span class="nx">yHex</span><span class="p">))</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Duplicate proof Y</span><span class="dl">"</span><span class="p">);</span>
+    <span class="nx">seenY</span><span class="p">.</span><span class="nf">add</span><span class="p">(</span><span class="nx">p</span><span class="p">.</span><span class="nx">yHex</span><span class="p">);</span>
+    <span class="kd">const</span> <span class="nx">exp</span> <span class="o">=</span> <span class="nf">expectedPointLen</span><span class="p">(</span><span class="nx">p</span><span class="p">.</span><span class="nx">keysetId</span><span class="p">);</span>
+    <span class="kd">const</span> <span class="nx">y</span> <span class="o">=</span> <span class="nf">decodeLowercaseHex</span><span class="p">(</span><span class="nx">p</span><span class="p">.</span><span class="nx">yHex</span><span class="p">);</span>
+    <span class="kd">const</span> <span class="nx">c</span> <span class="o">=</span> <span class="nf">decodeLowercaseHex</span><span class="p">(</span><span class="nx">p</span><span class="p">.</span><span class="nx">cHex</span><span class="p">);</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">y</span><span class="p">.</span><span class="nx">length</span> <span class="o">!==</span> <span class="nx">exp</span> <span class="o">||</span> <span class="nx">c</span><span class="p">.</span><span class="nx">length</span> <span class="o">!==</span> <span class="nx">exp</span><span class="p">)</span> <span class="p">{</span>
+      <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Expected </span><span class="p">${</span><span class="nx">exp</span><span class="p">}</span><span class="s2">-byte points for keyset </span><span class="p">${</span><span class="nx">p</span><span class="p">.</span><span class="nx">keysetId</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="kd">const</span> <span class="nx">rec</span> <span class="o">=</span> <span class="nf">tlvRecord</span><span class="p">(</span>
+      <span class="mh">0x11</span><span class="p">,</span>
+      <span class="nf">concatBytes</span><span class="p">(</span>
+        <span class="nf">tlvRecord</span><span class="p">(</span><span class="mh">0x01</span><span class="p">,</span> <span class="nf">minimalBe</span><span class="p">(</span><span class="nx">p</span><span class="p">.</span><span class="nx">amount</span><span class="p">)),</span>
+        <span class="nf">tlvRecord</span><span class="p">(</span><span class="mh">0x02</span><span class="p">,</span> <span class="nf">encodeKeysetIdBytes</span><span class="p">(</span><span class="nx">p</span><span class="p">.</span><span class="nx">keysetId</span><span class="p">)),</span>
+        <span class="nf">tlvRecord</span><span class="p">(</span><span class="mh">0x03</span><span class="p">,</span> <span class="nx">y</span><span class="p">),</span>
+        <span class="nf">tlvRecord</span><span class="p">(</span><span class="mh">0x04</span><span class="p">,</span> <span class="nx">c</span><span class="p">)</span>
+      <span class="p">)</span>
+    <span class="p">);</span>
+    <span class="nx">parts</span><span class="p">.</span><span class="nf">push</span><span class="p">(</span><span class="nx">rec</span><span class="p">);</span>
+    <span class="nx">inputContainers</span><span class="p">.</span><span class="nf">push</span><span class="p">(</span><span class="nx">rec</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="kd">const</span> <span class="nx">seenMint</span> <span class="o">=</span> <span class="k">new</span> <span class="nb">Set</span><span class="o">&lt;</span><span class="kr">string</span><span class="o">&gt;</span><span class="p">();</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">const</span> <span class="nx">m</span> <span class="k">of</span> <span class="nx">mintInputs</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">m</span><span class="p">.</span><span class="nx">quoteId</span><span class="p">.</span><span class="nx">length</span> <span class="o">===</span> <span class="mi">0</span><span class="p">)</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Empty mint quoteId</span><span class="dl">"</span><span class="p">);</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">seenMint</span><span class="p">.</span><span class="nf">has</span><span class="p">(</span><span class="nx">m</span><span class="p">.</span><span class="nx">quoteId</span><span class="p">))</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Duplicate mint quote_id</span><span class="dl">"</span><span class="p">);</span>
+    <span class="nx">seenMint</span><span class="p">.</span><span class="nf">add</span><span class="p">(</span><span class="nx">m</span><span class="p">.</span><span class="nx">quoteId</span><span class="p">);</span>
+    <span class="kd">const</span> <span class="nx">pk</span> <span class="o">=</span> <span class="nf">decodeLowercaseHex</span><span class="p">(</span><span class="nx">m</span><span class="p">.</span><span class="nx">pubkeyHex</span><span class="p">);</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">pk</span><span class="p">.</span><span class="nx">length</span> <span class="o">!==</span> <span class="mi">33</span><span class="p">)</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Expected 33-byte mint lock pubkey</span><span class="dl">"</span><span class="p">);</span>
+    <span class="kd">const</span> <span class="nx">rec</span> <span class="o">=</span> <span class="nf">tlvRecord</span><span class="p">(</span>
+      <span class="mh">0x12</span><span class="p">,</span>
+      <span class="nf">concatBytes</span><span class="p">(</span>
+        <span class="nf">tlvRecord</span><span class="p">(</span><span class="mh">0x01</span><span class="p">,</span> <span class="nf">minimalBe</span><span class="p">(</span><span class="nx">m</span><span class="p">.</span><span class="nx">amount</span><span class="p">)),</span>
+        <span class="nf">tlvRecord</span><span class="p">(</span><span class="mh">0x02</span><span class="p">,</span> <span class="nx">ENC</span><span class="p">.</span><span class="nf">encode</span><span class="p">(</span><span class="nx">m</span><span class="p">.</span><span class="nx">quoteId</span><span class="p">)),</span>
+        <span class="nf">tlvRecord</span><span class="p">(</span><span class="mh">0x03</span><span class="p">,</span> <span class="nx">pk</span><span class="p">),</span>
+        <span class="nf">tlvRecord</span><span class="p">(</span><span class="mh">0x04</span><span class="p">,</span> <span class="nf">minimalBe</span><span class="p">(</span><span class="nx">m</span><span class="p">.</span><span class="nx">amountIssued</span><span class="p">))</span>
+      <span class="p">)</span>
+    <span class="p">);</span>
+    <span class="nx">parts</span><span class="p">.</span><span class="nf">push</span><span class="p">(</span><span class="nx">rec</span><span class="p">);</span>
+    <span class="nx">inputContainers</span><span class="p">.</span><span class="nf">push</span><span class="p">(</span><span class="nx">rec</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="kd">const</span> <span class="nx">seenB</span> <span class="o">=</span> <span class="k">new</span> <span class="nb">Set</span><span class="o">&lt;</span><span class="kr">string</span><span class="o">&gt;</span><span class="p">();</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">const</span> <span class="nx">o</span> <span class="k">of</span> <span class="nx">blindedOutputs</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">seenB</span><span class="p">.</span><span class="nf">has</span><span class="p">(</span><span class="nx">o</span><span class="p">.</span><span class="nx">bHex</span><span class="p">))</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Duplicate blinded output B_</span><span class="dl">"</span><span class="p">);</span>
+    <span class="nx">seenB</span><span class="p">.</span><span class="nf">add</span><span class="p">(</span><span class="nx">o</span><span class="p">.</span><span class="nx">bHex</span><span class="p">);</span>
+    <span class="kd">const</span> <span class="nx">exp</span> <span class="o">=</span> <span class="nf">expectedPointLen</span><span class="p">(</span><span class="nx">o</span><span class="p">.</span><span class="nx">keysetId</span><span class="p">);</span>
+    <span class="kd">const</span> <span class="nx">b</span> <span class="o">=</span> <span class="nf">decodeLowercaseHex</span><span class="p">(</span><span class="nx">o</span><span class="p">.</span><span class="nx">bHex</span><span class="p">);</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">b</span><span class="p">.</span><span class="nx">length</span> <span class="o">!==</span> <span class="nx">exp</span><span class="p">)</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Expected </span><span class="p">${</span><span class="nx">exp</span><span class="p">}</span><span class="s2">-byte B_`</span><span class="p">);</span>
+    <span class="nx">parts</span><span class="p">.</span><span class="nf">push</span><span class="p">(</span>
+      <span class="nf">tlvRecord</span><span class="p">(</span>
+        <span class="mh">0x21</span><span class="p">,</span>
+        <span class="nf">concatBytes</span><span class="p">(</span>
+          <span class="nf">tlvRecord</span><span class="p">(</span><span class="mh">0x01</span><span class="p">,</span> <span class="nf">minimalBe</span><span class="p">(</span><span class="nx">o</span><span class="p">.</span><span class="nx">amount</span><span class="p">)),</span>
+          <span class="nf">tlvRecord</span><span class="p">(</span><span class="mh">0x02</span><span class="p">,</span> <span class="nf">encodeKeysetIdBytes</span><span class="p">(</span><span class="nx">o</span><span class="p">.</span><span class="nx">keysetId</span><span class="p">)),</span>
+          <span class="nf">tlvRecord</span><span class="p">(</span><span class="mh">0x03</span><span class="p">,</span> <span class="nf">sha256</span><span class="p">(</span><span class="nx">b</span><span class="p">))</span>
+        <span class="p">)</span>
+      <span class="p">)</span>
+    <span class="p">);</span>
+  <span class="p">}</span>
+  <span class="kd">const</span> <span class="nx">seenMelt</span> <span class="o">=</span> <span class="k">new</span> <span class="nb">Set</span><span class="o">&lt;</span><span class="kr">string</span><span class="o">&gt;</span><span class="p">();</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">const</span> <span class="nx">q</span> <span class="k">of</span> <span class="nx">meltOutputs</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">q</span><span class="p">.</span><span class="nx">quoteId</span><span class="p">.</span><span class="nx">length</span> <span class="o">===</span> <span class="mi">0</span><span class="p">)</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Empty melt quoteId</span><span class="dl">"</span><span class="p">);</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">seenMelt</span><span class="p">.</span><span class="nf">has</span><span class="p">(</span><span class="nx">q</span><span class="p">.</span><span class="nx">quoteId</span><span class="p">))</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Duplicate melt quote_id</span><span class="dl">"</span><span class="p">);</span>
+    <span class="nx">seenMelt</span><span class="p">.</span><span class="nf">add</span><span class="p">(</span><span class="nx">q</span><span class="p">.</span><span class="nx">quoteId</span><span class="p">);</span>
+    <span class="kd">const</span> <span class="nx">fields</span> <span class="o">=</span> <span class="p">[</span>
+      <span class="nf">tlvRecord</span><span class="p">(</span><span class="mh">0x01</span><span class="p">,</span> <span class="nf">minimalBe</span><span class="p">(</span><span class="nx">q</span><span class="p">.</span><span class="nx">amount</span><span class="p">)),</span>
+      <span class="nf">tlvRecord</span><span class="p">(</span><span class="mh">0x02</span><span class="p">,</span> <span class="nx">ENC</span><span class="p">.</span><span class="nf">encode</span><span class="p">(</span><span class="nx">q</span><span class="p">.</span><span class="nx">quoteId</span><span class="p">)),</span>
+    <span class="p">];</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">q</span><span class="p">.</span><span class="nx">feeIndex</span> <span class="o">!==</span> <span class="kc">undefined</span><span class="p">)</span> <span class="p">{</span>
+      <span class="nx">fields</span><span class="p">.</span><span class="nf">push</span><span class="p">(</span><span class="nf">tlvRecord</span><span class="p">(</span><span class="mh">0x03</span><span class="p">,</span> <span class="nf">minimalBe</span><span class="p">(</span><span class="nx">q</span><span class="p">.</span><span class="nx">feeIndex</span><span class="p">)));</span> // <b class="conum">(2)</b>
+    <span class="p">}</span>
+    <span class="nx">parts</span><span class="p">.</span><span class="nf">push</span><span class="p">(</span><span class="nf">tlvRecord</span><span class="p">(</span><span class="mh">0x22</span><span class="p">,</span> <span class="nf">concatBytes</span><span class="p">(...</span><span class="nx">fields</span><span class="p">)));</span>
+  <span class="p">}</span>
+
+  <span class="kd">const</span> <span class="nx">bytes</span> <span class="o">=</span> <span class="nf">concatBytes</span><span class="p">(...</span><span class="nx">parts</span><span class="p">);</span>
+  <span class="k">return</span> <span class="p">{</span> <span class="nx">bytes</span><span class="p">,</span> <span class="na">digest</span><span class="p">:</span> <span class="nf">sha256</span><span class="p">(</span><span class="nx">bytes</span><span class="p">),</span> <span class="nx">inputContainers</span> <span class="p">};</span>
+<span class="p">}</span>
+
+<span class="cm">/**
+ * Parse top-level TLV containers and verify `inputContainer` belongs to a
+ * caller-validated canonical `transcript`.
+ */</span>
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">computeInputDigest</span><span class="p">(</span>
+  <span class="nx">transcript</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">,</span>
+  <span class="nx">inputContainer</span><span class="p">:</span> <span class="nb">Uint8Array</span>
+<span class="p">):</span> <span class="p">{</span> <span class="nl">inputId</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">;</span> <span class="nl">inputDigest</span><span class="p">:</span> <span class="nb">Uint8Array</span> <span class="p">}</span> <span class="p">{</span>
+  <span class="kd">const</span> <span class="nx">targetHex</span> <span class="o">=</span> <span class="nf">bytesToHex</span><span class="p">(</span><span class="nx">inputContainer</span><span class="p">);</span>
+  <span class="kd">let</span> <span class="nx">off</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span>
+  <span class="kd">let</span> <span class="nx">found</span> <span class="o">=</span> <span class="kc">false</span><span class="p">;</span>
+  <span class="k">while </span><span class="p">(</span><span class="nx">off</span> <span class="o">&lt;</span> <span class="nx">transcript</span><span class="p">.</span><span class="nx">length</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">off</span> <span class="o">+</span> <span class="mi">3</span> <span class="o">&gt;</span> <span class="nx">transcript</span><span class="p">.</span><span class="nx">length</span><span class="p">)</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Malformed TLV transcript</span><span class="dl">"</span><span class="p">);</span>
+    <span class="kd">const</span> <span class="nx">tag</span> <span class="o">=</span> <span class="nx">transcript</span><span class="p">[</span><span class="nx">off</span><span class="p">]</span><span class="o">!</span><span class="p">;</span>
+    <span class="kd">const</span> <span class="nx">len</span> <span class="o">=</span> <span class="p">(</span><span class="nx">transcript</span><span class="p">[</span><span class="nx">off</span> <span class="o">+</span> <span class="mi">1</span><span class="p">]</span><span class="o">!</span> <span class="o">&lt;&lt;</span> <span class="mi">8</span><span class="p">)</span> <span class="o">|</span> <span class="nx">transcript</span><span class="p">[</span><span class="nx">off</span> <span class="o">+</span> <span class="mi">2</span><span class="p">]</span><span class="o">!</span><span class="p">;</span>
+    <span class="kd">const</span> <span class="nx">end</span> <span class="o">=</span> <span class="nx">off</span> <span class="o">+</span> <span class="mi">3</span> <span class="o">+</span> <span class="nx">len</span><span class="p">;</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">end</span> <span class="o">&gt;</span> <span class="nx">transcript</span><span class="p">.</span><span class="nx">length</span><span class="p">)</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Malformed TLV transcript</span><span class="dl">"</span><span class="p">);</span>
+    <span class="kd">const</span> <span class="nx">isInput</span> <span class="o">=</span> <span class="nx">tag</span> <span class="o">===</span> <span class="mh">0x11</span> <span class="o">||</span> <span class="nx">tag</span> <span class="o">===</span> <span class="mh">0x12</span><span class="p">;</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">isInput</span> <span class="o">&amp;&amp;</span> <span class="nf">bytesToHex</span><span class="p">(</span><span class="nx">transcript</span><span class="p">.</span><span class="nf">subarray</span><span class="p">(</span><span class="nx">off</span><span class="p">,</span> <span class="nx">end</span><span class="p">))</span> <span class="o">===</span> <span class="nx">targetHex</span><span class="p">)</span> <span class="p">{</span>
+      <span class="nx">found</span> <span class="o">=</span> <span class="kc">true</span><span class="p">;</span>
+    <span class="p">}</span>
+    <span class="nx">off</span> <span class="o">=</span> <span class="nx">end</span><span class="p">;</span>
+  <span class="p">}</span>
+  <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nx">found</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Input container is not a member of transcript</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="kd">const</span> <span class="nx">txDigest</span> <span class="o">=</span> <span class="nf">sha256</span><span class="p">(</span><span class="nx">transcript</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">inputId</span> <span class="o">=</span> <span class="nf">sha256</span><span class="p">(</span><span class="nx">inputContainer</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">inputDigest</span> <span class="o">=</span> <span class="nf">taggedHash</span><span class="p">(</span>
+    <span class="dl">"</span><span class="s2">Cashu_TransactionInput</span><span class="dl">"</span><span class="p">,</span>
+    <span class="nf">concatBytes</span><span class="p">(</span><span class="nx">txDigest</span><span class="p">,</span> <span class="nx">inputId</span><span class="p">)</span>
+  <span class="p">);</span>
+  <span class="k">return</span> <span class="p">{</span> <span class="nx">inputId</span><span class="p">,</span> <span class="nx">inputDigest</span> <span class="p">};</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">buildAuthorizedRequestDigest</span><span class="p">(</span>
+  <span class="nx">method</span><span class="p">:</span> <span class="kr">string</span><span class="p">,</span>
+  <span class="nx">pathAndQuery</span><span class="p">:</span> <span class="kr">string</span><span class="p">,</span>
+  <span class="nx">body</span><span class="p">:</span> <span class="nb">Uint8Array</span>
+<span class="p">):</span> <span class="p">{</span> <span class="nl">digest</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">;</span> <span class="nl">record</span><span class="p">:</span> <span class="nb">Uint8Array</span> <span class="p">}</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="sr">/^</span><span class="se">[</span><span class="sr">A-Za-z</span><span class="se">]</span><span class="sr">+$/</span><span class="p">.</span><span class="nf">test</span><span class="p">(</span><span class="nx">method</span><span class="p">))</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Invalid ASCII HTTP method: </span><span class="p">${</span><span class="nx">method</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="kd">const</span> <span class="nx">record</span> <span class="o">=</span> <span class="nf">tlvRecord</span><span class="p">(</span>
+    <span class="mh">0xf1</span><span class="p">,</span>
+    <span class="nf">concatBytes</span><span class="p">(</span>
+      <span class="nf">tlvRecord</span><span class="p">(</span><span class="mh">0x01</span><span class="p">,</span> <span class="nx">ENC</span><span class="p">.</span><span class="nf">encode</span><span class="p">(</span><span class="nx">method</span><span class="p">.</span><span class="nf">toUpperCase</span><span class="p">())),</span>
+      <span class="nf">tlvRecord</span><span class="p">(</span><span class="mh">0x02</span><span class="p">,</span> <span class="nx">ENC</span><span class="p">.</span><span class="nf">encode</span><span class="p">(</span><span class="nx">pathAndQuery</span><span class="p">)),</span>
+      <span class="nf">tlvRecord</span><span class="p">(</span><span class="mh">0x03</span><span class="p">,</span> <span class="nf">sha256</span><span class="p">(</span><span class="nx">body</span><span class="p">))</span>
+    <span class="p">)</span>
+  <span class="p">);</span>
+  <span class="k">return</span> <span class="p">{</span>
+    <span class="na">digest</span><span class="p">:</span> <span class="nf">taggedHash</span><span class="p">(</span><span class="dl">"</span><span class="s2">Cashu_AuthorizedRequest</span><span class="dl">"</span><span class="p">,</span> <span class="nf">sha256</span><span class="p">(</span><span class="nx">record</span><span class="p">)),</span>
+    <span class="nx">record</span><span class="p">,</span>
+  <span class="p">};</span>
+<span class="p">}</span></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<ol>
+<li>
+<p>Numeric BigInt sorting ensures <code>"2"</code> always precedes <code>"16"</code> in the <code>NUT-02</code> v3 preimage.</p>
+</li>
+<li>
+<p>Passing <code>feeIndex: 0n</code> explicitly emits <code>03 00 00</code>, matching <code>nuts#443</code> and the <code>melt_fee_options</code> vector in <code>nutroot-v3.json</code>.</p>
+</li>
+</ol>
+</div>
+<div class="listingblock">
+<div class="title">ts-wallet-poc/src/index.ts (appended Ch 12 v3 transcript exports)</div>
+<div class="content">
+<pre class="rouge highlight"><code data-lang="typescript"><span class="k">export</span> <span class="p">{</span>
+  <span class="kd">type</span> <span class="nx">V3ProofInput</span><span class="p">,</span>
+  <span class="kd">type</span> <span class="nx">V3MintQuoteInput</span><span class="p">,</span>
+  <span class="kd">type</span> <span class="nx">V3BlindedOutput</span><span class="p">,</span>
+  <span class="kd">type</span> <span class="nx">V3MeltQuoteOutput</span><span class="p">,</span>
+  <span class="kd">type</span> <span class="nx">BuiltV3Transcript</span><span class="p">,</span>
+  <span class="nx">minimalBe</span><span class="p">,</span>
+  <span class="nx">decodeLowercaseHex</span><span class="p">,</span>
+  <span class="nx">taggedHash</span><span class="p">,</span>
+  <span class="nx">deriveKeysetIdV3</span><span class="p">,</span>
+  <span class="nx">tlvRecord</span><span class="p">,</span>
+  <span class="nx">buildTransactionTranscript</span><span class="p">,</span>
+  <span class="nx">computeInputDigest</span><span class="p">,</span>
+  <span class="nx">buildAuthorizedRequestDigest</span><span class="p">,</span>
+<span class="p">}</span> <span class="k">from</span> <span class="dl">"</span><span class="s2">./v3_transcript.js</span><span class="dl">"</span><span class="p">;</span></code></pre>
+</div>
+</div>
+<div class="admonitionblock note">
+<table>
+<tr>
+<td class="icon">
+<div class="title">Note</div>
+</td>
+<td class="content">
+<div class="title">Production Hardening Note</div>
+<div class="paragraph">
+<p>Callers supply already-resolved keyset IDs and pre-computed <code>Y</code> points; production implementations must pair these serializers with a vetted BLS12-381 library (<code>bls12_381</code> in Rust or <code>@noble/curves</code> in TypeScript) performing full canonical-coordinate <code>&lt; p</code> and prime-order subgroup validation.</p>
+</div>
+</td>
+</tr>
+</table>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_exercises">Exercises</h3>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p><strong>Multi-byte <code>fee_index</code> encoding:</strong> Write out the exact canonical TLV bytes for tag <code>03</code> when <code>fee_index = 256</code> (remembering <code>minimal_be</code> has no leading zero bytes). How does that compare to <code>fee_index = 0</code>?</p>
+</li>
+<li>
+<p><strong>Weighted-sum identity edge case:</strong> In batch verification, suppose a weighted sum <code>sum_i w_i * C_i</code> happens to equal the identity point <code>O</code>. Why is skipping that term mathematically valid, and what happens if a library passes <code>O</code> straight into <code>pairingBatch</code>?</p>
+</li>
+<li>
+<p><strong>Rejection sampling math:</strong> Given <code>BLS_FR_ORDER ≈ 0.4528 * 2^256</code>, compute the expected number of 256-bit draws needed for rejection sampling and explain why naive <code>mod BLS_FR_ORDER</code> biases the lower end of the scalar field.</p>
+</li>
+<li>
+<p><strong>Trade-off of omitting <code>final_expiry</code>:</strong> Unlike v2 (<code>NUT-02</code>), draft v3 omits <code>final_expiry</code> from the keyset ID preimage. What operational flexibility does this give a Mint operator, and what extra responsibility does it place on wallets?</p>
+</li>
+</ol>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_review_questions">Review Questions</h3>
+<div class="paragraph">
+<p>Check your intuition before moving on (answers appear in <a href="/book/appd#appd_answer_key" data-book-nav="appd">Appendix D</a>).</p>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p><strong>1. Why does Keysets v3 (BLS12-381) eliminate NUT-12 DLEQ proofs, and which Mint responsibility still cannot be delegated to public verification?</strong></p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><a href="/book/appd#ans-ch12-q1-A" data-book-nav="appd">A. BLS12-381 uses symmetric MACs verified with a shared secret, so the Mint must still keep all keyset public keys private.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch12-q1-B">B. Checking e(C, g2) == e(Y, K) verifies signatures publicly with K, while the Mint must still track spent Y values.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch12-q1-C">C. Multiplicative blinding embeds private key a inside C, while the Mint must still store every wallet&#8217;s blinding factor r.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch12-q1-D">D. G2 points are 48 bytes and compress DLEQ proofs inside C, while the Mint must still verify NUT-12 proofs on BATs.</a></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p><strong>2. For proofs sharing one denomination key K, why does batch verification multiply each proof by a Fiat-Shamir weight instead of checking e(sum C, g2) == e(sum Y, K)?</strong></p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><a href="/book/appd#ans-ch12-q2-A" data-book-nav="appd">A. Without weights, summing two G1 points leaves the prime-order subgroup and fails canonical coordinate validation on verification.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch12-q2-B">B. Without weights, pairing verification cannot group multiple proofs under one shared G2 key K inside a single multi-pairing.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch12-q2-C">C. Without weights, an attacker can craft invalid signatures C1 + Delta and C2 - Delta whose errors cancel in the sum.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch12-q2-D">D. Without weights, rejection sampling against the scalar field order fails on even indices and leaks the blinding factor r.</a></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p><strong>3. Why does Keysets v3 derive a per-input digest from both tx digest and input id instead of signing tx digest directly?</strong></p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><a href="/book/appd#ans-ch12-q3-A" data-book-nav="appd">A. Mixing input id stops replaying Input 0&#8217;s signature onto Input 1 when both share a key, while tx digest locks outputs.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch12-q3-B">B. Mixing input id hides output amounts from the Mint so blind signatures cannot be linked to input denominations.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch12-q3-C">C. Mixing input id removes the need for an offline co-signer to inspect the full TLV transcript before signing.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch12-q3-D">D. Mixing input id lets a single BIP-340 witness authorize both a proof input and a 0xF1 HTTP request simultaneously.</a></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p><strong>4. A melt quote offers two fee options with the same 3-sat reserve (index 0 and index 1). How do their 0x22 TLV containers differ?</strong></p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><a href="/book/appd#ans-ch12-q4-A" data-book-nav="appd">A. Both containers are identical because tag 03 is omitted whenever two fee options share the same reserve amount.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch12-q4-B">B. Index 0 omits tag 03 while index 1 appends ASCII '1' (03 00 01 31), changing the transaction digest.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch12-q4-C">C. Index 0 appends tag 03 as four zero bytes (03 00 04 00000000) while index 1 appends 03 00 04 00000001.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch12-q4-D">D. Index 0 appends empty minimal-BE tag 03 (03 00 00) while index 1 appends 03 00 01 01, giving distinct digests.</a></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_looking_ahead">Looking Ahead</h3>
+<div class="paragraph">
+<p>Every draft v3 <code>Proof.secret</code> is now a 33-byte compressed <code>secp256k1</code> public key <code>P</code>, and every v3 spend authorizes its <code>input_digest</code> with a BIP-340 Schnorr witness.
+For a plain bearer coin, <code>P = x * G</code> is an ordinary wallet keypair.
+In <a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">[ch13_v3_nutroot_and_blinding]</a>, we hide entire trees of timelocks, multisigs, and hashlocks inside that same 33-byte key <code>P = K + t * G</code> using <strong>Nutroot</strong>, pair it with <strong><code>NUT-28</code> Pay-to-Blinded-Key (P2BK)</strong>, and coordinate multi-party approvals asynchronously via <strong><code>nutspA</code></strong> signing packages.</p>
+</div>
+</div>
+</div>
+</div>

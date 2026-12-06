@@ -1,0 +1,299 @@
+<div class="sect1">
+<h2 id="appa_nuts_index">Appendix A: NUTs Specification Index</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>This appendix cross-references all 31 merged specification documents in <code>cashubtc/nuts</code> (<code>NUT-00</code> through <code>NUT-30</code>)—plus the active draft v3 and Proof of Liabilities proposals discussed in Chapters 12–14—against the chapters where each is taught and the Book-as-Source-of-Truth proof-of-concept modules where it is implemented.</p>
+</div>
+<div class="paragraph">
+<p>Unless noted otherwise, <code>.rs</code> modules live in <code>generated/ch14/rust-mint-poc/src/</code> and <code>.ts</code> modules live in <code>generated/ch14/ts-wallet-poc/src/</code> (extracted directly from the chapter listings by <code>./tools/verify-book-code.sh</code>; see <a href="/book/appb#appb_minimal_poc_architecture" data-book-nav="appb">[appb_minimal_poc_architecture]</a> for the full architecture and test map). <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">[ch03_cryptographic_foundations]</a> implements real <code>secp256k1</code> point arithmetic and <code>NUT-00</code> <code>hash_to_curve</code> directly (<code>curve.rs</code> / <code>curve.ts</code>). The <strong>README Title</strong> column preserves <code>cashubtc/nuts/README.md</code> wording and casing verbatim.</p>
+</div>
+<div class="sect2">
+<h3 id="_mandatory_specifications_nut_00nut_06">Mandatory Specifications (<code>NUT-00</code>–<code>NUT-06</code>)</h3>
+<div class="paragraph">
+<p>Wallets and Mints <strong>MUST</strong> implement all seven mandatory specifications.</p>
+</div>
+<table class="tableblock frame-all grid-all stretch">
+<colgroup>
+<col style="width: 11.1111%;">
+<col style="width: 33.3333%;">
+<col style="width: 22.2222%;">
+<col style="width: 33.3334%;">
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">NUT</th>
+<th class="tableblock halign-left valign-top">README Title</th>
+<th class="tableblock halign-left valign-top">Chapters</th>
+<th class="tableblock halign-left valign-top">PoC Modules</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-00</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Cryptography and Models</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch02#ch02_how_cashu_works" data-book-nav="ch02">Ch. 2</a>, <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">Ch. 3</a>, <a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">Ch. 4</a>, <a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">Ch. 6</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>curve.rs</code>, <code>dhke.rs</code>, <code>model.rs</code>, <code>curve.ts</code>, <code>dhke.ts</code>, <code>model.ts</code>, <code>cbor.ts</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-01</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Mint public keys</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">Ch. 5</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>keyset.rs</code>, <code>http.rs</code>, <code>keyset.ts</code>, <code>mint.ts</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-02</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Keysets and fees</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">Ch. 5</a>, <a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">Ch. 6</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>keyset.rs</code>, <code>keyset.ts</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-03</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Swapping tokens</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">Ch. 6</a>, <a href="/book/ch14#ch14_security_and_applications" data-book-nav="ch14">Ch. 14</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>swap.rs</code>, <code>store.rs</code>, <code>swap.ts</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-04</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Minting tokens</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch07#ch07_minting_and_melting" data-book-nav="ch07">Ch. 7</a>, <a href="/book/ch14#ch14_security_and_applications" data-book-nav="ch14">Ch. 14</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>quotes.rs</code>, <code>http.rs</code>, <code>store.rs</code>, <code>quotes.ts</code>, <code>mint.ts</code> (simulated backend)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-05</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Melting tokens</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch07#ch07_minting_and_melting" data-book-nav="ch07">Ch. 7</a>, <a href="/book/ch11#ch11_authentication_and_ops" data-book-nav="ch11">Ch. 11</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>quotes.rs</code>, <code>http.rs</code>, <code>store.rs</code>, <code>quotes.ts</code>, <code>mint.ts</code> (simulated backend)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-06</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Mint info</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch01#ch01_intro" data-book-nav="ch01">Ch. 1</a>, <a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">Ch. 5</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>lib.rs</code>, <code>http.rs</code>, <code>mint.ts</code>, <code>wallet.ts</code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="sect2">
+<h3 id="_optional_specifications_nut_07nut_30">Optional Specifications (<code>NUT-07</code>–<code>NUT-30</code>)</h3>
+<div class="paragraph">
+<p>Wallets and Mints <strong>CAN</strong> implement optional specifications; Mints advertise supported capabilities in <code>GET /v1/info</code> (<code>NUT-06</code>).</p>
+</div>
+<table class="tableblock frame-all grid-all stretch">
+<colgroup>
+<col style="width: 11.1111%;">
+<col style="width: 33.3333%;">
+<col style="width: 22.2222%;">
+<col style="width: 33.3334%;">
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">NUT</th>
+<th class="tableblock halign-left valign-top">README Title</th>
+<th class="tableblock halign-left valign-top">Chapters</th>
+<th class="tableblock halign-left valign-top">PoC Modules</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-07</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Token state check</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">Ch. 6</a>, <a href="/book/ch08#ch08_wallets_and_recovery" data-book-nav="ch08">Ch. 8</a>, <a href="/book/ch14#ch14_security_and_applications" data-book-nav="ch14">Ch. 14</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>swap.rs</code>, <code>store.rs</code>, <code>swap.ts</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-08</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Overpaid Lightning fees</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch07#ch07_minting_and_melting" data-book-nav="ch07">Ch. 7</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>quotes.rs</code>, <code>quotes.ts</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-09</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Signature restore</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch08#ch08_wallets_and_recovery" data-book-nav="ch08">Ch. 8</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>restore.rs</code>, <code>http.rs</code>, <code>store.rs</code>, <code>nut13.ts</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-10</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Spending conditions</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">Ch. 9</a>, <a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">Ch. 13</a>, <a href="/book/ch14#ch14_security_and_applications" data-book-nav="ch14">Ch. 14</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>conditions.rs</code>, <code>nutroot.rs</code>, <code>conditions.ts</code>, <code>nutroot.ts</code>, <code>http402.ts</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-11</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Pay-To-Pubkey (P2PK)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">Ch. 9</a>, <a href="/book/ch14#ch14_security_and_applications" data-book-nav="ch14">Ch. 14</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>conditions.rs</code>, <code>conditions.ts</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-12</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">DLEQ proofs</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">Ch. 4</a>, <a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">Ch. 6</a>, <a href="/book/ch14#ch14_security_and_applications" data-book-nav="ch14">Ch. 14</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>dhke.rs</code>, <code>dhke.ts</code>, <code>http402.ts</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-13</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Deterministic secrets</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch08#ch08_wallets_and_recovery" data-book-nav="ch08">Ch. 8</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>nut13.ts</code> (wallet-side BIP-32/HMAC-SHA256)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-14</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Hashed Timelock Contracts (HTLCs)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">Ch. 9</a>, <a href="/book/ch14#ch14_security_and_applications" data-book-nav="ch14">Ch. 14</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>conditions.rs</code>, <code>conditions.ts</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-15</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Partial multi-path payments (MPP)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch10#ch10_payment_requests_and_transport" data-book-nav="ch10">Ch. 10</a>, <a href="/book/ch14#ch14_security_and_applications" data-book-nav="ch14">Ch. 14</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>mpp.rs</code>, <code>quotes.rs</code>, <code>payment_request.ts</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-16</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Animated QR codes</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Listed for completeness</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Reference only (not implemented in PoC)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-17</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">WebSocket subscriptions</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch10#ch10_payment_requests_and_transport" data-book-nav="ch10">Ch. 10</a>, <a href="/book/ch14#ch14_security_and_applications" data-book-nav="ch14">Ch. 14</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>ws.rs</code> (standalone module), <code>payment_request.ts</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-18</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Payment requests</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch10#ch10_payment_requests_and_transport" data-book-nav="ch10">Ch. 10</a>, <a href="/book/ch14#ch14_security_and_applications" data-book-nav="ch14">Ch. 14</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>payment_request.ts</code>, <code>http402.ts</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-19</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Cached Responses</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch10#ch10_payment_requests_and_transport" data-book-nav="ch10">Ch. 10</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>cache.rs</code> (standalone module)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-20</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Signature on Mint Quote</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch07#ch07_minting_and_melting" data-book-nav="ch07">Ch. 7</a>, <a href="/book/ch14#ch14_security_and_applications" data-book-nav="ch14">Ch. 14</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>quotes.rs</code>, <code>quotes.ts</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-21</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Clear authentication</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch11#ch11_authentication_and_ops" data-book-nav="ch11">Ch. 11</a>, <a href="/book/ch14#ch14_security_and_applications" data-book-nav="ch14">Ch. 14</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>auth.rs</code> (standalone module), <code>auth.ts</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-22</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Blind authentication</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch11#ch11_authentication_and_ops" data-book-nav="ch11">Ch. 11</a>, <a href="/book/ch14#ch14_security_and_applications" data-book-nav="ch14">Ch. 14</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>auth.rs</code>, <code>signatory.rs</code>, <code>auth.ts</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-23</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Payment Method: BOLT11</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch07#ch07_minting_and_melting" data-book-nav="ch07">Ch. 7</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>quotes.rs</code>, <code>http.rs</code>, <code>quotes.ts</code>, <code>mint.ts</code> (simulated backend)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-24</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">HTTP 402 Payment Required</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch14#ch14_security_and_applications" data-book-nav="ch14">Ch. 14</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>http402.ts</code> + live HTTP <code>402</code> harmony test (<code>code/book-tests/ch14/harmony/</code>)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-25</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Payment Method: BOLT12</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch07#ch07_minting_and_melting" data-book-nav="ch07">Ch. 7</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Conceptual coverage (reusable Lightning offers)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-26</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Payment Request Bech32m Encoding</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch10#ch10_payment_requests_and_transport" data-book-nav="ch10">Ch. 10</a>, <a href="/book/ch14#ch14_security_and_applications" data-book-nav="ch14">Ch. 14</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>payment_request.ts</code>, <code>http402.ts</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-27</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Nostr Mint Backup</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch14#ch14_security_and_applications" data-book-nav="ch14">Ch. 14</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Conceptual coverage (Nostr Mint list backup)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-28</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Pay to Blinded Key (P2BK)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">Ch. 13</a>, <a href="/book/ch14#ch14_security_and_applications" data-book-nav="ch14">Ch. 14</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>nutroot.rs</code>, <code>nutroot.ts</code> (slot blinding), <code>http402.ts</code> (<code>stripProofMetadata</code>)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-29</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Batched Mint</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Listed for completeness</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Reference only (not implemented in PoC)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-30</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Payment Method: Onchain</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch14#ch14_security_and_applications" data-book-nav="ch14">Ch. 14</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Conceptual coverage (<code>fee_index</code> security analysis; draft <code>fee_index</code> helper in <code>v3_transcript.rs</code>/<code>.ts</code>; no onchain backend)</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="sect2">
+<h3 id="_draft_proposals_covered_in_this_book">Draft Proposals Covered in This Book</h3>
+<div class="paragraph">
+<p>The proposals below are <strong>not merged</strong> in the <code>cashubtc/nuts</code> snapshot used for this book (<code>8f83a97</code>) and are labeled as drafts in their respective chapters.</p>
+</div>
+<table class="tableblock frame-all grid-all stretch">
+<colgroup>
+<col style="width: 22.2222%;">
+<col style="width: 33.3333%;">
+<col style="width: 22.2222%;">
+<col style="width: 22.2223%;">
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">Proposal</th>
+<th class="tableblock halign-left valign-top">Scope</th>
+<th class="tableblock halign-left valign-top">Chapters</th>
+<th class="tableblock halign-left valign-top">PoC Modules</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>cashubtc/nuts#443</code> (Draft Keysets v3)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">BLS12-381 blind signatures, v3 Keyset IDs (<code>02</code> prefix), canonical TLV transcripts, Nutroot Merkle trees, and v3-adapted P2BK slot blinding.</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch12#ch12_v3_bls_and_transcripts" data-book-nav="ch12">Ch. 12</a>, <a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">Ch. 13</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>v3_transcript.rs</code>, <code>v3_transcript.ts</code>, <code>nutroot.rs</code>, <code>nutroot.ts</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>cashubtc/nuts#445</code> (Transactions)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Unified <code>POST /v1/transaction</code> container binding inputs and outputs under one TLV transcript.</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch12#ch12_v3_bls_and_transcripts" data-book-nav="ch12">Ch. 12</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>v3_transcript.rs</code>, <code>v3_transcript.ts</code> (transcript helpers; no <code>/v1/transaction</code> HTTP route)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>cashubtc/nuts#464</code> (<code>nutspA</code>)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Multi-party signing package format and leaf-bound <code>Cashu_NutrootScript</code> digest.</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">Ch. 13</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>nutroot.rs</code> (<code>script_digest</code>), <code>nutroot.ts</code> (<code>scriptDigest</code> + <code>nutspA</code> codec)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>cashubtc/nuts#388</code> &amp; <code>#451</code> (PoL)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Proof of Liabilities sum-MMR epoch manifests (draft PR <code>#388</code>) and transparency logs with signed receipts (open issue <code>#451</code>).</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch14#ch14_security_and_applications" data-book-nav="ch14">Ch. 14</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Conceptual analysis</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>cashubtc/nuts#498</code> (<code>NUT-24</code> Fees)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Aligning <code>NUT-24</code> HTTP 402 face-value checks with <code>NUT-18</code> net-of-input-fee semantics.</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a href="/book/ch14#ch14_security_and_applications" data-book-nav="ch14">Ch. 14</a></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>http402.ts</code> (<code>feePpkByKeyset</code> server policy)</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+</div>

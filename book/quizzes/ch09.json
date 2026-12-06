@@ -1,0 +1,130 @@
+{
+  "chapter": 9,
+  "title": "Chapter 9: Spending Conditions: P2PK, Multisig, Timelocks, and HTLCs",
+  "questions": [
+    {
+      "id": "ch09-q1",
+      "prompt": "Why can a Mint enforce a NUT-10 spending condition without breaking blind signatures at minting time, and why can't the Mint catch a malformed lock at issuance?",
+      "options": {
+        "A": "The Mint parses the JSON secret during POST /v1/mint before signing B', rejecting malformed tags immediately before any ecash proof is issued.",
+        "B": "The Mint encrypts the spending rules inside the DLEQ proof during issuance, then decrypts and enforces those rules when the proof is later spent.",
+        "C": "The wallet sends the spending conditions in a separate HTTP header at minting time so the Mint can cache and check them alongside the keyset ID.",
+        "D": "The Mint only sees blinded point B' at issuance and reads the JSON secret at spend time, so the Mint cannot catch malformed locks before spend."
+      },
+      "correct": "D",
+      "onWrong": {
+        "A": "Because B' = Y + r*G blinds the secret, the Mint never sees the JSON secret at minting time and cannot validate it until spend time.",
+        "B": "DLEQ proofs prove equal discrete logarithms (C' = k*B' and A = k*G); they never carry or encrypt spending conditions.",
+        "C": "Sending rules in an HTTP header at minting time would break blindness by letting the Mint link issuance to spending."
+      },
+      "onWrongPair": {
+        "A,B": "The Mint is completely blind to the JSON secret at issuance (neither parsing it nor encrypting it in DLEQ), so malformed locks are only discovered at spend time.",
+        "A,C": "At issuance the Mint sees only B', never the JSON secret or any rule header — which preserves blindness but means the Mint cannot catch malformed locks early.",
+        "B,C": "Neither DLEQ nor HTTP headers carry spending rules; rules live inside the blinded secret and are only checked when revealed at spend time."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — blindness hides the JSON secret until spend time, so the Mint cannot reject a malformed lock at minting and broken locks burn funds at spend.",
+        "A": "Right! Because B' hides the secret at issuance, the Mint only parses NUT-10 rules at spend time — so it cannot catch malformed locks early.",
+        "B": "Right! Rules live inside the blinded secret, not DLEQ, so the Mint only enforces them at spend time.",
+        "C": "Right! No rules are sent at issuance; the Mint only sees and enforces the JSON secret when the proof is spent.",
+        "A,B": "Exactly — the Mint only sees B' at issuance and enforces the JSON secret at spend time, so malformed locks burn funds.",
+        "A,C": "Exactly — blindness hides the secret until spend time, so the Mint cannot catch malformed locks at issuance.",
+        "B,C": "Exactly — rules live inside the blinded secret and are only parsed at spend time.",
+        "A,B,C": "Quick reset: The Mint sees only blinded B' at issuance and reads the NUT-10 JSON secret at spend time, so it cannot reject malformed locks early."
+      }
+    },
+    {
+      "id": "ch09-q2",
+      "prompt": "In a NUT-11 2-of-3 multisig lock, why must the Mint count distinct authorized x-only public keys with valid signatures rather than deduplicating witness.signatures?",
+      "options": {
+        "A": "Because NUT-11 lets one key appear with both 02 and 03 prefixes, so counting distinct compressed encodings would satisfy a 2-of-3 threshold.",
+        "B": "Because BIP-340 auxiliary randomness lets one signer produce two different valid signatures on the same message, bypassing a 2-of-3 check.",
+        "C": "Because witness.signatures holds one signature per input proof rather than per signer, so multi-input swaps inflate the unique signature count.",
+        "D": "Because BIP-340 signatures are malleable in their s-value, so a verifier can flip s to n-s and double-count the same signer's single signature."
+      },
+      "correct": "B",
+      "onWrong": {
+        "A": "NUT-11 forbids duplicate x-only keys in the same pathway (02/03 duplicates make the lock unspendable); the bug with counting signatures is BIP-340 auxiliary randomness.",
+        "C": "Under SIG_INPUTS each proof carries its own witness, and under SIG_ALL only inputs[0].witness holds the signatures for the whole transaction.",
+        "D": "BIP-340 Schnorr signatures are non-malleable in s (only one valid s exists for a given R), but auxiliary randomness lets one key produce distinct (R, s) pairs."
+      },
+      "onWrongPair": {
+        "A,C": "Neither 02/03 duplicates nor per-input arrays explain it: BIP-340 auxiliary randomness lets a single key produce multiple distinct valid signatures on the same message.",
+        "A,D": "BIP-340 isn't s-malleable and duplicate x-only keys are rejected; instead, BIP-340 auxiliary randomness lets one signer emit two distinct valid signatures.",
+        "C,D": "The real hazard is that BIP-340 auxiliary randomness lets a single signer generate multiple distinct valid signatures for the same message, defeating signature deduplication."
+      },
+      "onCorrectByHistory": {
+        "": "Exactly right — deduplicating signature bytes is not enough because one key can emit two distinct BIP-340 signatures; the Mint must count distinct authorized x-only keys.",
+        "A": "Yes! Duplicate x-only keys are rejected up front; the reason to count distinct keys is that BIP-340 auxiliary randomness lets one signer emit multiple valid signatures.",
+        "C": "Yes! Counting distinct authorized x-only keys prevents a single signer from reusing BIP-340 auxiliary randomness to satisfy an M-of-N threshold.",
+        "D": "Yes! BIP-340 isn't s-malleable, but auxiliary randomness lets one signer emit distinct (R, s) signatures, so you must count distinct authorized x-only keys.",
+        "A,C": "Spot on — one signer can emit multiple distinct BIP-340 signatures via auxiliary randomness, so the Mint must count distinct authorized x-only keys.",
+        "A,D": "Spot on — BIP-340 auxiliary randomness lets one key produce distinct valid signatures, so only distinct authorized x-only keys count.",
+        "C,D": "Spot on — counting distinct authorized x-only keys stops one signer from using BIP-340 auxiliary randomness to forge a 2-of-3 quorum.",
+        "A,C,D": "Quick reset: BIP-340 auxiliary randomness lets one signer produce multiple distinct valid signatures on the same message, so the Mint must count distinct authorized x-only keys."
+      }
+    },
+    {
+      "id": "ch09-q3",
+      "prompt": "A P2PK proof has locktime = 1750000000, data = K_carol, and refund = K_alice. Which statement is true at the exact boundary now = 1750000000 and one second later at now = 1750000001?",
+      "options": {
+        "A": "At 1750000000 only Carol can spend (active lock); at 1750000001 both Carol's primary pathway and Alice's refund pathway are independently valid.",
+        "B": "At 1750000000 Alice's refund pathway is already open because expiry checks now >= locktime, while Carol's primary pathway remains open as well.",
+        "C": "At 1750000000 only Carol can spend (active lock); at 1750000001 Carol's primary pathway closes permanently and only Alice's refund key works.",
+        "D": "At 1750000000 only Carol can spend (active lock); at 1750000001 the proof becomes anyone-can-spend without a witness even with refund present."
+      },
+      "correct": "A",
+      "onWrong": {
+        "B": "NUT-11 defines locktime expiry as strictly greater (now > locktime), so at now == 1750000000 the lock is still active and Alice cannot refund yet.",
+        "C": "In NUT-11, expiry never disables the primary pathway — at now > locktime both Carol's primary pathway and Alice's refund pathway are independently open.",
+        "D": "An expired proof only becomes anyone-can-spend when NO refund tag is present; with refund = K_alice, a valid witness is still required."
+      },
+      "onWrongPair": {
+        "B,C": "Expiry requires now > locktime (not >=), and even after expiry Carol's primary pathway stays open alongside Alice's refund pathway.",
+        "B,D": "At now == locktime the lock is still active, and at now > locktime a present refund tag opens both pathways rather than making the proof anyone-can-spend.",
+        "C,D": "At now == locktime only Carol can spend; at now > locktime with a refund tag, BOTH Carol's primary pathway and Alice's refund pathway are independently valid."
+      },
+      "onCorrectByHistory": {
+        "": "Nailed it — now <= locktime keeps the lock active (Carol only), and now > locktime with a refund tag keeps Carol's primary pathway open alongside Alice's refund.",
+        "B": "Right! Expiry is strictly now > locktime, so 1750000000 is still active, and at 1750000001 both pathways are open.",
+        "C": "Right! Expiry never revokes the primary pathway — at 1750000001 both Carol's primary pathway and Alice's refund pathway are valid.",
+        "D": "Right! Anyone-can-spend only happens when refund is absent; here both Carol and Alice have independent valid pathways at 1750000001.",
+        "B,C": "Exactly — strictly now > locktime for expiry, and both pathways stay open once expired with a refund tag.",
+        "B,D": "Exactly — 1750000000 is still active, and 1750000001 opens Alice's refund alongside Carol's primary pathway.",
+        "C,D": "Exactly — with a refund tag, 1750000001 opens both pathways independently rather than closing primary or dropping witness checks.",
+        "B,C,D": "Quick reset: Locktime expiry is strictly now > locktime, and when a refund tag is present, both primary and refund pathways are independently valid after expiry."
+      }
+    },
+    {
+      "id": "ch09-q4",
+      "prompt": "Why is it safer operationally to swap an HTLC proof into plain proofs before melting it to Lightning, and how does the Mint hash witness.preimage?",
+      "options": {
+        "A": "Because melting exposes preimage while the Lightning route is still pending, and the Mint hashes the 64-character ASCII hex string directly.",
+        "B": "Because melting an HTLC requires SIG_ALL over the melt quote ID before routing, and the Mint hashes the UTF-8 JSON of the full witness object.",
+        "C": "Because melting reveals preimage before Lightning settles (risking a leak if routing fails), and the Mint hashes the 32 decoded raw bytes.",
+        "D": "Because NUT-08 blank change outputs cannot be signed by an HTLC witness during melt, and the Mint hashes the 32 decoded raw bytes of preimage."
+      },
+      "correct": "C",
+      "onWrong": {
+        "A": "The operational reason is right, but the Mint does NOT hash the 64-char ASCII hex string — NUT-14 hashes the 32 decoded raw bytes (SHA256(hex_decode(preimage))).",
+        "B": "Melting an HTLC does not require SIG_ALL, and the Mint hashes only the 32 decoded raw bytes of witness.preimage, not the JSON witness object.",
+        "D": "NUT-08 blank change works fine with HTLC melts; the reason to swap first is to avoid revealing preimage before a potentially failing Lightning payment settles."
+      },
+      "onWrongPair": {
+        "A,B": "Swapping first avoids leaking preimage on a failed Lightning melt, and NUT-14 hashes the 32 decoded raw bytes of witness.preimage (not ASCII hex or JSON).",
+        "A,D": "You got half in A (avoiding preimage leak on melt) and half in D (hashing the 32 decoded raw bytes) — C combines both correctly.",
+        "B,D": "Swapping first avoids exposing preimage to the Mint before Lightning settles, and the Mint verifies SHA256(hex_decode(witness.preimage)) == secret.data."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — swapping first avoids exposing preimage before a potentially failing Lightning melt, and NUT-14 always hashes the 32 decoded raw bytes.",
+        "A": "Right! Swapping first prevents leaking preimage on a failed melt, and the Mint hashes the 32 decoded raw bytes rather than the ASCII hex text.",
+        "B": "Right! Swapping first separates preimage disclosure from Lightning routing, and NUT-14 hashes the 32 decoded raw bytes of witness.preimage.",
+        "D": "Right! NUT-08 change works fine; the real risk is disclosing preimage before Lightning settles, and the Mint hashes the 32 decoded raw bytes.",
+        "A,B": "Exactly — swap first to avoid leaking preimage on a failed melt, and hash the 32 decoded raw bytes.",
+        "A,D": "Exactly — C combines both halves: avoiding preimage leak on a failed melt and hashing the 32 decoded raw bytes.",
+        "B,D": "Exactly — swapping first separates preimage reveal from Lightning routing, and NUT-14 hashes the 32 decoded raw bytes.",
+        "A,B,D": "Quick reset: Swap an HTLC before melting so preimage isn't disclosed on a failed Lightning route, and always hash the 32 decoded raw bytes of witness.preimage."
+      }
+    }
+  ]
+}

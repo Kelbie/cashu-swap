@@ -1,0 +1,130 @@
+{
+  "chapter": 1,
+  "title": "Chapter 1: Introduction",
+  "questions": [
+    {
+      "id": "ch01-q1",
+      "prompt": "In the carbon-lined envelope analogy, why can't Bob (the Mint) link Alice's withdrawal to Carol's redemption from the cryptographic transcript alone?",
+      "options": {
+        "A": "Alice encrypts the serial number with Carol's public key before handing the sealed envelope to Bob.",
+        "B": "Bob deletes his database of issued blind signatures as soon as Alice disconnects from the Mint.",
+        "C": "Bob stamps the sealed envelope without seeing the serial, and Alice unseals it before paying Carol.",
+        "D": "Bob compares his mint stamp C_ with Carol's C, but Lightning routing scrambles C in transit."
+      },
+      "correct": "C",
+      "onWrong": {
+        "A": "Carol isn't even involved when Alice mints the note — Alice blinds the serial herself using her own random factor, not Carol's key.",
+        "B": "Chaumian unlinkability does not rely on Bob deleting logs; on real secp256k1 with uniformly random r, every past B_ and redeemed Y has exactly one matching r, so every pairing is equally likely (though timing, IP, and amount metadata can still leak outside the math).",
+        "D": "Lightning does not touch or scramble ecash signatures — Carol presents the exact unblinded C Alice computed, and on secp256k1 every past B_ has an equally likely matching r for Carol's Y."
+      },
+      "onWrongPair": {
+        "A,B": "Both A and B look for privacy outside the blind signature itself (recipient encryption or trusting Bob to delete logs). Think about what the carbon-lined envelope hides while Bob stamps it.",
+        "A,D": "Neither Carol's key (A) nor Lightning routing (D) modifies the serial or signature. Alice creates unlinkability herself before Bob stamps the envelope.",
+        "B,D": "Neither log deletion (B) nor Lightning routing (D) explains why every past blinded message B_ is equally likely to match Carol's coin on secp256k1."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — blinding lets Bob stamp the envelope without reading the serial inside; on secp256k1, a uniformly random r makes every (B_, Y) pairing equally likely.",
+        "A": "Right! Notice the contrast with A: Alice doesn't need Carol's key at all — she blinds the serial with her own random factor before Bob stamps it.",
+        "B": "Right! Unlike B, cryptographic unlinkability holds even if Bob archives every blind-signing transcript, because a uniformly random r makes every (B_, Y) pairing equally likely (though timing or IP metadata can still leak outside the math).",
+        "D": "Right! Unlike D, Lightning doesn't scramble C — blinding with a uniformly random r makes every past B_ equally consistent with Carol's redeemed Y.",
+        "A,B": "Exactly — you ruled out recipient encryption (A) and trusting Bob to delete logs (B). Alice hides the serial inside the carbon-lined envelope before Bob stamps it.",
+        "A,D": "Exactly — neither recipient encryption (A) nor Lightning routing (D) creates unlinkability; blinding hides the serial while still letting Bob stamp the right denomination.",
+        "B,D": "Exactly — unlinkability comes from the blind stamp itself, not Bob's log policy (B) or Lightning's network layer (D).",
+        "A,B,D": "Now you've got it! Quick reset: Alice hides a serial inside a carbon-lined envelope, Bob stamps '64 sats' on the outside without seeing the serial, and Alice tears off the envelope so Carol spends a stamped slip Bob cannot match to any single issuance."
+      }
+    },
+    {
+      "id": "ch01-q2",
+      "prompt": "Even when the cryptographic transcript keeps Alice unlinkable from Carol, what can Bob still prevent — and how?",
+      "options": {
+        "A": "Double-spending, by recording every redeemed serial in a spent list and rejecting repeats.",
+        "B": "Double-spending, because a valid blind signature mathematically proves the coin is fresh.",
+        "C": "Custodial loss, by letting Carol reclaim her sats on-chain even if Bob shuts down.",
+        "D": "Fractional-reserve issuance, because blind signatures publish every satoshi to a public ledger."
+      },
+      "correct": "A",
+      "onWrong": {
+        "B": "A valid signature only proves Bob *issued* the coin — a copied bearer note has the exact same valid signature! Only Bob's spent-secrets database stops repeats.",
+        "C": "Cashu Mints are custodial: if Bob disappears with the underlying Bitcoin, ecash notes cannot be redeemed on-chain without Bob's cooperation.",
+        "D": "Blind signatures leave no public ledger, so cryptography alone cannot stop a dishonest Mint from signing unbacked ecash."
+      },
+      "onWrongPair": {
+        "B,C": "Signatures alone cannot detect copies (B), and Mints are custodial with no unilateral on-chain exit (C). Focus on the one state table Bob *does* maintain.",
+        "B,D": "A valid signature doesn't prove a coin is unspent (B), and blind signatures create no public audit ledger (D). Ask: how does Bob catch a copied note?",
+        "C,D": "Cashu is custodial (so C is false) and has no public solvency ledger (so D is false). Look at what Bob checks when Carol hands him a note."
+      },
+      "onCorrectByHistory": {
+        "": "Exactly — Bob verifies his own cryptographic stamp and checks the note's serial number against his spent list, blocking double-spends without knowing who originally minted it.",
+        "B": "Right! Notice why B fails: a valid signature proves issuance, not freshness — Bob still needs his spent list to reject copied notes.",
+        "C": "Right! Remembering that Mints are custodial (ruling out C) is essential: Bob enforces double-spend protection via his spent list, while you trust Bob with custody.",
+        "D": "Right! Blind signatures leave no public ledger (ruling out D), but Bob's spent-serial list still prevents double-spending.",
+        "B,C": "Got it — signatures don't stop copies (B) and Mints are custodial (C). What Bob *does* enforce is checking his stamp and marking each redeemed serial number spent.",
+        "B,D": "Got it — once you rule out signature-only freshness (B) and a public ledger (D), the core Mint check is simple: valid stamp + unseen serial number.",
+        "C,D": "Got it — Mints are custodial (not C) and leave no public ledger (not D); Bob's job at redemption is simply checking his stamp and his spent-serial list.",
+        "B,C,D": "Quick reset: When Carol redeems a note, Bob checks two things — (1) is my stamp valid? and (2) has this serial number already been spent? If unseen, he marks it spent and pays out."
+      }
+    },
+    {
+      "id": "ch01-q3",
+      "prompt": "In the toy example (G = 10, k = 7, K = 70, Y = 6, r = 3), Bob returns C_ = 252. Why does Alice subtract r × K (210) instead of subtracting the r × G (30) she originally added?",
+      "options": {
+        "A": "Alice actually divides C_ by her blinding factor r = 3 rather than subtracting either value.",
+        "B": "Multiplying (Y + r × G) by k scaled the mask into r × (k × G) = r × K, which public K cancels.",
+        "C": "Subtracting r × G (30) is enough because Alice added 30 before Bob signed the blinded message.",
+        "D": "Subtracting 210 only works because Alice applies SHA-256 to C_ to remove both r and G."
+      },
+      "correct": "B",
+      "onWrong": {
+        "A": "Dividing 252 by 3 gives 84, not 42 — blinding added r × G, so unblinding must subtract r × K, not divide by r.",
+        "C": "Subtracting 30 from 252 leaves 222, not 42! Because Bob multiplied the entire sum (Y + r × G) by k, the mask grew by a factor of k into k × 30 = 210 = r × K.",
+        "D": "SHA-256 is a one-way hash; it destroys algebraic structure rather than cancelling r × K."
+      },
+      "onWrongPair": {
+        "A,C": "Neither dividing by r (A) nor subtracting the unscaled 30 (C) gives 42. Expand k × (Y + r × G) using the distributive law.",
+        "A,D": "Division (A) and hashing (D) both break the linear algebra. Look at C_ = k × Y + r × (k × G): which public value equals k × G?",
+        "C,D": "Subtracting 30 leaves 222 (not 42), and hashing C_ destroys the signature. Expand k × (Y + r × G) to see why K = k × G cancels the scaled mask."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — multiplying (Y + r × G) by k scales Alice's disguise into r × (k × G) = r × K, so Alice cancels it using only Bob's public key K.",
+        "A": "Right! Unlike division (A), additive blinding cancels cleanly by subtracting r × K.",
+        "C": "Right! Because Bob multiplied everything by k, the original 30 became 7 × 30 = 210 = r × K — so subtracting 30 leaves 180 of leftover disguise.",
+        "D": "Right! Instead of hashing (D), unblinding relies on exact algebraic cancellation: (k × Y + r × K) - r × K = k × Y.",
+        "A,C": "Exactly — neither dividing by r nor subtracting 30 works; Bob's multiplication by k scales the disguise into r × K.",
+        "A,D": "Exactly — once you set aside division and hashing, subtracting r × K using Bob's public key K = k × G is the entire trick.",
+        "C,D": "Exactly — the disguise grew by a factor of k into r × K, so Alice cancels it with public K without touching SHA-256.",
+        "A,C,D": "Quick reset: C_ = k × (Y + r × G) = k × Y + r × (k × G) = k × Y + r × K. Because Bob multiplied everything by k, Alice subtracts r × K (210), not r × G (30)."
+      }
+    },
+    {
+      "id": "ch01-q4",
+      "prompt": "What does an optional NUT-12 DLEQ proof let a wallet detect — and why should the wallet strip the entire dleq field before sending the coin back to Bob?",
+      "options": {
+        "A": "It proves the coin is still unspent so Carol never swaps it; stripping it keeps tokens compact.",
+        "B": "It detects a key mismatch against public key K; stripping it removes r, e, and s that link issuance.",
+        "C": "It proves Bob holds matching Bitcoin reserves on Lightning; stripping it hides Alice's balance.",
+        "D": "It is mandatory under NUT-00 for every proof, and wallets only strip it when melting to Lightning."
+      },
+      "correct": "B",
+      "onWrong": {
+        "A": "DLEQ only verifies which key signed the coin — it says nothing about whether Alice already spent a copy, so Carol still needs a swap to settle.",
+        "C": "DLEQ proves key honesty against K, never bitcoin solvency — Bob can produce a valid DLEQ proof on an unbacked coin.",
+        "D": "NUT-12 DLEQ is an optional extension (not mandatory in NUT-00), and wallets SHOULD strip the entire dleq field before sending proofs back to Bob on *any* spend (swap or melt)."
+      },
+      "onWrongPair": {
+        "A,C": "DLEQ neither proves a coin is unspent (A) nor proves Bitcoin reserves (C). Focus on what DLEQ checks about Bob's signing key vs. advertised public key K.",
+        "A,D": "DLEQ does not replace swapping (A) and is optional under NUT-12 (D). Ask: what key mismatch does DLEQ detect, and why is returning r, e, and s to Bob dangerous?",
+        "C,D": "DLEQ cannot prove solvency (C) and SHOULD be stripped on swaps as well as melts (D). Think about what links the DLEQ receipt back to issuance."
+      },
+      "onCorrectByHistory": {
+        "": "Nailed it — DLEQ detects a signing-key mismatch against K (and lets Carol verify offline), while stripping the entire dleq field removes r, e, and s that would link redemption back to issuance.",
+        "A": "Right! Remember the boundary from A: DLEQ verifies Bob's signing key, not whether a coin is unspent — Carol still swaps to settle.",
+        "C": "Right! Remember the custodial boundary from C: DLEQ proves key honesty against K, never bitcoin solvency, and stripping it protects unlinkability.",
+        "D": "Right! DLEQ is optional (NUT-12), and wallets SHOULD strip the entire dleq field before any spend back to Bob.",
+        "A,C": "Exactly — DLEQ doesn't prove freshness (A) or solvency (C); it detects a key mismatch against K and SHOULD be stripped before spending.",
+        "A,D": "Exactly — DLEQ verifies the signing key (not spent state) and is an optional NUT-12 receipt that wallets SHOULD strip before Bob sees the proof again.",
+        "C,D": "Exactly — once you rule out solvency proof and melt-only stripping, the rule is clear: verify against K, then strip the entire dleq field (r, e, and s) before sending to Bob.",
+        "A,C,D": "Quick reset: DLEQ lets a wallet detect if Bob signed with a mismatched private key instead of the key behind advertised K (though a Mint serving a unique keyset K' passes DLEQ against K'). Because dleq carries r, e, and s tied to issuance, wallets SHOULD strip it before sending the coin back to Bob."
+      }
+    }
+  ]
+}

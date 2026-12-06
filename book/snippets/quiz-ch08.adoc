@@ -1,0 +1,43 @@
+=== Review Questions
+
+Check your intuition before moving on (answers appear in <<appd_answer_key,Appendix D>>).
+
+[%unbreakable]
+--
+*1. In NUT-13 V2 derivation for a 33-byte 01... keyset ID, how are secret and blinding factor r derived from the 64-byte BIP-39 seed?*
+
+* <<ans-ch08-q1-A,A. Both use BIP-32 path m/129372'/0'/{id_int}'/{counter}'/{0|1} computed from the first 8 bytes of the 01... keyset ID modulo 2^31 - 1.>>
+* <<ans-ch08-q1-B,B. Both use HMAC-SHA512 over the mnemonic string directly, and both digests are reduced modulo the secp256k1 order n before hex encoding.>>
+* <<ans-ch08-q1-C,C. Both use HMAC-SHA256(seed, "Cashu_KDF_HMAC_SHA256" || keyset_id || u64be(counter) || type), with secret kept raw as hex and r reduced mod n.>>
+* <<ans-ch08-q1-D,D. Secret uses SHA-256(seed || counter) while r is chosen randomly per output and stored inside the Mint's blinded_messages table for later restore.>>
+--
+
+[%unbreakable]
+--
+*2. Why must a wallet reserve its per-keyset counter on disk BEFORE sending a mint, swap, or melt request, and never roll it back after a network timeout?*
+
+* <<ans-ch08-q2-A,A. If the Mint signed those B_ points before the drop, reusing the counter fails with 11003, while staying advanced lets /v1/restore recover them.>>
+* <<ans-ch08-q2-B,B. Because NUT-09 /v1/restore requires every counter from 0 to N to be signed with zero gaps, so rolling back a counter would make the Mint reject future restore batches.>>
+* <<ans-ch08-q2-C,C. Because rolling back a counter changes the BIP-39 PBKDF2 salt for that keyset, making previously unblinded proofs fail NUT-07 checkstate verification.>>
+* <<ans-ch08-q2-D,D. Because the Mint tracks each wallet's current counter in SQLite and permanently freezes the keyset with error 12002 if a lower counter arrives.>>
+--
+
+[%unbreakable]
+--
+*3. A wallet restores a keyset with existing local counter = 20 and finds signed outputs at counters 3 (UNSPENT, 32 sats), 9 (SPENT, 8 sats), and 24 (SPENT, 4 sats). What balance and next counter must it record?*
+
+* <<ans-ch08-q3-A,A. Balance 44 sats and next counter 25, because every signature returned by POST /v1/restore is automatically spendable until the wallet sends it.>>
+* <<ans-ch08-q3-B,B. Balance 32 sats and next counter 20, because spent counters 9 and 24 are discarded and the existing counter 20 already exceeds unspent counter 3.>>
+* <<ans-ch08-q3-C,C. Balance 32 sats and next counter 45, because the wallet must add highest_found + 1 (25) onto its existing counter (20) to avoid collisions.>>
+* <<ans-ch08-q3-D,D. Balance 32 sats and next counter 25, because only UNSPENT proofs count toward balance while next counter uses max(20, 24 + 1) including spent hits.>>
+--
+
+[%unbreakable]
+--
+*4. Why does a wallet restoring from a 12-word seed need POST /v1/restore (NUT-09) instead of calling POST /v1/checkstate (NUT-07) directly on derived secrets?*
+
+* <<ans-ch08-q4-A,A. Because POST /v1/checkstate requires a valid NUT-20 BIP-340 Schnorr signature for every Y point, which a wiped wallet cannot derive from its seed.>>
+* <<ans-ch08-q4-B,B. Because checkstate returns UNSPENT for any unseen Y and never returns blind signatures C_ or amounts, so it cannot tell live proofs from unused counters.>>
+* <<ans-ch08-q4-C,C. Because POST /v1/checkstate only queries the Mint's currently active keyset, whereas POST /v1/restore is the only endpoint that accepts inactive keysets.>>
+* <<ans-ch08-q4-D,D. Because the wallet must hash NUT-07 queries with SHA-512 instead of hash_to_curve, making them incompatible with NUT-13 deterministic secrets.>>
+--

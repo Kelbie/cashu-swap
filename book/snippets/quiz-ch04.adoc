@@ -1,0 +1,43 @@
+=== Review Questions
+
+Check your intuition before moving on (answers appear in <<appd_answer_key,Appendix D>>).
+
+[%unbreakable]
+--
+*1. Why does reusing the same DLEQ nonce r_dleq under the same denomination key k across two transcripts with distinct challenges (e1 != e2 mod n) compromise Bob's Mint?*
+
+* <<ans-ch04-q1-A,A. Both proofs produce identical R1 points, which lets Alice link Carol's later spend to issuance.>>
+* <<ans-ch04-q1-B,B. Subtracting s2 - s1 cancels r_dleq and lets anyone solve for Bob's private key k modulo n.>>
+* <<ans-ch04-q1-C,C. Reusing r_dleq causes hash_e to return zero, making every wallet reject Bob's blind signatures.>>
+* <<ans-ch04-q1-D,D. It exposes Alice's blinding factor r so Bob can unblind C_ and read Alice's secret x.>>
+--
+
+[%unbreakable]
+--
+*2. Before submitting a Proof back to Bob in POST /v1/swap or POST /v1/melt/{method}, why does NUT-12 say wallets SHOULD strip the entire dleq object ({ e, s, r }) rather than only removing r?*
+
+* <<ans-ch04-q2-A,A. Mints reject any swap input that contains extra JSON fields beyond amount, id, secret, and C.>>
+* <<ans-ch04-q2-B,B. Removing r without removing e and s breaks the Mint's C == k * Y signature verification check.>>
+* <<ans-ch04-q2-C,C. Even without r, keeping { e, s } lets Bob match or re-derive issued proofs to link the coin.>>
+* <<ans-ch04-q2-D,D. Keeping { e, s } inflates the NUT-02 input fee because fees scale with each proof's byte length.>>
+--
+
+[%unbreakable]
+--
+*3. How does NUT-12's challenge function hash_e(R1, R2, A, C') encode its four secp256k1 points before running SHA-256?*
+
+* <<ans-ch04-q3-A,A. As 520 ASCII bytes: four 130-character lowercase hex strings of 65-byte uncompressed SEC1 points.>>
+* <<ans-ch04-q3-B,B. As 132 raw bytes: four 33-byte compressed SEC1 points (0x02 or 0x03 || x) concatenated directly.>>
+* <<ans-ch04-q3-C,C. As 260 raw bytes: four 65-byte uncompressed SEC1 points (0x04 || x || y) concatenated directly.>>
+* <<ans-ch04-q3-D,D. As 264 ASCII bytes: four 66-character lowercase hex strings of 33-byte compressed SEC1 points.>>
+--
+
+[%unbreakable]
+--
+*4. Carol receives a Proof with a valid NUT-12 dleq ({ e, s, r }) and her wallet's offline verifyProofDleq check returns true against Bob's key A. What has Carol actually proved?*
+
+* <<ans-ch04-q4-A,A. Both that Bob signed the coin under key A and that Alice has not already double-spent it.>>
+* <<ans-ch04-q4-B,B. That Bob never showed Alice a different split-view keyset than the one other users received.>>
+* <<ans-ch04-q4-C,C. That Carol can safely skip swapping the coin at Bob because r locks the proof to her wallet.>>
+* <<ans-ch04-q4-D,D. That the signature C is genuine under key A, while settling against double-spends still requires a swap.>>
+--

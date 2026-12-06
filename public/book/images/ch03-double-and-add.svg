@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 248" width="640" height="248">
+  <defs>
+    <marker id="arr-k" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#1A1A1A"/>
+    </marker>
+    <marker id="arr-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#B45309"/>
+    </marker>
+  </defs>
+
+  <!-- Title -->
+  <text x="16" y="22" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="13" font-weight="bold" fill="#111111">Double-and-Add Scalar Multiplication: Computing 13 * G (Binary 1101)</text>
+  <text x="16" y="38" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" fill="#4A4A4A">On y^2 = x^3 + 7 (mod 43) with G = (2, 12): double at every bit, add into accumulator only when bit = 1.</text>
+
+  <!-- 4 Bit Cards -->
+  <!-- Bit 0 = 1 -->
+  <rect x="20" y="56" width="136" height="84" rx="6" fill="#FEF3C7" stroke="#B45309" stroke-width="1.6"/>
+  <text x="88" y="75" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10.5" font-weight="bold" fill="#92400E" text-anchor="middle">bit 0 = 1 (ADD)</text>
+  <text x="88" y="96" font-family="DejaVu Sans Mono, Courier, monospace" font-size="11" font-weight="bold" fill="#111111" text-anchor="middle">1 * G = (2, 12)</text>
+  <text x="88" y="116" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="9.5" fill="#4A4A4A" text-anchor="middle">start at G</text>
+  <text x="88" y="131" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#92400E" text-anchor="middle">acc = (2, 12)</text>
+
+  <!-- Arrow double -->
+  <line x1="156" y1="98" x2="174" y2="98" stroke="#1A1A1A" stroke-width="1.5" marker-end="url(#arr-k)"/>
+  <text x="166" y="90" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="9" font-weight="bold" fill="#4A4A4A" text-anchor="middle">2x</text>
+
+  <!-- Bit 1 = 0 -->
+  <rect x="176" y="56" width="136" height="84" rx="6" fill="#FAFAFA" stroke="#999999" stroke-width="1.2" stroke-dasharray="4,3"/>
+  <text x="244" y="75" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10.5" font-weight="bold" fill="#4A4A4A" text-anchor="middle">bit 1 = 0 (skip)</text>
+  <text x="244" y="96" font-family="DejaVu Sans Mono, Courier, monospace" font-size="11" fill="#333333" text-anchor="middle">2 * G = (7, 7)</text>
+  <text x="244" y="116" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="9.5" fill="#4A4A4A" text-anchor="middle">double only</text>
+  <text x="244" y="131" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#4A4A4A" text-anchor="middle">acc = (2, 12)</text>
+
+  <!-- Arrow double -->
+  <line x1="312" y1="98" x2="330" y2="98" stroke="#1A1A1A" stroke-width="1.5" marker-end="url(#arr-k)"/>
+  <text x="322" y="90" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="9" font-weight="bold" fill="#4A4A4A" text-anchor="middle">2x</text>
+
+  <!-- Bit 2 = 1 -->
+  <rect x="332" y="56" width="136" height="84" rx="6" fill="#FEF3C7" stroke="#B45309" stroke-width="1.6"/>
+  <text x="400" y="75" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10.5" font-weight="bold" fill="#92400E" text-anchor="middle">bit 2 = 1 (ADD)</text>
+  <text x="400" y="96" font-family="DejaVu Sans Mono, Courier, monospace" font-size="11" font-weight="bold" fill="#111111" text-anchor="middle">4 * G = (21, 18)</text>
+  <text x="400" y="116" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="9.5" fill="#4A4A4A" text-anchor="middle">acc + 4*G</text>
+  <text x="400" y="131" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#92400E" text-anchor="middle">acc = (12, 12)</text>
+
+  <!-- Arrow double -->
+  <line x1="468" y1="98" x2="486" y2="98" stroke="#1A1A1A" stroke-width="1.5" marker-end="url(#arr-k)"/>
+  <text x="478" y="90" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="9" font-weight="bold" fill="#4A4A4A" text-anchor="middle">2x</text>
+
+  <!-- Bit 3 = 1 -->
+  <rect x="488" y="56" width="136" height="84" rx="6" fill="#FEF3C7" stroke="#B45309" stroke-width="1.6"/>
+  <text x="556" y="75" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10.5" font-weight="bold" fill="#92400E" text-anchor="middle">bit 3 = 1 (ADD)</text>
+  <text x="556" y="96" font-family="DejaVu Sans Mono, Courier, monospace" font-size="11" font-weight="bold" fill="#111111" text-anchor="middle">8 * G = (32, 40)</text>
+  <text x="556" y="116" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="9.5" fill="#4A4A4A" text-anchor="middle">acc + 8*G</text>
+  <text x="556" y="131" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#92400E" text-anchor="middle">acc = (13, 21)</text>
+
+  <!-- Result banner -->
+  <line x1="556" y1="140" x2="556" y2="164" stroke="#B45309" stroke-width="1.6" marker-end="url(#arr-a)"/>
+  <rect x="20" y="168" width="604" height="66" rx="6" fill="#111111"/>
+  <text x="322" y="191" font-family="DejaVu Sans Mono, Courier, monospace" font-size="11.5" font-weight="bold" fill="#FFFFFF" text-anchor="middle">13 * G = (8*G) + (4*G) + (1*G) = (13, 21)</text>
+  <text x="322" y="211" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#FEF08A" text-anchor="middle">On 256-bit secp256k1: forward k * G takes up to 512 group ops (256 iterations).</text>
+  <text x="322" y="225" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#E5E5E5" text-anchor="middle">Best known classical attack (Pollard's rho) needs ~2^128 ops (infeasible).</text>
+</svg>

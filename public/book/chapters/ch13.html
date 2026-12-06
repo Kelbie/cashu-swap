@@ -1,0 +1,1095 @@
+<div class="sect1">
+<h2 id="ch13_v3_nutroot_and_blinding">Nutroot and Key Blinding: Private Spending Trees</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>In <a href="/book/ch12#ch12_v3_bls_and_transcripts" data-book-nav="ch12">[ch12_v3_bls_and_transcripts]</a>, every draft v3 <code>Proof.secret</code> became a single 33-byte <code>secp256k1</code> public key <code>P</code>.
+By contrast, <a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">[ch09_spending_conditions]</a> stored spending conditions (<code>NUT-10</code>/<code>11</code>/<code>14</code>) as plaintext JSON right inside <code>Proof.secret</code>.
+Every time Alice spent a timelocked or multisig coin, the Mint saw the entire policy—every co-signer&#8217;s public key, every refund key, and every locktime—even when the normal payment succeeded without a hitch.
+Worse, locking coins to Carol&#8217;s static public key let the Mint link every spend that exposed that key.</p>
+</div>
+<div class="paragraph">
+<p>This chapter solves those two privacy leaks—and adds a matching multi-party coordination tool—using three interlocking designs:</p>
+</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p><strong>Nutroot (a v3 <code>NUT-10</code> secret design in draft <code>nuts#443</code>):</strong> Hides an entire tree of fallback spending conditions inside one ordinary-looking 33-byte public key <code>P = K + t * G</code>, keeping unused rules hidden when the normal Key Path succeeds.</p>
+</li>
+<li>
+<p><strong>Pay-to-Blinded-Key (<code>NUT-28</code> / P2BK):</strong> Replaces static public keys with fresh one-time blinded keys, removing the direct static-key link for a Mint observing blinded keys.</p>
+</li>
+<li>
+<p><strong>Multi-Party Signing Packages (<code>nutspA</code>, draft <code>nuts#464</code>):</strong> A portable coordination format letting co-signers review a transaction transcript and add Script-Path signatures asynchronously without ever exposing the package to the Mint.</p>
+</li>
+</ol>
+</div>
+<div class="admonitionblock note">
+<table>
+<tr>
+<td class="icon">
+<div class="title">Note</div>
+</td>
+<td class="content">
+<div class="title">Specification &amp; Repository Status</div>
+<div class="paragraph">
+<p><strong>Merged <code>NUT-28</code> (v2 P2BK)</strong> (<code>28.md</code> on <code>cashubtc/nuts</code> <code>main</code>, carrying <code>p2pk_e</code> on <code>NUT-11</code>/<code>NUT-14</code> proofs) is merged in the main specification and shipped on default branches of <code>cdk</code>, <code>nutshell</code>, and <code>cashu-ts</code>.
+<strong>Nutroot</strong> and <strong>draft v3 <code>NUT-28</code></strong> (<code>cashubtc/nuts#443</code>, published head <code>88616fe7</code>—a separate v3 document sharing the <code>NUT-28</code> name) and <strong><code>nutspA</code></strong> (<code>cashubtc/nuts#464</code>, targeting <code>#443</code>) are <strong>open proposals</strong> not yet merged to <code>nuts</code> <code>main</code>.
+Among implementations, <code>cashu-ts</code> (<code>origin/main</code> <code>49a0acdd</code>) already merges Nutroot, v3 P2BK, and <code>nutspA</code>; <code>cdk</code> (<code>origin/nutroot-v3</code>) and <code>nutshell</code> (<code>origin/feature/bls12-381-v3-keyset</code>) keep Nutroot on unmerged feature branches; and <code>coco</code> (<code>master</code>) has neither P2BK nor Nutroot yet.</p>
+</div>
+</td>
+</tr>
+</table>
+</div>
+<div class="sect2">
+<h3 id="_nutroot_hiding_a_tree_inside_one_public_key">Nutroot: Hiding a Tree Inside One Public Key</h3>
+<div class="paragraph">
+<p>Imagine Alice pays Carol 8 sats with a safety net: if Carol has not claimed the coin before a refund deadline (say Friday), Alice can reclaim it from Friday onward while the coin remains unspent (Carol&#8217;s normal claim path stays valid too).</p>
+</div>
+<div class="paragraph">
+<p>With Nutroot, Alice seals that fallback rule inside a tamper-proof <strong>Merkle root</strong> and folds that fingerprint mathematically into Carol&#8217;s internal public key <code>K</code> (a 33-byte compressed <code>secp256k1</code> key, distinct from <a href="/book/ch12#ch12_v3_bls_and_transcripts" data-book-nav="ch12">[ch12_v3_bls_and_transcripts]</a>'s Mint G2 key):</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="text">t      = tagged_hash("Cashu_NutrootTweak", K(33B) || merkle_root) mod n
+secret = P = K + t * G</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Think of <code>t</code> as an offset computed directly from the hidden contract: anyone who knows <code>K</code> and the tree can compute <code>t</code>, so Carol simply adds <code>t</code> to her internal private key <code>k</code> to unlock <code>P</code> (<code>p' = (k + t) mod n</code>), while anyone without <code>k</code> cannot spend via the Key Path.
+(As usual for BIP-340 Schnorr, a signer negates <code>p'</code> if <code>P</code> has an odd <code>y</code>-coordinate.)</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><strong>Before the deadline (Key Path):</strong> Carol signs <code>input_digest</code> with <code>p'</code>. To the Mint, the spend uses the exact same public-key and signature format as a plain bearer coin—the Mint never sees the hidden refund rule.</p>
+</li>
+<li>
+<p><strong>After the deadline (Script Path):</strong> If the coin is still unspent, Alice reveals the <strong>serialized refund leaf</strong>, the internal key <code>K</code>, its sibling proof path to <code>merkle_root</code>, and her signature. The Mint hashes the leaf, verifies <code>K + t * G == P</code>, and checks the timestamp.</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>Notice the three ways a v3 secret <code>P</code> can be formed:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><strong>Untweaked bearer coin (<code>P = x * G</code>):</strong> A plain single-owner coin with no fallback tree and no tweak.</p>
+</li>
+<li>
+<p><strong>Empty tweak (<code>t = tagged_hash("Cashu_NutrootTweak", K) mod n</code>):</strong> For aggregated keys (MuSig2/FROST) with no script tree, draft <code>10.md</code> makes an empty tweak tied to <code>K</code> alone a <strong><code>MUST</code></strong> so every co-signer can verify nobody folded a hidden backdoor branch into <code>P</code>.</p>
+</li>
+<li>
+<p><strong>Tree tweak (<code>t = tagged_hash("Cashu_NutrootTweak", K || merkle_root) mod n</code>):</strong> Commits <code>1</code> to <code>8</code> fallback spending leaves into <code>P</code>.</p>
+</li>
+</ul>
+</div>
+<div class="sect3">
+<h4 id="_merkle_trees_a_tournament_bracket_of_rules">Merkle Trees: A Tournament Bracket of Rules</h4>
+<div class="paragraph">
+<p>Rather than hashing all fallback rules in one lump (which would force revealing every unused rule), Nutroot arranges <code>1</code> to <code>8</code> leaves in a <strong>Merkle tree</strong> (<a href="#fig_ch13_nutroot_tree">Nutroot 5-leaf Merkle tree fold and Key-Path vs. Script-Path spending</a>).
+Each serialized leaf is hashed with BIP-340 tagged SHA-256 <code>Cashu_NutrootLeaf</code>.
+Nutroot sorts those leaf hashes <strong>once</strong> (bytewise ascending), then pairs neighbors up the bracket using <code>Cashu_NutrootBranch(min || max)</code> (sorting each pair), promoting an unpaired last hash unchanged.
+A single leaf&#8217;s root is its leaf hash, duplicate leaves are kept distinct (<code>[A]</code> and <code>[A, A]</code> have different roots), and proving any leaf belongs in an 8-leaf tree takes at most <code>3</code> sibling hashes.</p>
+</div>
+<div id="fig_ch13_nutroot_tree" class="imageblock">
+<div class="content">
+<img src="/book/images/ch13-nutroot-merkle-tree.svg" alt="Nutroot 5-leaf Merkle tree and spend paths" width="100%">
+</div>
+<div class="title">Figure 1. Nutroot 5-leaf Merkle tree fold and Key-Path vs. Script-Path spending</div>
+</div>
+<div class="paragraph">
+<p>To spend via odd leaf <code>H4</code>, the spender reveals the <strong>serialized leaf</strong> for <code>H4</code>, <code>K</code>, and the single sibling hash <code>B0123</code>—the verifier derives <code>H4</code> and recomputes <code>Branch(B0123, H4)</code>, keeping the other four rules hidden behind <code>B0123</code>.</p>
+</div>
+</div>
+<div class="sect3">
+<h4 id="_nums_locking_the_front_door_script_only_coins">NUMS: Locking the Front Door (Script-Only Coins)</h4>
+<div class="paragraph">
+<p>When a coin must <strong>always</strong> enforce its script rules (such as a 2-of-3 escrow with no Key-Path bypass), Nutroot disables the Key Path using a <strong>NUMS</strong> ("Nothing Up My Sleeve") point <code>H = lift_x(SHA256(G_uncompressed))</code> derived from the <strong>65-byte uncompressed</strong> <code>secp256k1</code> generator <code>G</code> (<code>H = 0250929b...03ac0</code>, matching BIP-341), so nobody knows the private key of <code>H</code>.
+To avoid reusing raw <code>H</code> across coins, each coin picks a fresh offset scalar <code>u</code> in <code>[1, n-1]</code> (random or derived via <code>NUT-13</code> v3 type <code>0x02</code>) and sets <code>K = H + u * G</code>.</p>
+</div>
+<div class="paragraph">
+<p>The sender passes <code>K</code>, <code>tree</code>, <code>u</code>, and any P2BK helper key <code>E</code> inside <strong><code>spend_info</code></strong> (token metadata carried as CBOR <code>si</code> in Token V4, never sent to the Mint).
+In <code>spend_info</code>, <code>k</code> is mutually exclusive with both <code>E</code> and <code>u</code>; <code>K</code> is required when a tree is disclosed with neither <code>k</code> nor <code>E</code> (and recommended alongside <code>E</code> for third-party leaf signers—when <code>K</code> is disclosed with <code>E</code>, the receiver first checks whether slot <code>0</code> derived from <code>E</code> equals <code>K</code>, falling back to leaf-only blinding otherwise), and NUMS coins require <code>K</code>, <code>tree</code>, and <code>u</code>.
+Before accepting a coin, receivers verify <code>K == H + u * G</code> (for NUMS), reconstruct all 33 bytes of <code>P</code>, check that they can spend it, and verify the other parties' paths are acceptable.</p>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_leaf_encoding_nut_06_signaling_and_witnesses">Leaf Encoding, <code>NUT-06</code> Signaling, and Witnesses</h3>
+<div class="paragraph">
+<p>Every Nutroot leaf is a canonical binary TLV sequence: <code>leaf_version (0x00) || leaf_type (1B) || field TLVs</code> (each field has a 1-byte even tag, 2-byte big-endian length, and value; at most <code>512</code> body bytes including <code>leaf_type</code> and excluding <code>leaf_version</code>).
+Mints advertise supported leaves in <code>NUT-06</code> under <code>"10": { "supported": true, "leaves": ["0001", "0002", "0003", "0004"] }</code> and treat any unknown version, unknown type, or unadvertised leaf type as <strong>unsatisfiable</strong> (disabling only that branch—which permanently burns a NUMS coin whose only path uses an unlisted type).
+Wallets <code>MUST</code> build <strong>any</strong> Nutroot lock strictly from leaf types advertised by the Mint:</p>
+</div>
+<table class="tableblock frame-all grid-all stretch">
+<colgroup>
+<col style="width: 14.2857%;">
+<col style="width: 14.2857%;">
+<col style="width: 28.5714%;">
+<col style="width: 42.8572%;">
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">Type</th>
+<th class="tableblock halign-left valign-top">Name</th>
+<th class="tableblock halign-left valign-top">Required Fields</th>
+<th class="tableblock halign-left valign-top">Spend Rule</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>0x01</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>threshold</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>0x02</code> <code>n</code> (1B, <code>1..=keys.len()</code>), <code>0x04</code> <code>keys</code> (33 B each, no duplicate x-coords)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>n</code> valid signatures from distinct listed keys over <code>script_digest</code>.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>0x02</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>after</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>0x02</code> <code>n</code>, <code>0x04</code> <code>keys</code>, <code>0x06</code> <code>time</code> (minimal-BE Unix seconds, <code>&lt;= 2^53 - 1</code>, <code>0</code> = empty)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>now &gt;= time</code> plus <code>n</code> distinct valid signatures.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>0x03</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>hashlock</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>0x02</code> <code>n</code>, <code>0x04</code> <code>keys</code>, <code>0x08</code> <code>hash</code> (32 B)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">32-byte <code>preimage</code> with <code>SHA256(preimage) == hash</code>, plus <code>n</code> signatures (<code>n &gt;= 1</code>).</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>0x04</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>commit</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>0x08</code> <code>hash</code> (32 B)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Anchors an external receipt/contract hash into the tree; <strong>unspendable</strong> (rejected if revealed).</p></td>
+</tr>
+</tbody>
+</table>
+<div class="sect3">
+<h4 id="_key_path_vs_script_path_witnesses">Key Path vs. Script Path Witnesses</h4>
+<div class="paragraph">
+<p>A v3 witness is JSON <code>{ "signatures": [...], "leaf"?, "control"?: { "K", "path" }, "preimage"? }</code> (mints may reject serialized witnesses over <code>4,096</code> characters):</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><strong>Key Path (no <code>leaf</code>):</strong> <code>MUST</code> contain exactly one 64-byte (128-hex) BIP-340 signature over <code>input_digest</code> verified against x-only <code>P</code>, and <code>MUST NOT</code> carry <code>control</code> or <code>preimage</code>.</p>
+</li>
+<li>
+<p><strong>Script Path (<code>leaf</code> present):</strong> The Mint enforces five verification checks:</p>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p><code>control.path</code> has at most <code>3</code> sibling hashes; recomputing the Merkle root and tweak satisfies <code>control.K + t * G == secret</code> in all 33 bytes.</p>
+</li>
+<li>
+<p>The leaf parses canonically and is not a <code>commit</code> or unknown leaf.</p>
+</li>
+<li>
+<p>Any <code>after</code> (<code>now &gt;= time</code>) or <code>hashlock</code> (32-byte <code>preimage</code> with <code>SHA256(preimage) == hash</code>) condition holds, and <code>preimage</code> is absent on non-hashlock leaves.</p>
+</li>
+<li>
+<p><code>signatures</code> contains no more entries than <code>keys.len()</code> and zero malformed entries.</p>
+</li>
+<li>
+<p>At least <code>n</code> distinct listed keys (by x-coordinate) have valid BIP-340 signatures over <code>script_digest = tagged_hash("Cashu_NutrootScript", input_digest || leaf_hash)</code>—binding <code>leaf_hash</code> stops a signature approved for one leaf from being replayed onto a different leaf in the same tree.</p>
+</li>
+</ol>
+</div>
+</li>
+</ul>
+</div>
+<div class="admonitionblock note">
+<table>
+<tr>
+<td class="icon">
+<div class="title">Note</div>
+</td>
+<td class="content">
+<div class="title">Three Crucial Differences from Bitcoin BIP-341 Taproot</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p><strong>Full 33-byte <code>K</code> (parity hashed into <code>t</code>):</strong> BIP-341 hashes a 32-byte x-only key and puts output parity in the control block; Nutroot hashes all 33 compressed bytes of <code>K</code> and requires <code>K + t * G == secret</code> in all 33 bytes (and because <code>02||x</code> and <code>03||x</code> are distinct secrets spendable by one scalar, wallets must reject an unexpected parity prefix).</p>
+</li>
+<li>
+<p><strong>One-time sorted fold:</strong> Nutroot sorts leaf hashes once, keeps duplicates distinct, and caps trees at 8 leaves.</p>
+</li>
+<li>
+<p><strong>Script-Path leaf binding:</strong> Published <code>#443</code> (<code>88616fe7</code>), <code>cashu-ts</code> (<code>origin/main</code>, <code>#1563</code>), and <code>cdk</code> (<code>origin/nutroot-v3</code>) sign <code>Cashu_NutrootScript(input_digest || leaf_hash)</code>, whereas the earlier <code>#443</code> snapshot (<code>cb1190a</code> cited in <a href="/book/ch12#ch12_v3_bls_and_transcripts" data-book-nav="ch12">[ch12_v3_bls_and_transcripts]</a>) and the <code>nutshell</code> v3 feature branch still sign raw <code>input_digest</code>.</p>
+</li>
+</ol>
+</div>
+</td>
+</tr>
+</table>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_pay_to_blinded_key_nut_28_p2bk">Pay-to-Blinded-Key (<code>NUT-28</code> / P2BK)</h3>
+<div class="paragraph">
+<p>If Alice locks ten coins to Carol&#8217;s static public key <code>P_carol</code> with the same tree, every coin gets the <strong>exact same</strong> secret <code>P</code>—breaking both privacy and uniqueness.
+<strong><code>NUT-28</code> (P2BK)</strong> uses <strong>Elliptic Curve Diffie-Hellman (ECDH)</strong> stealth blinding so Alice and Carol compute the same shared x-coordinate <code>Zx = x(e * P_carol) = x(p_carol * E)</code> from an ephemeral public helper <code>E = e * G</code>, giving outputs one-time keys <code>P'</code> (<a href="#fig_ch13_p2bk">NUT-28 Pay-to-Blinded-Key (P2BK) ECDH slot blinding and Nutroot key derivation</a>):</p>
+</div>
+<div id="fig_ch13_p2bk" class="imageblock">
+<div class="content">
+<img src="/book/images/ch13-p2bk-slot-blinding.svg" alt="NUT-28 P2BK ECDH slot blinding and Nutroot key derivation" width="100%">
+</div>
+<div class="title">Figure 2. NUT-28 Pay-to-Blinded-Key (P2BK) ECDH slot blinding and Nutroot key derivation</div>
+</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p><strong>Sender (Alice):</strong> Picks a fresh ephemeral secret <code>e</code> per output (except legacy v2 <code>SIG_ALL</code>, which reuses <code>(e, E)</code> across the output group; for Nostr x-only keys, prepend <code>02</code> before blinding), computes <code>Zx = x(e * P_carol)</code>, and for slot index <code>i</code> derives <code>r_i = SHA256("Cashu_P2BK_v1" || Zx || byte(i))</code> (if <code>r_i == 0</code> or <code>&gt;= n</code>, retry once with trailing <code>0xff</code>), setting <code>P' = P_carol + r_i * G</code>.</p>
+</li>
+<li>
+<p><strong>Receiver (Carol):</strong> Computes <code>Zx = x(p_carol * E)</code> and <code>r_i</code>, recovering <code>k_blind = (p_carol + r_i) mod n</code> (trying <code>(-p_carol + r_i) mod n</code> if an x-only sender assumed even <code>y</code>). With a Nutroot tree attached, Carol adds <code>t</code> to obtain <code>p' = (k_blind + t) mod n</code>, checks all 33 bytes of <code>P</code>, and <strong>sweeps promptly</strong> at the Mint.</p>
+</li>
+</ol>
+</div>
+<div class="sect3">
+<h4 id="_merged_v2_vs_draft_v3_slot_mapping">Merged v2 vs. Draft v3 Slot Mapping</h4>
+<div class="ulist">
+<ul>
+<li>
+<p><strong>Merged <code>NUT-28</code> (v2):</strong> Applies to <code>NUT-11</code> P2PK and <code>NUT-14</code> HTLC keys with <strong>11 slots (<code>0..=10</code>)</strong> in <code>[data, ...pubkeys, ...refund]</code> order; carries <code>E</code> in <code>Proof.p2pk_e</code> (JSON) or 33-byte <code>pe</code> (Token V4 CBOR), stripped before mint spend. Legacy <code>SIG_ALL</code> requires <strong>reusing the same ephemeral <code>(e, E)</code></strong> across the output group so <code>data</code> and <code>tags</code> match.</p>
+</li>
+<li>
+<p><strong>Draft v3 (<code>nuts#443</code>):</strong> Carries <code>E</code> in <code>spend_info</code> (CBOR <code>si</code>) with one-byte slots <code>0..=255</code> (implementations may cap lower, e.g., <code>cashu-ts</code> <code>NUTROOT_MAX_SLOTS = 121</code>). Slot <code>0</code> is blinded for receiver-keyed internal keys <code>K</code> (unused on NUMS); slots <code>1..=255</code> count transmitted leaf keys (verbatim and blinded alike; <code>commit</code> leaves consume zero slots), and receivers match blinded leaf keys by deriving across occupied slots and comparing compressed keys.</p>
+</li>
+</ul>
+</div>
+<div class="admonitionblock warning">
+<table>
+<tr>
+<td class="icon">
+<div class="title">Warning</div>
+</td>
+<td class="content">
+<div class="title">Never Forward a P2BK-Derived Private Key as a Bearer Secret</div>
+<div class="paragraph">
+<p>Because Alice generated <code>e</code>, she knows <code>r_i</code>.
+If Carol forwards <code>k_blind = (p_carol + r_i) mod n</code> as a bearer secret, anyone who also learns <code>r_i</code> (starting with Alice) can compute <code>(k_blind - r_i) mod n = p_carol</code> and steal Carol&#8217;s static private key.
+Always <strong>sweep</strong> P2BK coins at the Mint into fresh proofs before sending value onward.</p>
+</div>
+</td>
+</tr>
+</table>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_multi_party_signing_packages_nutspa">Multi-Party Signing Packages (<code>nutspA</code>)</h3>
+<div class="paragraph">
+<p>For a 2-of-3 escrow across separate devices, draft <code>nuts#464</code> defines <strong><code>nutspA</code></strong>, encoded as literal <code>nutspA</code> followed by <strong>unpadded base64url of UTF-8 JSON</strong> (never CBOR or bech32m, and never sent to the Mint).
+Each package carries <code>version: "nutspA"</code>, <code>transcript</code> hex, and a non-empty <code>spends</code> array whose entries hold a unique zero-based <code>input</code> container index into the transcript, <code>secret</code>, <code>leaf</code>, <code>control</code> (<code>K</code> and <code>path</code>), optional P2BK <code>E</code> and leaf <code>slots</code> (<code>1..=255</code>), and <code>signatures</code> (<a href="#fig_ch13_nutspa">Asynchronous multi-party signing package (nutspA) workflow</a>):</p>
+</div>
+<div id="fig_ch13_nutspa" class="imageblock">
+<div class="content">
+<img src="/book/images/ch13-nutspa-coordinator-flow.svg" alt="Asynchronous multi-party nutspA signing package workflow" width="100%">
+</div>
+<div class="title">Figure 3. Asynchronous multi-party signing package (nutspA) workflow</div>
+</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p><strong>Build:</strong> The building wallet assembles the canonical TLV <code>transcript</code> and <code>spends</code> list—retaining any hashlock <code>preimage</code> locally off the package so <code>nutspA</code> never exposes it before threshold signatures are collected.</p>
+</li>
+<li>
+<p><strong>Verify before signing:</strong> Each co-signer inspects the full <code>transcript</code>, parses <code>leaf</code> canonically, confirms <code>leaf</code> + <code>control</code> commit to <code>secret</code>, verifies <code>secret</code> matches <code>input</code> (<code>hash_to_curve_G1(secret) == Y</code> for proof inputs, or direct equality with the lock key for mint quotes), resolves P2BK slots if <code>E</code> is set, and appends a BIP-340 signature over <code>script_digest</code>.</p>
+</li>
+<li>
+<p><strong>Merge and submit:</strong> Before merging, the coordinator verifies <code>transcript</code> is unchanged, binds each returned signature to its own original input and leaf, verifies every signature against an authorized leaf key, and checks the threshold and signature-count cap.</p>
+</li>
+</ol>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_contributor_map_nutroot_nut_28_p2bk_and_nutspa">Contributor Map: Nutroot, <code>NUT-28</code> P2BK, and <code>nutspA</code></h3>
+<table id="tbl_ch13_contributor_map" class="tableblock frame-all grid-all stretch">
+<caption class="title">Table 1. Where to find NUT-28 P2BK, Nutroot, and nutspA across Cashu repositories</caption>
+<colgroup>
+<col style="width: 28.5714%;">
+<col style="width: 71.4286%;">
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">Concept</th>
+<th class="tableblock halign-left valign-top">Default-Branch &amp; Feature-Branch Implementations</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-28</code> P2BK (merged v2 &amp; draft v3)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><strong><code>cashu-ts</code> (<code>main</code> / <code>origin/main</code>):</strong> <code>src/crypto/NUT28.ts</code><br>
+<strong><code>cdk</code> (<code>main</code>):</strong> <code>crates/cashu/src/nuts/nut28/mod.rs</code>, <code>crates/cashu/src/nuts/nut28/test_vectors.rs</code><br>
+<strong><code>nutshell</code> (<code>main</code>):</strong> <code>cashu/core/p2bk.py</code>, <code>cashu/wallet/p2bk.py</code><br>
+<strong><code>coco</code> (<code>master</code>):</strong> <code>packages/core/infra/handlers/send/P2pkSendHandler.ts</code> (legacy <code>NUT-11</code> only; no P2BK yet)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Nutroot trees, NUMS &amp; witnesses</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><strong><code>cashu-ts</code> (<code>main</code> / <code>origin/main</code>):</strong> <code>src/crypto/nutroot.ts</code>, <code>src/wallet/nutroot.ts</code>, <code>test/vectors/nutroot-v3.json</code><br>
+<strong><code>cdk</code> / <code>nutshell</code>:</strong> unmerged <code>origin/nutroot-v3</code> and <code>origin/feature/bls12-381-v3-keyset</code> branches</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>nutspA</code> signing packages</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><strong><code>cashu-ts</code> (<code>main</code> / <code>origin/main</code>):</strong> <code>src/model/ScriptPath.ts</code><br>
+<strong><code>nutshell</code>:</strong> unmerged <code>origin/feature/bls12-381-v3-keyset</code> (<code>nut10_transport.py</code>); not yet on <code>cdk</code> <code>main</code> or <code>coco</code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="sect2">
+<h3 id="_minimal_proof_of_concept_nutroot_p2bk_and_nutspa">Minimal Proof of Concept: Nutroot, P2BK, and <code>nutspA</code></h3>
+<div class="paragraph">
+<p>Both PoCs are standalone library modules using <strong>real <code>secp256k1</code> and SHA-256 only</strong> (zero toy curves; zero external dependencies in browser-native TypeScript, reusing <code>./curve.js</code>, <code>./cbor.js</code>, and <code>./v3_transcript.js</code>), pinned against the regenerated post-<code>#1563</code> vectors in <code>nutroot-v3.json</code> on <code>cashu-ts</code> <code>origin/main</code> (<code>49a0acdd</code>):</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><strong>Rust (<code>src/nutroot.rs</code>):</strong> Implements <code>nums_internal_key</code>, all four leaf encoders, <code>merkle_root</code>, <code>nutroot_tweak</code> (with spec <code>reduce_mod_n</code>), <code>p2bk_slot_blinding</code>, <code>script_digest</code>, and <code>verify_scriptpath_commitment_and_sig</code> (a commitment and single-signature primitive; full Mint handlers also parse the leaf canonically, check <code>signer_pk</code> is listed in <code>leaf.keys</code>, and enforce threshold/time/hashlock rules).</p>
+</li>
+<li>
+<p><strong>TypeScript (<code>src/nutroot.ts</code>):</strong> Implements <code>merkleRoot</code>, <code>nutrootTweak</code>, <code>scriptDigest</code>, <code>p2bkSlotBlinding</code>, <code>encodeAfterLeaf</code>, and wire-shape <code>encodeNutspA</code>/<code>decodeNutspA</code> round-trips (validating JSON structure, unique indices, hex widths, and no <code>preimage</code>; callers still check transcript membership, curve points, and commitments before signing).</p>
+</li>
+</ul>
+</div>
+<div class="sect3">
+<h4 id="_rust_mint_nutroot_trees_nums_p2bk_leaf_bound_verification">Rust Mint: Nutroot Trees, NUMS, P2BK &amp; Leaf-Bound Verification</h4>
+<div class="listingblock">
+<div class="title">rust-mint-poc/src/nutroot.rs</div>
+<div class="content">
+<pre class="rouge highlight"><code data-lang="rust"><span class="k">use</span> <span class="nn">std</span><span class="p">::</span><span class="nn">collections</span><span class="p">::</span><span class="n">HashSet</span><span class="p">;</span>
+
+<span class="k">use</span> <span class="nn">secp256k1</span><span class="p">::</span><span class="nn">schnorr</span><span class="p">::</span><span class="n">Signature</span> <span class="k">as</span> <span class="n">SchnorrSig</span><span class="p">;</span>
+<span class="k">use</span> <span class="nn">secp256k1</span><span class="p">::{</span><span class="n">Message</span><span class="p">,</span> <span class="n">PublicKey</span><span class="p">,</span> <span class="n">Scalar</span><span class="p">,</span> <span class="n">SecretKey</span><span class="p">,</span> <span class="n">SECP256K1</span><span class="p">};</span>
+<span class="k">use</span> <span class="nn">sha2</span><span class="p">::{</span><span class="n">Digest</span><span class="p">,</span> <span class="n">Sha256</span><span class="p">};</span>
+
+<span class="k">use</span> <span class="k">crate</span><span class="p">::</span><span class="nn">v3_transcript</span><span class="p">::{</span><span class="n">decode_lowercase_hex</span><span class="p">,</span> <span class="n">minimal_be</span><span class="p">,</span> <span class="n">tagged_hash</span><span class="p">,</span> <span class="n">tlv_record</span><span class="p">};</span>
+
+<span class="cd">/// secp256k1 group order n (big-endian) for exact spec mod-n tweak reduction.</span>
+<span class="k">const</span> <span class="n">SECP256K1_N_BE</span><span class="p">:</span> <span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">]</span> <span class="o">=</span> <span class="p">[</span>
+    <span class="mi">0xFF</span><span class="p">,</span> <span class="mi">0xFF</span><span class="p">,</span> <span class="mi">0xFF</span><span class="p">,</span> <span class="mi">0xFF</span><span class="p">,</span> <span class="mi">0xFF</span><span class="p">,</span> <span class="mi">0xFF</span><span class="p">,</span> <span class="mi">0xFF</span><span class="p">,</span> <span class="mi">0xFF</span><span class="p">,</span>
+    <span class="mi">0xFF</span><span class="p">,</span> <span class="mi">0xFF</span><span class="p">,</span> <span class="mi">0xFF</span><span class="p">,</span> <span class="mi">0xFF</span><span class="p">,</span> <span class="mi">0xFF</span><span class="p">,</span> <span class="mi">0xFF</span><span class="p">,</span> <span class="mi">0xFF</span><span class="p">,</span> <span class="mi">0xFE</span><span class="p">,</span>
+    <span class="mi">0xBA</span><span class="p">,</span> <span class="mi">0xAE</span><span class="p">,</span> <span class="mi">0xDC</span><span class="p">,</span> <span class="mi">0xE6</span><span class="p">,</span> <span class="mi">0xAF</span><span class="p">,</span> <span class="mi">0x48</span><span class="p">,</span> <span class="mi">0xA0</span><span class="p">,</span> <span class="mi">0x3B</span><span class="p">,</span>
+    <span class="mi">0xBF</span><span class="p">,</span> <span class="mi">0xD2</span><span class="p">,</span> <span class="mi">0x5E</span><span class="p">,</span> <span class="mi">0x8C</span><span class="p">,</span> <span class="mi">0xD0</span><span class="p">,</span> <span class="mi">0x36</span><span class="p">,</span> <span class="mi">0x41</span><span class="p">,</span> <span class="mi">0x41</span><span class="p">,</span>
+<span class="p">];</span>
+
+<span class="cd">/// BIP-341 / Nutroot NUMS point H = lift_x(SHA256(G_uncompressed)).</span>
+<span class="k">pub</span> <span class="k">const</span> <span class="n">NUTROOT_NUMS_H_HEX</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span> <span class="o">=</span>
+    <span class="s">"0250929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0"</span><span class="p">;</span>
+
+<span class="nd">#[derive(Debug,</span> <span class="nd">Clone,</span> <span class="nd">PartialEq,</span> <span class="nd">Eq)]</span>
+<span class="k">pub</span> <span class="k">enum</span> <span class="n">NutrootError</span> <span class="p">{</span>
+    <span class="nf">InvalidLeaf</span><span class="p">(</span><span class="o">&amp;</span><span class="k">'static</span> <span class="nb">str</span><span class="p">),</span>
+    <span class="n">TreeOutOfRange</span><span class="p">,</span>
+    <span class="n">InvalidKey</span><span class="p">,</span>
+    <span class="n">InvalidTweak</span><span class="p">,</span>
+    <span class="nf">InvalidSlot</span><span class="p">(</span><span class="nb">u16</span><span class="p">),</span>
+    <span class="n">InvalidSignature</span><span class="p">,</span>
+    <span class="n">CommitmentMismatch</span><span class="p">,</span>
+<span class="p">}</span>
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">reduce_mod_n</span><span class="p">(</span><span class="k">mut</span> <span class="n">bytes</span><span class="p">:</span> <span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">])</span> <span class="k">-&gt;</span> <span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">]</span> <span class="p">{</span>
+    <span class="k">if</span> <span class="n">bytes</span> <span class="o">&gt;=</span> <span class="n">SECP256K1_N_BE</span> <span class="p">{</span>
+        <span class="k">let</span> <span class="k">mut</span> <span class="n">borrow</span> <span class="o">=</span> <span class="mi">0u16</span><span class="p">;</span>
+        <span class="k">for</span> <span class="n">i</span> <span class="k">in</span> <span class="p">(</span><span class="mi">0</span><span class="o">..</span><span class="mi">32</span><span class="p">)</span><span class="nf">.rev</span><span class="p">()</span> <span class="p">{</span>
+            <span class="k">let</span> <span class="n">lhs</span> <span class="o">=</span> <span class="n">bytes</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="k">as</span> <span class="nb">i32</span><span class="p">;</span>
+            <span class="k">let</span> <span class="n">rhs</span> <span class="o">=</span> <span class="n">SECP256K1_N_BE</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="k">as</span> <span class="nb">i32</span> <span class="o">+</span> <span class="n">borrow</span> <span class="k">as</span> <span class="nb">i32</span><span class="p">;</span>
+            <span class="k">if</span> <span class="n">lhs</span> <span class="o">&lt;</span> <span class="n">rhs</span> <span class="p">{</span>
+                <span class="n">bytes</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="n">lhs</span> <span class="o">+</span> <span class="mi">256</span> <span class="o">-</span> <span class="n">rhs</span><span class="p">)</span> <span class="k">as</span> <span class="nb">u8</span><span class="p">;</span>
+                <span class="n">borrow</span> <span class="o">=</span> <span class="mi">1</span><span class="p">;</span>
+            <span class="p">}</span> <span class="k">else</span> <span class="p">{</span>
+                <span class="n">bytes</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="n">lhs</span> <span class="o">-</span> <span class="n">rhs</span><span class="p">)</span> <span class="k">as</span> <span class="nb">u8</span><span class="p">;</span>
+                <span class="n">borrow</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span>
+            <span class="p">}</span>
+        <span class="p">}</span>
+    <span class="p">}</span>
+    <span class="n">bytes</span>
+<span class="p">}</span>
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">leaf_hash</span><span class="p">(</span><span class="n">leaf_bytes</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">])</span> <span class="k">-&gt;</span> <span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">]</span> <span class="p">{</span>
+    <span class="nf">tagged_hash</span><span class="p">(</span><span class="s">"Cashu_NutrootLeaf"</span><span class="p">,</span> <span class="n">leaf_bytes</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">branch_hash</span><span class="p">(</span><span class="n">a</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">],</span> <span class="n">b</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">])</span> <span class="k">-&gt;</span> <span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">]</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">msg</span> <span class="o">=</span> <span class="p">[</span><span class="mi">0u8</span><span class="p">;</span> <span class="mi">64</span><span class="p">];</span>
+    <span class="k">if</span> <span class="n">a</span> <span class="o">&lt;=</span> <span class="n">b</span> <span class="p">{</span>
+        <span class="n">msg</span><span class="p">[</span><span class="o">..</span><span class="mi">32</span><span class="p">]</span><span class="nf">.copy_from_slice</span><span class="p">(</span><span class="n">a</span><span class="p">);</span>
+        <span class="n">msg</span><span class="p">[</span><span class="mi">32</span><span class="o">..</span><span class="p">]</span><span class="nf">.copy_from_slice</span><span class="p">(</span><span class="n">b</span><span class="p">);</span>
+    <span class="p">}</span> <span class="k">else</span> <span class="p">{</span>
+        <span class="n">msg</span><span class="p">[</span><span class="o">..</span><span class="mi">32</span><span class="p">]</span><span class="nf">.copy_from_slice</span><span class="p">(</span><span class="n">b</span><span class="p">);</span>
+        <span class="n">msg</span><span class="p">[</span><span class="mi">32</span><span class="o">..</span><span class="p">]</span><span class="nf">.copy_from_slice</span><span class="p">(</span><span class="n">a</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="nf">tagged_hash</span><span class="p">(</span><span class="s">"Cashu_NutrootBranch"</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">msg</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="k">fn</span> <span class="nf">validate_keys_tlv</span><span class="p">(</span><span class="n">n</span><span class="p">:</span> <span class="nb">u8</span><span class="p">,</span> <span class="n">keys</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="n">PublicKey</span><span class="p">])</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">u8</span><span class="o">&gt;</span><span class="p">,</span> <span class="n">NutrootError</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">if</span> <span class="n">n</span> <span class="o">==</span> <span class="mi">0</span> <span class="p">||</span> <span class="p">(</span><span class="n">n</span> <span class="k">as</span> <span class="nb">usize</span><span class="p">)</span> <span class="o">&gt;</span> <span class="n">keys</span><span class="nf">.len</span><span class="p">()</span> <span class="p">||</span> <span class="n">keys</span><span class="nf">.is_empty</span><span class="p">()</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">NutrootError</span><span class="p">::</span><span class="nf">InvalidLeaf</span><span class="p">(</span><span class="s">"invalid threshold n or keys"</span><span class="p">));</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">seen_x</span> <span class="o">=</span> <span class="nn">HashSet</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">key_bytes</span> <span class="o">=</span> <span class="nn">Vec</span><span class="p">::</span><span class="nf">with_capacity</span><span class="p">(</span><span class="n">keys</span><span class="nf">.len</span><span class="p">()</span> <span class="o">*</span> <span class="mi">33</span><span class="p">);</span>
+    <span class="k">for</span> <span class="n">pk</span> <span class="k">in</span> <span class="n">keys</span> <span class="p">{</span>
+        <span class="k">let</span> <span class="n">ser</span> <span class="o">=</span> <span class="n">pk</span><span class="nf">.serialize</span><span class="p">();</span>
+        <span class="k">if</span> <span class="o">!</span><span class="n">seen_x</span><span class="nf">.insert</span><span class="p">(</span><span class="n">ser</span><span class="p">[</span><span class="mi">1</span><span class="o">..</span><span class="mi">33</span><span class="p">]</span><span class="nf">.to_vec</span><span class="p">())</span> <span class="p">{</span>
+            <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">NutrootError</span><span class="p">::</span><span class="nf">InvalidLeaf</span><span class="p">(</span><span class="s">"duplicate x-coordinate"</span><span class="p">));</span>
+        <span class="p">}</span>
+        <span class="n">key_bytes</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="n">ser</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">body</span> <span class="o">=</span> <span class="nn">Vec</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="k">let</span> <span class="n">n_tlv</span> <span class="o">=</span> <span class="nf">tlv_record</span><span class="p">(</span><span class="mi">0x02</span><span class="p">,</span> <span class="o">&amp;</span><span class="p">[</span><span class="n">n</span><span class="p">])</span>
+        <span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">NutrootError</span><span class="p">::</span><span class="nf">InvalidLeaf</span><span class="p">(</span><span class="s">"tlv"</span><span class="p">))</span><span class="o">?</span><span class="p">;</span>
+    <span class="k">let</span> <span class="n">k_tlv</span> <span class="o">=</span> <span class="nf">tlv_record</span><span class="p">(</span><span class="mi">0x04</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">key_bytes</span><span class="p">)</span>
+        <span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">NutrootError</span><span class="p">::</span><span class="nf">InvalidLeaf</span><span class="p">(</span><span class="s">"tlv"</span><span class="p">))</span><span class="o">?</span><span class="p">;</span>
+    <span class="n">body</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="n">n_tlv</span><span class="p">);</span>
+    <span class="n">body</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="n">k_tlv</span><span class="p">);</span>
+    <span class="nf">Ok</span><span class="p">(</span><span class="n">body</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="k">fn</span> <span class="nf">finish_leaf</span><span class="p">(</span><span class="n">leaf_type</span><span class="p">:</span> <span class="nb">u8</span><span class="p">,</span> <span class="n">fields</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">])</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">u8</span><span class="o">&gt;</span><span class="p">,</span> <span class="n">NutrootError</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">if</span> <span class="mi">1</span> <span class="o">+</span> <span class="n">fields</span><span class="nf">.len</span><span class="p">()</span> <span class="o">&gt;</span> <span class="mi">512</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">NutrootError</span><span class="p">::</span><span class="nf">InvalidLeaf</span><span class="p">(</span><span class="s">"leaf body exceeds 512 bytes"</span><span class="p">));</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">out</span> <span class="o">=</span> <span class="nn">Vec</span><span class="p">::</span><span class="nf">with_capacity</span><span class="p">(</span><span class="mi">2</span> <span class="o">+</span> <span class="n">fields</span><span class="nf">.len</span><span class="p">());</span>
+    <span class="n">out</span><span class="nf">.push</span><span class="p">(</span><span class="mi">0x00</span><span class="p">);</span>
+    <span class="n">out</span><span class="nf">.push</span><span class="p">(</span><span class="n">leaf_type</span><span class="p">);</span>
+    <span class="n">out</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="n">fields</span><span class="p">);</span>
+    <span class="nf">Ok</span><span class="p">(</span><span class="n">out</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">encode_threshold_leaf</span><span class="p">(</span><span class="n">n</span><span class="p">:</span> <span class="nb">u8</span><span class="p">,</span> <span class="n">keys</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="n">PublicKey</span><span class="p">])</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">u8</span><span class="o">&gt;</span><span class="p">,</span> <span class="n">NutrootError</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="n">fields</span> <span class="o">=</span> <span class="nf">validate_keys_tlv</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">keys</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="nf">finish_leaf</span><span class="p">(</span><span class="mi">0x01</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">fields</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">encode_after_leaf</span><span class="p">(</span>
+    <span class="n">n</span><span class="p">:</span> <span class="nb">u8</span><span class="p">,</span>
+    <span class="n">keys</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="n">PublicKey</span><span class="p">],</span>
+    <span class="n">time</span><span class="p">:</span> <span class="nb">u64</span><span class="p">,</span>
+<span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">u8</span><span class="o">&gt;</span><span class="p">,</span> <span class="n">NutrootError</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">if</span> <span class="n">time</span> <span class="o">&gt;</span> <span class="p">((</span><span class="mi">1u64</span> <span class="o">&lt;&lt;</span> <span class="mi">53</span><span class="p">)</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">NutrootError</span><span class="p">::</span><span class="nf">InvalidLeaf</span><span class="p">(</span><span class="s">"time exceeds 2^53 - 1"</span><span class="p">));</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">fields</span> <span class="o">=</span> <span class="nf">validate_keys_tlv</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">keys</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="k">let</span> <span class="n">tlv</span> <span class="o">=</span> <span class="nf">tlv_record</span><span class="p">(</span><span class="mi">0x06</span><span class="p">,</span> <span class="o">&amp;</span><span class="nf">minimal_be</span><span class="p">(</span><span class="n">time</span><span class="p">))</span>
+        <span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">NutrootError</span><span class="p">::</span><span class="nf">InvalidLeaf</span><span class="p">(</span><span class="s">"tlv"</span><span class="p">))</span><span class="o">?</span><span class="p">;</span>
+    <span class="n">fields</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="n">tlv</span><span class="p">);</span>
+    <span class="nf">finish_leaf</span><span class="p">(</span><span class="mi">0x02</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">fields</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">encode_hashlock_leaf</span><span class="p">(</span>
+    <span class="n">n</span><span class="p">:</span> <span class="nb">u8</span><span class="p">,</span>
+    <span class="n">keys</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="n">PublicKey</span><span class="p">],</span>
+    <span class="n">hash</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">],</span>
+<span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">u8</span><span class="o">&gt;</span><span class="p">,</span> <span class="n">NutrootError</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">fields</span> <span class="o">=</span> <span class="nf">validate_keys_tlv</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">keys</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="k">let</span> <span class="n">tlv</span> <span class="o">=</span> <span class="nf">tlv_record</span><span class="p">(</span><span class="mi">0x08</span><span class="p">,</span> <span class="n">hash</span><span class="p">)</span><span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">NutrootError</span><span class="p">::</span><span class="nf">InvalidLeaf</span><span class="p">(</span><span class="s">"tlv"</span><span class="p">))</span><span class="o">?</span><span class="p">;</span>
+    <span class="n">fields</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="n">tlv</span><span class="p">);</span>
+    <span class="nf">finish_leaf</span><span class="p">(</span><span class="mi">0x03</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">fields</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">encode_commit_leaf</span><span class="p">(</span><span class="n">hash</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">])</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">u8</span><span class="o">&gt;</span><span class="p">,</span> <span class="n">NutrootError</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="n">fields</span> <span class="o">=</span> <span class="nf">tlv_record</span><span class="p">(</span><span class="mi">0x08</span><span class="p">,</span> <span class="n">hash</span><span class="p">)</span><span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">NutrootError</span><span class="p">::</span><span class="nf">InvalidLeaf</span><span class="p">(</span><span class="s">"tlv"</span><span class="p">))</span><span class="o">?</span><span class="p">;</span>
+    <span class="nf">finish_leaf</span><span class="p">(</span><span class="mi">0x04</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">fields</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="cd">/// One-time bytewise sorted Merkle fold (1..=8 leaves, promoting unpaired last).</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">merkle_root</span><span class="p">(</span><span class="n">leaves</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="o">&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">]])</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">],</span> <span class="n">NutrootError</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">if</span> <span class="n">leaves</span><span class="nf">.is_empty</span><span class="p">()</span> <span class="p">||</span> <span class="n">leaves</span><span class="nf">.len</span><span class="p">()</span> <span class="o">&gt;</span> <span class="mi">8</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">NutrootError</span><span class="p">::</span><span class="n">TreeOutOfRange</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">level</span><span class="p">:</span> <span class="nb">Vec</span><span class="o">&lt;</span><span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">]</span><span class="o">&gt;</span> <span class="o">=</span> <span class="n">leaves</span><span class="nf">.iter</span><span class="p">()</span><span class="nf">.map</span><span class="p">(|</span><span class="n">l</span><span class="p">|</span> <span class="nf">leaf_hash</span><span class="p">(</span><span class="n">l</span><span class="p">))</span><span class="nf">.collect</span><span class="p">();</span>
+    <span class="n">level</span><span class="nf">.sort</span><span class="p">();</span> // <b class="conum">(1)</b>
+    <span class="k">while</span> <span class="n">level</span><span class="nf">.len</span><span class="p">()</span> <span class="o">&gt;</span> <span class="mi">1</span> <span class="p">{</span>
+        <span class="k">let</span> <span class="k">mut</span> <span class="n">next</span> <span class="o">=</span> <span class="nn">Vec</span><span class="p">::</span><span class="nf">with_capacity</span><span class="p">((</span><span class="n">level</span><span class="nf">.len</span><span class="p">()</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span> <span class="o">/</span> <span class="mi">2</span><span class="p">);</span>
+        <span class="k">let</span> <span class="k">mut</span> <span class="n">i</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span>
+        <span class="k">while</span> <span class="n">i</span> <span class="o">&lt;</span> <span class="n">level</span><span class="nf">.len</span><span class="p">()</span> <span class="p">{</span>
+            <span class="k">if</span> <span class="n">i</span> <span class="o">+</span> <span class="mi">1</span> <span class="o">&lt;</span> <span class="n">level</span><span class="nf">.len</span><span class="p">()</span> <span class="p">{</span>
+                <span class="n">next</span><span class="nf">.push</span><span class="p">(</span><span class="nf">branch_hash</span><span class="p">(</span><span class="o">&amp;</span><span class="n">level</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="o">&amp;</span><span class="n">level</span><span class="p">[</span><span class="n">i</span> <span class="o">+</span> <span class="mi">1</span><span class="p">]));</span>
+            <span class="p">}</span> <span class="k">else</span> <span class="p">{</span>
+                <span class="n">next</span><span class="nf">.push</span><span class="p">(</span><span class="n">level</span><span class="p">[</span><span class="n">i</span><span class="p">]);</span>
+            <span class="p">}</span>
+            <span class="n">i</span> <span class="o">+=</span> <span class="mi">2</span><span class="p">;</span>
+        <span class="p">}</span>
+        <span class="n">level</span> <span class="o">=</span> <span class="n">next</span><span class="p">;</span>
+    <span class="p">}</span>
+    <span class="nf">Ok</span><span class="p">(</span><span class="n">level</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>
+<span class="p">}</span>
+
+<span class="cd">/// Compute `K + t * G` using full 33-byte `K` and spec mod-n reduction.</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">nutroot_tweak</span><span class="p">(</span>
+    <span class="n">internal_key</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">PublicKey</span><span class="p">,</span>
+    <span class="n">root</span><span class="p">:</span> <span class="nb">Option</span><span class="o">&lt;&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">]</span><span class="o">&gt;</span><span class="p">,</span>
+<span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="p">([</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">],</span> <span class="n">PublicKey</span><span class="p">),</span> <span class="n">NutrootError</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">msg</span> <span class="o">=</span> <span class="nn">Vec</span><span class="p">::</span><span class="nf">with_capacity</span><span class="p">(</span><span class="mi">65</span><span class="p">);</span>
+    <span class="n">msg</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="n">internal_key</span><span class="nf">.serialize</span><span class="p">());</span>
+    <span class="k">if</span> <span class="k">let</span> <span class="nf">Some</span><span class="p">(</span><span class="n">r</span><span class="p">)</span> <span class="o">=</span> <span class="n">root</span> <span class="p">{</span>
+        <span class="n">msg</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="n">r</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="n">t_bytes</span> <span class="o">=</span> <span class="nf">reduce_mod_n</span><span class="p">(</span><span class="nf">tagged_hash</span><span class="p">(</span><span class="s">"Cashu_NutrootTweak"</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">msg</span><span class="p">));</span> // <b class="conum">(2)</b>
+    <span class="k">let</span> <span class="n">scalar</span> <span class="o">=</span> <span class="nn">Scalar</span><span class="p">::</span><span class="nf">from_be_bytes</span><span class="p">(</span><span class="n">t_bytes</span><span class="p">)</span><span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">NutrootError</span><span class="p">::</span><span class="n">InvalidTweak</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="k">let</span> <span class="n">p</span> <span class="o">=</span> <span class="n">internal_key</span>
+        <span class="nf">.add_exp_tweak</span><span class="p">(</span><span class="n">SECP256K1</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">scalar</span><span class="p">)</span>
+        <span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">NutrootError</span><span class="p">::</span><span class="n">InvalidTweak</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="nf">Ok</span><span class="p">((</span><span class="n">t_bytes</span><span class="p">,</span> <span class="n">p</span><span class="p">))</span>
+<span class="p">}</span>
+
+<span class="cd">/// Derive NUMS internal key `K = H + u * G`.</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">nums_internal_key</span><span class="p">(</span><span class="n">u</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">SecretKey</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="n">PublicKey</span><span class="p">,</span> <span class="n">NutrootError</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="n">h_bytes</span> <span class="o">=</span> <span class="nf">decode_lowercase_hex</span><span class="p">(</span><span class="n">NUTROOT_NUMS_H_HEX</span><span class="p">)</span>
+        <span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">NutrootError</span><span class="p">::</span><span class="n">InvalidKey</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="k">let</span> <span class="n">h</span> <span class="o">=</span> <span class="nn">PublicKey</span><span class="p">::</span><span class="nf">from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="n">h_bytes</span><span class="p">)</span><span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">NutrootError</span><span class="p">::</span><span class="n">InvalidKey</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="k">let</span> <span class="n">scalar</span> <span class="o">=</span> <span class="nn">Scalar</span><span class="p">::</span><span class="nf">from</span><span class="p">(</span><span class="o">*</span><span class="n">u</span><span class="p">);</span>
+    <span class="n">h</span><span class="nf">.add_exp_tweak</span><span class="p">(</span><span class="n">SECP256K1</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">scalar</span><span class="p">)</span>
+        <span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">NutrootError</span><span class="p">::</span><span class="n">InvalidTweak</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="cd">/// Leaf-bound Script-Path digest (`Cashu_NutrootScript`).</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">script_digest</span><span class="p">(</span><span class="n">input_digest</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">],</span> <span class="n">leaf_bytes</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">])</span> <span class="k">-&gt;</span> <span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">]</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="n">lh</span> <span class="o">=</span> <span class="nf">leaf_hash</span><span class="p">(</span><span class="n">leaf_bytes</span><span class="p">);</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">msg</span> <span class="o">=</span> <span class="p">[</span><span class="mi">0u8</span><span class="p">;</span> <span class="mi">64</span><span class="p">];</span>
+    <span class="n">msg</span><span class="p">[</span><span class="o">..</span><span class="mi">32</span><span class="p">]</span><span class="nf">.copy_from_slice</span><span class="p">(</span><span class="n">input_digest</span><span class="p">);</span>
+    <span class="n">msg</span><span class="p">[</span><span class="mi">32</span><span class="o">..</span><span class="p">]</span><span class="nf">.copy_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="n">lh</span><span class="p">);</span>
+    <span class="nf">tagged_hash</span><span class="p">(</span><span class="s">"Cashu_NutrootScript"</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">msg</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="cd">/// NUT-28 ECDH slot blinding (`Cashu_P2BK_v1`, single `0xff` retry).</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">p2bk_slot_blinding</span><span class="p">(</span>
+    <span class="n">ephemeral_sk</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">SecretKey</span><span class="p">,</span>
+    <span class="n">recipient_pk</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">PublicKey</span><span class="p">,</span>
+    <span class="n">slot</span><span class="p">:</span> <span class="nb">u16</span><span class="p">,</span>
+<span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="p">([</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">],</span> <span class="n">PublicKey</span><span class="p">),</span> <span class="n">NutrootError</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">if</span> <span class="n">slot</span> <span class="o">&gt;</span> <span class="mi">255</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">NutrootError</span><span class="p">::</span><span class="nf">InvalidSlot</span><span class="p">(</span><span class="n">slot</span><span class="p">));</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="n">shared</span> <span class="o">=</span> <span class="n">recipient_pk</span>
+        <span class="nf">.mul_tweak</span><span class="p">(</span><span class="n">SECP256K1</span><span class="p">,</span> <span class="o">&amp;</span><span class="nn">Scalar</span><span class="p">::</span><span class="nf">from</span><span class="p">(</span><span class="o">*</span><span class="n">ephemeral_sk</span><span class="p">))</span>
+        <span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">NutrootError</span><span class="p">::</span><span class="n">InvalidKey</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="k">let</span> <span class="n">zx</span> <span class="o">=</span> <span class="o">&amp;</span><span class="n">shared</span><span class="nf">.serialize</span><span class="p">()[</span><span class="mi">1</span><span class="o">..</span><span class="mi">33</span><span class="p">];</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">h</span> <span class="o">=</span> <span class="nn">Sha256</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="n">h</span><span class="nf">.update</span><span class="p">(</span><span class="s">b"Cashu_P2BK_v1"</span><span class="p">);</span>
+    <span class="n">h</span><span class="nf">.update</span><span class="p">(</span><span class="n">zx</span><span class="p">);</span>
+    <span class="n">h</span><span class="nf">.update</span><span class="p">([</span><span class="n">slot</span> <span class="k">as</span> <span class="nb">u8</span><span class="p">]);</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">r_bytes</span><span class="p">:</span> <span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">]</span> <span class="o">=</span> <span class="n">h</span><span class="nf">.finalize</span><span class="p">()</span><span class="nf">.into</span><span class="p">();</span>
+    <span class="k">let</span> <span class="n">scalar</span> <span class="o">=</span> <span class="k">match</span> <span class="nn">Scalar</span><span class="p">::</span><span class="nf">from_be_bytes</span><span class="p">(</span><span class="n">r_bytes</span><span class="p">)</span> <span class="p">{</span>
+        <span class="nf">Ok</span><span class="p">(</span><span class="n">s</span><span class="p">)</span> <span class="k">if</span> <span class="n">r_bytes</span> <span class="o">!=</span> <span class="p">[</span><span class="mi">0u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">]</span> <span class="k">=&gt;</span> <span class="n">s</span><span class="p">,</span>
+        <span class="n">_</span> <span class="k">=&gt;</span> <span class="p">{</span>
+            <span class="k">let</span> <span class="k">mut</span> <span class="n">h2</span> <span class="o">=</span> <span class="nn">Sha256</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+            <span class="n">h2</span><span class="nf">.update</span><span class="p">(</span><span class="s">b"Cashu_P2BK_v1"</span><span class="p">);</span>
+            <span class="n">h2</span><span class="nf">.update</span><span class="p">(</span><span class="n">zx</span><span class="p">);</span>
+            <span class="n">h2</span><span class="nf">.update</span><span class="p">([</span><span class="n">slot</span> <span class="k">as</span> <span class="nb">u8</span><span class="p">,</span> <span class="mi">0xff</span><span class="p">]);</span>
+            <span class="n">r_bytes</span> <span class="o">=</span> <span class="n">h2</span><span class="nf">.finalize</span><span class="p">()</span><span class="nf">.into</span><span class="p">();</span>
+            <span class="k">if</span> <span class="n">r_bytes</span> <span class="o">==</span> <span class="p">[</span><span class="mi">0u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">]</span> <span class="p">{</span>
+                <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">NutrootError</span><span class="p">::</span><span class="n">InvalidTweak</span><span class="p">);</span>
+            <span class="p">}</span>
+            <span class="nn">Scalar</span><span class="p">::</span><span class="nf">from_be_bytes</span><span class="p">(</span><span class="n">r_bytes</span><span class="p">)</span><span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">NutrootError</span><span class="p">::</span><span class="n">InvalidTweak</span><span class="p">)</span><span class="o">?</span>
+        <span class="p">}</span>
+    <span class="p">};</span>
+    <span class="k">let</span> <span class="n">blinded</span> <span class="o">=</span> <span class="n">recipient_pk</span>
+        <span class="nf">.add_exp_tweak</span><span class="p">(</span><span class="n">SECP256K1</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">scalar</span><span class="p">)</span>
+        <span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">NutrootError</span><span class="p">::</span><span class="n">InvalidTweak</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="nf">Ok</span><span class="p">((</span><span class="n">r_bytes</span><span class="p">,</span> <span class="n">blinded</span><span class="p">))</span>
+<span class="p">}</span>
+
+<span class="cd">/// Commitment and single-signature verification primitive for Script Path.</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">verify_scriptpath_commitment_and_sig</span><span class="p">(</span>
+    <span class="n">secret_pk</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">PublicKey</span><span class="p">,</span>
+    <span class="n">internal_key</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">PublicKey</span><span class="p">,</span>
+    <span class="n">leaf_bytes</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">],</span>
+    <span class="n">path</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">]],</span>
+    <span class="n">input_digest</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">],</span>
+    <span class="n">signer_pk</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">PublicKey</span><span class="p">,</span>
+    <span class="n">sig_bytes</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">64</span><span class="p">],</span>
+<span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="p">(),</span> <span class="n">NutrootError</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="n">invalid_leaf</span> <span class="o">=</span> <span class="n">leaf_bytes</span><span class="nf">.len</span><span class="p">()</span> <span class="o">&lt;</span> <span class="mi">2</span>
+        <span class="p">||</span> <span class="n">leaf_bytes</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">!=</span> <span class="mi">0x00</span>
+        <span class="p">||</span> <span class="n">leaf_bytes</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">==</span> <span class="mi">0x04</span><span class="p">;</span>
+    <span class="k">if</span> <span class="n">path</span><span class="nf">.len</span><span class="p">()</span> <span class="o">&gt;</span> <span class="mi">3</span> <span class="p">||</span> <span class="n">invalid_leaf</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">NutrootError</span><span class="p">::</span><span class="nf">InvalidLeaf</span><span class="p">(</span><span class="s">"invalid path or unspendable leaf"</span><span class="p">));</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">acc</span> <span class="o">=</span> <span class="nf">leaf_hash</span><span class="p">(</span><span class="n">leaf_bytes</span><span class="p">);</span>
+    <span class="k">for</span> <span class="n">sib</span> <span class="k">in</span> <span class="n">path</span> <span class="p">{</span>
+        <span class="n">acc</span> <span class="o">=</span> <span class="nf">branch_hash</span><span class="p">(</span><span class="o">&amp;</span><span class="n">acc</span><span class="p">,</span> <span class="n">sib</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="p">(</span><span class="n">_</span><span class="p">,</span> <span class="n">derived_p</span><span class="p">)</span> <span class="o">=</span> <span class="nf">nutroot_tweak</span><span class="p">(</span><span class="n">internal_key</span><span class="p">,</span> <span class="nf">Some</span><span class="p">(</span><span class="o">&amp;</span><span class="n">acc</span><span class="p">))</span><span class="o">?</span><span class="p">;</span>
+    <span class="k">if</span> <span class="n">derived_p</span><span class="nf">.serialize</span><span class="p">()</span> <span class="o">!=</span> <span class="n">secret_pk</span><span class="nf">.serialize</span><span class="p">()</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">NutrootError</span><span class="p">::</span><span class="n">CommitmentMismatch</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="n">sd</span> <span class="o">=</span> <span class="nf">script_digest</span><span class="p">(</span><span class="n">input_digest</span><span class="p">,</span> <span class="n">leaf_bytes</span><span class="p">);</span>
+    <span class="k">let</span> <span class="n">msg</span> <span class="o">=</span> <span class="nn">Message</span><span class="p">::</span><span class="nf">from_digest</span><span class="p">(</span><span class="n">sd</span><span class="p">);</span>
+    <span class="k">let</span> <span class="n">sig</span> <span class="o">=</span> <span class="nn">SchnorrSig</span><span class="p">::</span><span class="nf">from_slice</span><span class="p">(</span><span class="n">sig_bytes</span><span class="p">)</span>
+        <span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">NutrootError</span><span class="p">::</span><span class="n">InvalidSignature</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="k">let</span> <span class="p">(</span><span class="n">xonly</span><span class="p">,</span> <span class="n">_</span><span class="p">)</span> <span class="o">=</span> <span class="n">signer_pk</span><span class="nf">.x_only_public_key</span><span class="p">();</span>
+    <span class="n">SECP256K1</span>
+        <span class="nf">.verify_schnorr</span><span class="p">(</span><span class="o">&amp;</span><span class="n">sig</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">msg</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">xonly</span><span class="p">)</span>
+        <span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">NutrootError</span><span class="p">::</span><span class="n">InvalidSignature</span><span class="p">)</span>
+<span class="p">}</span></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<ol>
+<li>
+<p>Leaf hashes are sorted once bytewise ascending before folding; duplicates remain distinct.</p>
+</li>
+<li>
+<p><code>reduce_mod_n</code> reduces the 32-byte tagged hash modulo <code>n</code> before constructing the <code>secp256k1</code> scalar, matching <code>NUT-10</code> and <code>cdk</code>.</p>
+</li>
+</ol>
+</div>
+<div class="listingblock">
+<div class="title">rust-mint-poc/src/lib.rs (appended Ch 13 nutroot module)</div>
+<div class="content">
+<pre class="rouge highlight"><code data-lang="rust"><span class="k">pub</span> <span class="k">mod</span> <span class="n">nutroot</span><span class="p">;</span></code></pre>
+</div>
+</div>
+</div>
+<div class="sect3">
+<h4 id="_typescript_wallet_zero_dep_browser_native_nutroot_ts">TypeScript Wallet: Zero-Dep Browser-Native <code>nutroot.ts</code></h4>
+<div class="listingblock">
+<div class="title">ts-wallet-poc/src/nutroot.ts</div>
+<div class="content">
+<pre class="rouge highlight"><code data-lang="typescript"><span class="k">import</span> <span class="p">{</span> <span class="nx">decodeBase64Url</span><span class="p">,</span> <span class="nx">encodeBase64Url</span> <span class="p">}</span> <span class="k">from</span> <span class="dl">"</span><span class="s2">./cbor.js</span><span class="dl">"</span><span class="p">;</span>
+<span class="k">import</span> <span class="p">{</span>
+  <span class="nx">compressPoint</span><span class="p">,</span>
+  <span class="nx">decompressPoint</span><span class="p">,</span>
+  <span class="nx">pointAdd</span><span class="p">,</span>
+  <span class="nx">scalarMul</span><span class="p">,</span>
+  <span class="nx">SECP256K1_G</span><span class="p">,</span>
+  <span class="nx">SECP256K1_N</span><span class="p">,</span>
+  <span class="nx">sha256</span><span class="p">,</span>
+<span class="p">}</span> <span class="k">from</span> <span class="dl">"</span><span class="s2">./curve.js</span><span class="dl">"</span><span class="p">;</span>
+<span class="k">import</span> <span class="p">{</span>
+  <span class="nx">decodeLowercaseHex</span><span class="p">,</span>
+  <span class="nx">minimalBe</span><span class="p">,</span>
+  <span class="nx">taggedHash</span><span class="p">,</span>
+  <span class="nx">tlvRecord</span><span class="p">,</span>
+<span class="p">}</span> <span class="k">from</span> <span class="dl">"</span><span class="s2">./v3_transcript.js</span><span class="dl">"</span><span class="p">;</span>
+
+<span class="kd">const</span> <span class="nx">ENC</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">TextEncoder</span><span class="p">();</span>
+<span class="kd">const</span> <span class="nx">DEC</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">TextDecoder</span><span class="p">(</span><span class="dl">"</span><span class="s2">utf-8</span><span class="dl">"</span><span class="p">,</span> <span class="p">{</span> <span class="na">fatal</span><span class="p">:</span> <span class="kc">true</span> <span class="p">});</span>
+
+<span class="k">export</span> <span class="kd">const</span> <span class="nx">NUTROOT_NUMS_H_HEX</span> <span class="o">=</span>
+  <span class="dl">"</span><span class="s2">0250929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0</span><span class="dl">"</span><span class="p">;</span>
+
+<span class="kd">function</span> <span class="nf">concatBytes</span><span class="p">(...</span><span class="nx">parts</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">[]):</span> <span class="nb">Uint8Array</span> <span class="p">{</span>
+  <span class="kd">let</span> <span class="nx">len</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">const</span> <span class="nx">p</span> <span class="k">of</span> <span class="nx">parts</span><span class="p">)</span> <span class="nx">len</span> <span class="o">+=</span> <span class="nx">p</span><span class="p">.</span><span class="nx">length</span><span class="p">;</span>
+  <span class="kd">const</span> <span class="nx">out</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">Uint8Array</span><span class="p">(</span><span class="nx">len</span><span class="p">);</span>
+  <span class="kd">let</span> <span class="nx">off</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">const</span> <span class="nx">p</span> <span class="k">of</span> <span class="nx">parts</span><span class="p">)</span> <span class="p">{</span>
+    <span class="nx">out</span><span class="p">.</span><span class="nf">set</span><span class="p">(</span><span class="nx">p</span><span class="p">,</span> <span class="nx">off</span><span class="p">);</span>
+    <span class="nx">off</span> <span class="o">+=</span> <span class="nx">p</span><span class="p">.</span><span class="nx">length</span><span class="p">;</span>
+  <span class="p">}</span>
+  <span class="k">return</span> <span class="nx">out</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="kd">function</span> <span class="nf">bytesToBigInt</span><span class="p">(</span><span class="nx">bytes</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">):</span> <span class="nx">bigint</span> <span class="p">{</span>
+  <span class="kd">let</span> <span class="nx">n</span> <span class="o">=</span> <span class="mi">0</span><span class="nx">n</span><span class="p">;</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">const</span> <span class="nx">b</span> <span class="k">of</span> <span class="nx">bytes</span><span class="p">)</span> <span class="nx">n</span> <span class="o">=</span> <span class="p">(</span><span class="nx">n</span> <span class="o">&lt;&lt;</span> <span class="mi">8</span><span class="nx">n</span><span class="p">)</span> <span class="o">|</span> <span class="nc">BigInt</span><span class="p">(</span><span class="nx">b</span><span class="p">);</span>
+  <span class="k">return</span> <span class="nx">n</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="kd">function</span> <span class="nf">bigIntToBytes32</span><span class="p">(</span><span class="nx">n</span><span class="p">:</span> <span class="nx">bigint</span><span class="p">):</span> <span class="nb">Uint8Array</span> <span class="p">{</span>
+  <span class="k">return</span> <span class="nf">decodeLowercaseHex</span><span class="p">(</span><span class="nx">n</span><span class="p">.</span><span class="nf">toString</span><span class="p">(</span><span class="mi">16</span><span class="p">).</span><span class="nf">padStart</span><span class="p">(</span><span class="mi">64</span><span class="p">,</span> <span class="dl">"</span><span class="s2">0</span><span class="dl">"</span><span class="p">));</span>
+<span class="p">}</span>
+
+<span class="kd">function</span> <span class="nf">compareBytes</span><span class="p">(</span><span class="nx">a</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">,</span> <span class="nx">b</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">):</span> <span class="kr">number</span> <span class="p">{</span>
+  <span class="kd">const</span> <span class="nx">n</span> <span class="o">=</span> <span class="nb">Math</span><span class="p">.</span><span class="nf">min</span><span class="p">(</span><span class="nx">a</span><span class="p">.</span><span class="nx">length</span><span class="p">,</span> <span class="nx">b</span><span class="p">.</span><span class="nx">length</span><span class="p">);</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">let</span> <span class="nx">i</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span> <span class="nx">i</span> <span class="o">&lt;</span> <span class="nx">n</span><span class="p">;</span> <span class="nx">i</span><span class="o">++</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">a</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span><span class="o">!</span> <span class="o">!==</span> <span class="nx">b</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span><span class="o">!</span><span class="p">)</span> <span class="k">return</span> <span class="nx">a</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span><span class="o">!</span> <span class="o">-</span> <span class="nx">b</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span><span class="o">!</span><span class="p">;</span>
+  <span class="p">}</span>
+  <span class="k">return</span> <span class="nx">a</span><span class="p">.</span><span class="nx">length</span> <span class="o">-</span> <span class="nx">b</span><span class="p">.</span><span class="nx">length</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">leafHash</span><span class="p">(</span><span class="nx">leafBytes</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">):</span> <span class="nb">Uint8Array</span> <span class="p">{</span>
+  <span class="k">return</span> <span class="nf">taggedHash</span><span class="p">(</span><span class="dl">"</span><span class="s2">Cashu_NutrootLeaf</span><span class="dl">"</span><span class="p">,</span> <span class="nx">leafBytes</span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">branchHash</span><span class="p">(</span><span class="nx">a</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">,</span> <span class="nx">b</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">):</span> <span class="nb">Uint8Array</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">a</span><span class="p">.</span><span class="nx">length</span> <span class="o">!==</span> <span class="mi">32</span> <span class="o">||</span> <span class="nx">b</span><span class="p">.</span><span class="nx">length</span> <span class="o">!==</span> <span class="mi">32</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Branch inputs must be 32 bytes</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="k">return</span> <span class="nf">compareBytes</span><span class="p">(</span><span class="nx">a</span><span class="p">,</span> <span class="nx">b</span><span class="p">)</span> <span class="o">&lt;=</span> <span class="mi">0</span>
+    <span class="p">?</span> <span class="nf">taggedHash</span><span class="p">(</span><span class="dl">"</span><span class="s2">Cashu_NutrootBranch</span><span class="dl">"</span><span class="p">,</span> <span class="nf">concatBytes</span><span class="p">(</span><span class="nx">a</span><span class="p">,</span> <span class="nx">b</span><span class="p">))</span>
+    <span class="p">:</span> <span class="nf">taggedHash</span><span class="p">(</span><span class="dl">"</span><span class="s2">Cashu_NutrootBranch</span><span class="dl">"</span><span class="p">,</span> <span class="nf">concatBytes</span><span class="p">(</span><span class="nx">b</span><span class="p">,</span> <span class="nx">a</span><span class="p">));</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">merkleRoot</span><span class="p">(</span><span class="nx">leaves</span><span class="p">:</span> <span class="k">readonly</span> <span class="nb">Uint8Array</span><span class="p">[]):</span> <span class="nb">Uint8Array</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">leaves</span><span class="p">.</span><span class="nx">length</span> <span class="o">===</span> <span class="mi">0</span> <span class="o">||</span> <span class="nx">leaves</span><span class="p">.</span><span class="nx">length</span> <span class="o">&gt;</span> <span class="mi">8</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Nutroot tree must contain 1..=8 leaves</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="kd">let</span> <span class="nx">level</span> <span class="o">=</span> <span class="nx">leaves</span><span class="p">.</span><span class="nf">map</span><span class="p">((</span><span class="nx">l</span><span class="p">)</span> <span class="o">=&gt;</span> <span class="nf">leafHash</span><span class="p">(</span><span class="nx">l</span><span class="p">));</span>
+  <span class="nx">level</span><span class="p">.</span><span class="nf">sort</span><span class="p">(</span><span class="nx">compareBytes</span><span class="p">);</span>
+  <span class="k">while </span><span class="p">(</span><span class="nx">level</span><span class="p">.</span><span class="nx">length</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">)</span> <span class="p">{</span>
+    <span class="kd">const</span> <span class="nx">next</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">[]</span> <span class="o">=</span> <span class="p">[];</span>
+    <span class="k">for </span><span class="p">(</span><span class="kd">let</span> <span class="nx">i</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span> <span class="nx">i</span> <span class="o">&lt;</span> <span class="nx">level</span><span class="p">.</span><span class="nx">length</span><span class="p">;</span> <span class="nx">i</span> <span class="o">+=</span> <span class="mi">2</span><span class="p">)</span> <span class="p">{</span>
+      <span class="k">if </span><span class="p">(</span><span class="nx">i</span> <span class="o">+</span> <span class="mi">1</span> <span class="o">&lt;</span> <span class="nx">level</span><span class="p">.</span><span class="nx">length</span><span class="p">)</span> <span class="p">{</span>
+        <span class="nx">next</span><span class="p">.</span><span class="nf">push</span><span class="p">(</span><span class="nf">branchHash</span><span class="p">(</span><span class="nx">level</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span><span class="o">!</span><span class="p">,</span> <span class="nx">level</span><span class="p">[</span><span class="nx">i</span> <span class="o">+</span> <span class="mi">1</span><span class="p">]</span><span class="o">!</span><span class="p">));</span>
+      <span class="p">}</span> <span class="k">else</span> <span class="p">{</span>
+        <span class="nx">next</span><span class="p">.</span><span class="nf">push</span><span class="p">(</span><span class="nx">level</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span><span class="o">!</span><span class="p">);</span>
+      <span class="p">}</span>
+    <span class="p">}</span>
+    <span class="nx">level</span> <span class="o">=</span> <span class="nx">next</span><span class="p">;</span>
+  <span class="p">}</span>
+  <span class="k">return</span> <span class="nx">level</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">!</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">nutrootTweak</span><span class="p">(</span>
+  <span class="nx">internalKeyHex</span><span class="p">:</span> <span class="kr">string</span><span class="p">,</span>
+  <span class="nx">root</span><span class="p">?:</span> <span class="nb">Uint8Array</span>
+<span class="p">):</span> <span class="p">{</span> <span class="nl">tweak</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">;</span> <span class="nl">secretHex</span><span class="p">:</span> <span class="kr">string</span> <span class="p">}</span> <span class="p">{</span>
+  <span class="kd">const</span> <span class="nx">kBytes</span> <span class="o">=</span> <span class="nf">decodeLowercaseHex</span><span class="p">(</span><span class="nx">internalKeyHex</span><span class="p">);</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">kBytes</span><span class="p">.</span><span class="nx">length</span> <span class="o">!==</span> <span class="mi">33</span><span class="p">)</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Internal key K must be 33 bytes</span><span class="dl">"</span><span class="p">);</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">root</span> <span class="o">!==</span> <span class="kc">undefined</span> <span class="o">&amp;&amp;</span> <span class="nx">root</span><span class="p">.</span><span class="nx">length</span> <span class="o">!==</span> <span class="mi">32</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Merkle root must be 32 bytes</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="kd">const</span> <span class="nx">kPt</span> <span class="o">=</span> <span class="nf">decompressPoint</span><span class="p">(</span><span class="nx">internalKeyHex</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">msg</span> <span class="o">=</span> <span class="nx">root</span> <span class="p">?</span> <span class="nf">concatBytes</span><span class="p">(</span><span class="nx">kBytes</span><span class="p">,</span> <span class="nx">root</span><span class="p">)</span> <span class="p">:</span> <span class="nx">kBytes</span><span class="p">;</span>
+  <span class="kd">const</span> <span class="nx">tScalar</span> <span class="o">=</span> <span class="nf">bytesToBigInt</span><span class="p">(</span><span class="nf">taggedHash</span><span class="p">(</span><span class="dl">"</span><span class="s2">Cashu_NutrootTweak</span><span class="dl">"</span><span class="p">,</span> <span class="nx">msg</span><span class="p">))</span> <span class="o">%</span> <span class="nx">SECP256K1_N</span><span class="p">;</span>
+  <span class="kd">const</span> <span class="nx">tBytes</span> <span class="o">=</span> <span class="nf">bigIntToBytes32</span><span class="p">(</span><span class="nx">tScalar</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">pPt</span> <span class="o">=</span> <span class="nx">tScalar</span> <span class="o">===</span> <span class="mi">0</span><span class="nx">n</span> <span class="p">?</span> <span class="nx">kPt</span> <span class="p">:</span> <span class="nf">pointAdd</span><span class="p">(</span><span class="nx">kPt</span><span class="p">,</span> <span class="nf">scalarMul</span><span class="p">(</span><span class="nx">tScalar</span><span class="p">,</span> <span class="nx">SECP256K1_G</span><span class="p">));</span>
+  <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nx">pPt</span><span class="p">)</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Tweaked point at infinity</span><span class="dl">"</span><span class="p">);</span>
+  <span class="k">return</span> <span class="p">{</span> <span class="na">tweak</span><span class="p">:</span> <span class="nx">tBytes</span><span class="p">,</span> <span class="na">secretHex</span><span class="p">:</span> <span class="nf">compressPoint</span><span class="p">(</span><span class="nx">pPt</span><span class="p">)</span> <span class="p">};</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">scriptDigest</span><span class="p">(</span>
+  <span class="nx">inputDigest</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">,</span>
+  <span class="nx">leafBytes</span><span class="p">:</span> <span class="nb">Uint8Array</span>
+<span class="p">):</span> <span class="nb">Uint8Array</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">inputDigest</span><span class="p">.</span><span class="nx">length</span> <span class="o">!==</span> <span class="mi">32</span><span class="p">)</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">inputDigest must be 32 bytes</span><span class="dl">"</span><span class="p">);</span>
+  <span class="k">return</span> <span class="nf">taggedHash</span><span class="p">(</span>
+    <span class="dl">"</span><span class="s2">Cashu_NutrootScript</span><span class="dl">"</span><span class="p">,</span>
+    <span class="nf">concatBytes</span><span class="p">(</span><span class="nx">inputDigest</span><span class="p">,</span> <span class="nf">leafHash</span><span class="p">(</span><span class="nx">leafBytes</span><span class="p">))</span>
+  <span class="p">);</span>
+<span class="p">}</span>
+
+<span class="cm">/** NUT-28 ECDH slot blinding (`Cashu_P2BK_v1`, single `0xff` retry). */</span>
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">p2bkSlotBlinding</span><span class="p">(</span>
+  <span class="nx">ephemeralSk</span><span class="p">:</span> <span class="nx">bigint</span><span class="p">,</span>
+  <span class="nx">recipientPkHex</span><span class="p">:</span> <span class="kr">string</span><span class="p">,</span>
+  <span class="nx">slot</span><span class="p">:</span> <span class="kr">number</span>
+<span class="p">):</span> <span class="p">{</span> <span class="nl">r</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">;</span> <span class="nl">blindedPkHex</span><span class="p">:</span> <span class="kr">string</span> <span class="p">}</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">ephemeralSk</span> <span class="o">&lt;=</span> <span class="mi">0</span><span class="nx">n</span> <span class="o">||</span> <span class="nx">ephemeralSk</span> <span class="o">&gt;=</span> <span class="nx">SECP256K1_N</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">RangeError</span><span class="p">(</span><span class="dl">"</span><span class="s2">ephemeral scalar out of range</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nb">Number</span><span class="p">.</span><span class="nf">isInteger</span><span class="p">(</span><span class="nx">slot</span><span class="p">)</span> <span class="o">||</span> <span class="nx">slot</span> <span class="o">&lt;</span> <span class="mi">0</span> <span class="o">||</span> <span class="nx">slot</span> <span class="o">&gt;</span> <span class="mi">255</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">RangeError</span><span class="p">(</span><span class="dl">"</span><span class="s2">P2BK slot must be in 0..=255</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="kd">const</span> <span class="nx">recipientPt</span> <span class="o">=</span> <span class="nf">decompressPoint</span><span class="p">(</span><span class="nx">recipientPkHex</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">shared</span> <span class="o">=</span> <span class="nf">scalarMul</span><span class="p">(</span><span class="nx">ephemeralSk</span><span class="p">,</span> <span class="nx">recipientPt</span><span class="p">);</span>
+  <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nx">shared</span><span class="p">)</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">ECDH shared point at infinity</span><span class="dl">"</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">zx</span> <span class="o">=</span> <span class="nf">bigIntToBytes32</span><span class="p">(</span><span class="nx">shared</span><span class="p">.</span><span class="nx">x</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">prefix</span> <span class="o">=</span> <span class="nx">ENC</span><span class="p">.</span><span class="nf">encode</span><span class="p">(</span><span class="dl">"</span><span class="s2">Cashu_P2BK_v1</span><span class="dl">"</span><span class="p">);</span>
+
+  <span class="kd">let</span> <span class="nx">rBytes</span> <span class="o">=</span> <span class="nf">sha256</span><span class="p">(</span><span class="nx">prefix</span><span class="p">,</span> <span class="nx">zx</span><span class="p">,</span> <span class="k">new</span> <span class="nc">Uint8Array</span><span class="p">([</span><span class="nx">slot</span><span class="p">]));</span>
+  <span class="kd">let</span> <span class="nx">rScalar</span> <span class="o">=</span> <span class="nf">bytesToBigInt</span><span class="p">(</span><span class="nx">rBytes</span><span class="p">);</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">rScalar</span> <span class="o">===</span> <span class="mi">0</span><span class="nx">n</span> <span class="o">||</span> <span class="nx">rScalar</span> <span class="o">&gt;=</span> <span class="nx">SECP256K1_N</span><span class="p">)</span> <span class="p">{</span>
+    <span class="nx">rBytes</span> <span class="o">=</span> <span class="nf">sha256</span><span class="p">(</span><span class="nx">prefix</span><span class="p">,</span> <span class="nx">zx</span><span class="p">,</span> <span class="k">new</span> <span class="nc">Uint8Array</span><span class="p">([</span><span class="nx">slot</span><span class="p">,</span> <span class="mh">0xff</span><span class="p">]));</span>
+    <span class="nx">rScalar</span> <span class="o">=</span> <span class="nf">bytesToBigInt</span><span class="p">(</span><span class="nx">rBytes</span><span class="p">);</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">rScalar</span> <span class="o">===</span> <span class="mi">0</span><span class="nx">n</span> <span class="o">||</span> <span class="nx">rScalar</span> <span class="o">&gt;=</span> <span class="nx">SECP256K1_N</span><span class="p">)</span> <span class="p">{</span>
+      <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">P2BK blinding scalar out of range</span><span class="dl">"</span><span class="p">);</span>
+    <span class="p">}</span>
+  <span class="p">}</span>
+  <span class="kd">const</span> <span class="nx">blinded</span> <span class="o">=</span> <span class="nf">pointAdd</span><span class="p">(</span><span class="nx">recipientPt</span><span class="p">,</span> <span class="nf">scalarMul</span><span class="p">(</span><span class="nx">rScalar</span><span class="p">,</span> <span class="nx">SECP256K1_G</span><span class="p">));</span> // <b class="conum">(1)</b>
+  <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nx">blinded</span><span class="p">)</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Blinded point at infinity</span><span class="dl">"</span><span class="p">);</span>
+  <span class="k">return</span> <span class="p">{</span> <span class="na">r</span><span class="p">:</span> <span class="nx">rBytes</span><span class="p">,</span> <span class="na">blindedPkHex</span><span class="p">:</span> <span class="nf">compressPoint</span><span class="p">(</span><span class="nx">blinded</span><span class="p">)</span> <span class="p">};</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kr">interface</span> <span class="nx">NutspASpend</span> <span class="p">{</span>
+  <span class="nl">input</span><span class="p">:</span> <span class="kr">number</span><span class="p">;</span>
+  <span class="nl">secret</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">leaf</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">control</span><span class="p">:</span> <span class="p">{</span> <span class="na">K</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span> <span class="nl">path</span><span class="p">:</span> <span class="kr">string</span><span class="p">[]</span> <span class="p">};</span>
+  <span class="nl">E</span><span class="p">?:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">slots</span><span class="p">?:</span> <span class="kr">number</span><span class="p">[];</span>
+  <span class="nl">signatures</span><span class="p">:</span> <span class="kr">string</span><span class="p">[];</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kr">interface</span> <span class="nx">NutspAPackage</span> <span class="p">{</span>
+  <span class="nl">version</span><span class="p">:</span> <span class="dl">"</span><span class="s2">nutspA</span><span class="dl">"</span><span class="p">;</span>
+  <span class="nl">transcript</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">spends</span><span class="p">:</span> <span class="nx">NutspASpend</span><span class="p">[];</span>
+<span class="p">}</span>
+
+<span class="kd">function</span> <span class="nf">validateNutspA</span><span class="p">(</span><span class="nx">pkg</span><span class="p">:</span> <span class="nx">NutspAPackage</span><span class="p">):</span> <span class="nx">NutspAPackage</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span>
+    <span class="nx">pkg</span><span class="p">.</span><span class="nx">version</span> <span class="o">!==</span> <span class="dl">"</span><span class="s2">nutspA</span><span class="dl">"</span> <span class="o">||</span>
+    <span class="k">typeof</span> <span class="nx">pkg</span><span class="p">.</span><span class="nx">transcript</span> <span class="o">!==</span> <span class="dl">"</span><span class="s2">string</span><span class="dl">"</span> <span class="o">||</span>
+    <span class="nx">pkg</span><span class="p">.</span><span class="nx">transcript</span><span class="p">.</span><span class="nx">length</span> <span class="o">===</span> <span class="mi">0</span> <span class="o">||</span>
+    <span class="nx">pkg</span><span class="p">.</span><span class="nx">transcript</span><span class="p">.</span><span class="nx">length</span> <span class="o">%</span> <span class="mi">2</span> <span class="o">!==</span> <span class="mi">0</span> <span class="o">||</span>
+    <span class="o">!</span><span class="sr">/^</span><span class="se">[</span><span class="sr">0-9a-f</span><span class="se">]</span><span class="sr">+$/</span><span class="p">.</span><span class="nf">test</span><span class="p">(</span><span class="nx">pkg</span><span class="p">.</span><span class="nx">transcript</span><span class="p">)</span> <span class="o">||</span>
+    <span class="o">!</span><span class="nb">Array</span><span class="p">.</span><span class="nf">isArray</span><span class="p">(</span><span class="nx">pkg</span><span class="p">.</span><span class="nx">spends</span><span class="p">)</span> <span class="o">||</span>
+    <span class="nx">pkg</span><span class="p">.</span><span class="nx">spends</span><span class="p">.</span><span class="nx">length</span> <span class="o">===</span> <span class="mi">0</span>
+  <span class="p">)</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Invalid nutspA package structure</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="kd">const</span> <span class="nx">seenInputs</span> <span class="o">=</span> <span class="k">new</span> <span class="nb">Set</span><span class="o">&lt;</span><span class="kr">number</span><span class="o">&gt;</span><span class="p">();</span>
+  <span class="kd">const</span> <span class="nx">cleanSpends</span><span class="p">:</span> <span class="nx">NutspASpend</span><span class="p">[]</span> <span class="o">=</span> <span class="p">[];</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">const</span> <span class="nx">s</span> <span class="k">of</span> <span class="nx">pkg</span><span class="p">.</span><span class="nx">spends</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">if </span><span class="p">(</span><span class="dl">"</span><span class="s2">preimage</span><span class="dl">"</span> <span class="k">in </span><span class="p">(</span><span class="nx">s</span> <span class="kd">as </span><span class="nx">unknown</span> <span class="kd">as </span><span class="nb">Record</span><span class="o">&lt;</span><span class="kr">string</span><span class="p">,</span> <span class="nx">unknown</span><span class="o">&gt;</span><span class="p">))</span> <span class="p">{</span>
+      <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">nutspA must not carry hashlock preimage</span><span class="dl">"</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nb">Number</span><span class="p">.</span><span class="nf">isSafeInteger</span><span class="p">(</span><span class="nx">s</span><span class="p">.</span><span class="nx">input</span><span class="p">)</span> <span class="o">||</span> <span class="nx">s</span><span class="p">.</span><span class="nx">input</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">)</span> <span class="p">{</span>
+      <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Invalid spend input index</span><span class="dl">"</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">seenInputs</span><span class="p">.</span><span class="nf">has</span><span class="p">(</span><span class="nx">s</span><span class="p">.</span><span class="nx">input</span><span class="p">))</span> <span class="p">{</span>
+      <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Duplicate nutspA input index: </span><span class="p">${</span><span class="nx">s</span><span class="p">.</span><span class="nx">input</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="nx">seenInputs</span><span class="p">.</span><span class="nf">add</span><span class="p">(</span><span class="nx">s</span><span class="p">.</span><span class="nx">input</span><span class="p">);</span>
+    <span class="k">if </span><span class="p">(</span>
+      <span class="k">typeof</span> <span class="nx">s</span><span class="p">.</span><span class="nx">secret</span> <span class="o">!==</span> <span class="dl">"</span><span class="s2">string</span><span class="dl">"</span> <span class="o">||</span>
+      <span class="nf">decodeLowercaseHex</span><span class="p">(</span><span class="nx">s</span><span class="p">.</span><span class="nx">secret</span><span class="p">).</span><span class="nx">length</span> <span class="o">!==</span> <span class="mi">33</span> <span class="o">||</span>
+      <span class="k">typeof</span> <span class="nx">s</span><span class="p">.</span><span class="nx">leaf</span> <span class="o">!==</span> <span class="dl">"</span><span class="s2">string</span><span class="dl">"</span> <span class="o">||</span>
+      <span class="nf">decodeLowercaseHex</span><span class="p">(</span><span class="nx">s</span><span class="p">.</span><span class="nx">leaf</span><span class="p">).</span><span class="nx">length</span> <span class="o">&lt;</span> <span class="mi">2</span> <span class="o">||</span>
+      <span class="o">!</span><span class="nx">s</span><span class="p">.</span><span class="nx">control</span> <span class="o">||</span>
+      <span class="nf">decodeLowercaseHex</span><span class="p">(</span><span class="nx">s</span><span class="p">.</span><span class="nx">control</span><span class="p">.</span><span class="nx">K</span><span class="p">).</span><span class="nx">length</span> <span class="o">!==</span> <span class="mi">33</span> <span class="o">||</span>
+      <span class="o">!</span><span class="nb">Array</span><span class="p">.</span><span class="nf">isArray</span><span class="p">(</span><span class="nx">s</span><span class="p">.</span><span class="nx">control</span><span class="p">.</span><span class="nx">path</span><span class="p">)</span> <span class="o">||</span>
+      <span class="nx">s</span><span class="p">.</span><span class="nx">control</span><span class="p">.</span><span class="nx">path</span><span class="p">.</span><span class="nx">length</span> <span class="o">&gt;</span> <span class="mi">3</span> <span class="o">||</span>
+      <span class="o">!</span><span class="nb">Array</span><span class="p">.</span><span class="nf">isArray</span><span class="p">(</span><span class="nx">s</span><span class="p">.</span><span class="nx">signatures</span><span class="p">)</span>
+    <span class="p">)</span> <span class="p">{</span>
+      <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Invalid nutspA spend fields</span><span class="dl">"</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="k">for </span><span class="p">(</span><span class="kd">const</span> <span class="nx">h</span> <span class="k">of</span> <span class="nx">s</span><span class="p">.</span><span class="nx">control</span><span class="p">.</span><span class="nx">path</span><span class="p">)</span> <span class="p">{</span>
+      <span class="k">if </span><span class="p">(</span><span class="nf">decodeLowercaseHex</span><span class="p">(</span><span class="nx">h</span><span class="p">).</span><span class="nx">length</span> <span class="o">!==</span> <span class="mi">32</span><span class="p">)</span> <span class="p">{</span>
+        <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Invalid control path hash</span><span class="dl">"</span><span class="p">);</span>
+      <span class="p">}</span>
+    <span class="p">}</span>
+    <span class="k">for </span><span class="p">(</span><span class="kd">const</span> <span class="nx">sig</span> <span class="k">of</span> <span class="nx">s</span><span class="p">.</span><span class="nx">signatures</span><span class="p">)</span> <span class="p">{</span>
+      <span class="k">if </span><span class="p">(</span><span class="nf">decodeLowercaseHex</span><span class="p">(</span><span class="nx">sig</span><span class="p">).</span><span class="nx">length</span> <span class="o">!==</span> <span class="mi">64</span><span class="p">)</span> <span class="p">{</span>
+        <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Invalid BIP-340 signature hex</span><span class="dl">"</span><span class="p">);</span>
+      <span class="p">}</span>
+    <span class="p">}</span>
+    <span class="kd">const</span> <span class="nx">clean</span><span class="p">:</span> <span class="nx">NutspASpend</span> <span class="o">=</span> <span class="p">{</span>
+      <span class="na">input</span><span class="p">:</span> <span class="nx">s</span><span class="p">.</span><span class="nx">input</span><span class="p">,</span>
+      <span class="na">secret</span><span class="p">:</span> <span class="nx">s</span><span class="p">.</span><span class="nx">secret</span><span class="p">,</span>
+      <span class="na">leaf</span><span class="p">:</span> <span class="nx">s</span><span class="p">.</span><span class="nx">leaf</span><span class="p">,</span>
+      <span class="na">control</span><span class="p">:</span> <span class="p">{</span> <span class="na">K</span><span class="p">:</span> <span class="nx">s</span><span class="p">.</span><span class="nx">control</span><span class="p">.</span><span class="nx">K</span><span class="p">,</span> <span class="na">path</span><span class="p">:</span> <span class="p">[...</span><span class="nx">s</span><span class="p">.</span><span class="nx">control</span><span class="p">.</span><span class="nx">path</span><span class="p">]</span> <span class="p">},</span>
+      <span class="na">signatures</span><span class="p">:</span> <span class="p">[...</span><span class="nx">s</span><span class="p">.</span><span class="nx">signatures</span><span class="p">],</span>
+    <span class="p">};</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">s</span><span class="p">.</span><span class="nx">E</span> <span class="o">!==</span> <span class="kc">undefined</span><span class="p">)</span> <span class="p">{</span>
+      <span class="k">if </span><span class="p">(</span><span class="nf">decodeLowercaseHex</span><span class="p">(</span><span class="nx">s</span><span class="p">.</span><span class="nx">E</span><span class="p">).</span><span class="nx">length</span> <span class="o">!==</span> <span class="mi">33</span><span class="p">)</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Invalid P2BK E</span><span class="dl">"</span><span class="p">);</span>
+      <span class="nx">clean</span><span class="p">.</span><span class="nx">E</span> <span class="o">=</span> <span class="nx">s</span><span class="p">.</span><span class="nx">E</span><span class="p">;</span>
+    <span class="p">}</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">s</span><span class="p">.</span><span class="nx">slots</span> <span class="o">!==</span> <span class="kc">undefined</span><span class="p">)</span> <span class="p">{</span>
+      <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nb">Array</span><span class="p">.</span><span class="nf">isArray</span><span class="p">(</span><span class="nx">s</span><span class="p">.</span><span class="nx">slots</span><span class="p">))</span> <span class="p">{</span>
+        <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Invalid nutspA slots array</span><span class="dl">"</span><span class="p">);</span>
+      <span class="p">}</span>
+      <span class="k">for </span><span class="p">(</span><span class="kd">const</span> <span class="nx">slot</span> <span class="k">of</span> <span class="nx">s</span><span class="p">.</span><span class="nx">slots</span><span class="p">)</span> <span class="p">{</span>
+        <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nb">Number</span><span class="p">.</span><span class="nf">isInteger</span><span class="p">(</span><span class="nx">slot</span><span class="p">)</span> <span class="o">||</span> <span class="nx">slot</span> <span class="o">&lt;</span> <span class="mi">1</span> <span class="o">||</span> <span class="nx">slot</span> <span class="o">&gt;</span> <span class="mi">255</span><span class="p">)</span> <span class="p">{</span>
+          <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Invalid nutspA leaf slot: </span><span class="p">${</span><span class="nx">slot</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span> // <b class="conum">(2)</b>
+        <span class="p">}</span>
+      <span class="p">}</span>
+      <span class="nx">clean</span><span class="p">.</span><span class="nx">slots</span> <span class="o">=</span> <span class="p">[...</span><span class="nx">s</span><span class="p">.</span><span class="nx">slots</span><span class="p">];</span>
+    <span class="p">}</span>
+    <span class="nx">cleanSpends</span><span class="p">.</span><span class="nf">push</span><span class="p">(</span><span class="nx">clean</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="k">return</span> <span class="p">{</span> <span class="na">version</span><span class="p">:</span> <span class="dl">"</span><span class="s2">nutspA</span><span class="dl">"</span><span class="p">,</span> <span class="na">transcript</span><span class="p">:</span> <span class="nx">pkg</span><span class="p">.</span><span class="nx">transcript</span><span class="p">,</span> <span class="na">spends</span><span class="p">:</span> <span class="nx">cleanSpends</span> <span class="p">};</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">encodeNutspA</span><span class="p">(</span><span class="nx">pkg</span><span class="p">:</span> <span class="nx">NutspAPackage</span><span class="p">):</span> <span class="kr">string</span> <span class="p">{</span>
+  <span class="kd">const</span> <span class="nx">clean</span> <span class="o">=</span> <span class="nf">validateNutspA</span><span class="p">(</span><span class="nx">pkg</span><span class="p">);</span>
+  <span class="k">return</span> <span class="s2">`nutspA</span><span class="p">${</span><span class="nf">encodeBase64Url</span><span class="p">(</span><span class="nx">ENC</span><span class="p">.</span><span class="nf">encode</span><span class="p">(</span><span class="nx">JSON</span><span class="p">.</span><span class="nf">stringify</span><span class="p">(</span><span class="nx">clean</span><span class="p">)))}</span><span class="s2">`</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">decodeNutspA</span><span class="p">(</span><span class="nx">encoded</span><span class="p">:</span> <span class="kr">string</span><span class="p">):</span> <span class="nx">NutspAPackage</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nx">encoded</span><span class="p">.</span><span class="nf">startsWith</span><span class="p">(</span><span class="dl">"</span><span class="s2">nutspA</span><span class="dl">"</span><span class="p">))</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Signing package must start with nutspA</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="kd">const</span> <span class="nx">body</span> <span class="o">=</span> <span class="nx">encoded</span><span class="p">.</span><span class="nf">slice</span><span class="p">(</span><span class="mi">6</span><span class="p">);</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">body</span><span class="p">.</span><span class="nf">includes</span><span class="p">(</span><span class="dl">"</span><span class="s2">=</span><span class="dl">"</span><span class="p">)</span> <span class="o">||</span> <span class="o">!</span><span class="sr">/^</span><span class="se">[</span><span class="sr">A-Za-z0-9_-</span><span class="se">]</span><span class="sr">+$/</span><span class="p">.</span><span class="nf">test</span><span class="p">(</span><span class="nx">body</span><span class="p">))</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">nutspA must use unpadded base64url</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="kd">const</span> <span class="nx">parsed</span> <span class="o">=</span> <span class="nx">JSON</span><span class="p">.</span><span class="nf">parse</span><span class="p">(</span><span class="nx">DEC</span><span class="p">.</span><span class="nf">decode</span><span class="p">(</span><span class="nf">decodeBase64Url</span><span class="p">(</span><span class="nx">body</span><span class="p">)))</span> <span class="kd">as </span><span class="nx">NutspAPackage</span><span class="p">;</span>
+  <span class="k">return</span> <span class="nf">validateNutspA</span><span class="p">(</span><span class="nx">parsed</span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">encodeAfterLeaf</span><span class="p">(</span>
+  <span class="nx">n</span><span class="p">:</span> <span class="kr">number</span><span class="p">,</span>
+  <span class="nx">keyHexes</span><span class="p">:</span> <span class="k">readonly</span> <span class="kr">string</span><span class="p">[],</span>
+  <span class="nx">time</span><span class="p">:</span> <span class="nx">bigint</span>
+<span class="p">):</span> <span class="nb">Uint8Array</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nb">Number</span><span class="p">.</span><span class="nf">isInteger</span><span class="p">(</span><span class="nx">n</span><span class="p">)</span> <span class="o">||</span> <span class="nx">n</span> <span class="o">&lt;</span> <span class="mi">1</span> <span class="o">||</span> <span class="nx">n</span> <span class="o">&gt;</span> <span class="nx">keyHexes</span><span class="p">.</span><span class="nx">length</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Invalid after-leaf threshold</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">time</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="nx">n</span> <span class="o">||</span> <span class="nx">time</span> <span class="o">&gt;</span> <span class="p">(</span><span class="mi">1</span><span class="nx">n</span> <span class="o">&lt;&lt;</span> <span class="mi">53</span><span class="nx">n</span><span class="p">)</span> <span class="o">-</span> <span class="mi">1</span><span class="nx">n</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">RangeError</span><span class="p">(</span><span class="dl">"</span><span class="s2">Leaf time out of range</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="kd">const</span> <span class="nx">seenX</span> <span class="o">=</span> <span class="k">new</span> <span class="nb">Set</span><span class="o">&lt;</span><span class="kr">string</span><span class="o">&gt;</span><span class="p">();</span>
+  <span class="kd">const</span> <span class="nx">keyParts</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">[]</span> <span class="o">=</span> <span class="p">[];</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">const</span> <span class="nx">hex</span> <span class="k">of</span> <span class="nx">keyHexes</span><span class="p">)</span> <span class="p">{</span>
+    <span class="kd">const</span> <span class="nx">b</span> <span class="o">=</span> <span class="nf">decodeLowercaseHex</span><span class="p">(</span><span class="nx">hex</span><span class="p">);</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">b</span><span class="p">.</span><span class="nx">length</span> <span class="o">!==</span> <span class="mi">33</span><span class="p">)</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Leaf key must be 33 bytes</span><span class="dl">"</span><span class="p">);</span>
+    <span class="nf">decompressPoint</span><span class="p">(</span><span class="nx">hex</span><span class="p">);</span>
+    <span class="kd">const</span> <span class="nx">xHex</span> <span class="o">=</span> <span class="nx">hex</span><span class="p">.</span><span class="nf">slice</span><span class="p">(</span><span class="mi">2</span><span class="p">);</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">seenX</span><span class="p">.</span><span class="nf">has</span><span class="p">(</span><span class="nx">xHex</span><span class="p">))</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Duplicate leaf key x-coordinate</span><span class="dl">"</span><span class="p">);</span>
+    <span class="nx">seenX</span><span class="p">.</span><span class="nf">add</span><span class="p">(</span><span class="nx">xHex</span><span class="p">);</span>
+    <span class="nx">keyParts</span><span class="p">.</span><span class="nf">push</span><span class="p">(</span><span class="nx">b</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="kd">const</span> <span class="nx">fields</span> <span class="o">=</span> <span class="nf">concatBytes</span><span class="p">(</span>
+    <span class="nf">tlvRecord</span><span class="p">(</span><span class="mh">0x02</span><span class="p">,</span> <span class="k">new</span> <span class="nc">Uint8Array</span><span class="p">([</span><span class="nx">n</span><span class="p">])),</span>
+    <span class="nf">tlvRecord</span><span class="p">(</span><span class="mh">0x04</span><span class="p">,</span> <span class="nf">concatBytes</span><span class="p">(...</span><span class="nx">keyParts</span><span class="p">)),</span>
+    <span class="nf">tlvRecord</span><span class="p">(</span><span class="mh">0x06</span><span class="p">,</span> <span class="nf">minimalBe</span><span class="p">(</span><span class="nx">time</span><span class="p">))</span>
+  <span class="p">);</span>
+  <span class="k">if </span><span class="p">(</span><span class="mi">1</span> <span class="o">+</span> <span class="nx">fields</span><span class="p">.</span><span class="nx">length</span> <span class="o">&gt;</span> <span class="mi">512</span><span class="p">)</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Leaf body exceeds 512 bytes</span><span class="dl">"</span><span class="p">);</span>
+  <span class="k">return</span> <span class="nf">concatBytes</span><span class="p">(</span><span class="k">new</span> <span class="nc">Uint8Array</span><span class="p">([</span><span class="mh">0x00</span><span class="p">,</span> <span class="mh">0x02</span><span class="p">]),</span> <span class="nx">fields</span><span class="p">);</span>
+<span class="p">}</span></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<ol>
+<li>
+<p>Real <code>secp256k1</code> <code>BigInt</code> arithmetic from <code>./curve.js</code> is zero-dependency and browser-native, though non-constant-time (educational; production wallets should use constant-time bindings for live keys).</p>
+</li>
+<li>
+<p><code>nutspA</code> <code>slots</code> are leaf-key slots (<code>1..=255</code>); slot <code>0</code> is reserved for internal key <code>K</code>.</p>
+</li>
+</ol>
+</div>
+<div class="listingblock">
+<div class="title">ts-wallet-poc/src/index.ts (appended Ch 13 nutroot exports)</div>
+<div class="content">
+<pre class="rouge highlight"><code data-lang="typescript"><span class="k">export</span> <span class="p">{</span>
+  <span class="nx">NUTROOT_NUMS_H_HEX</span><span class="p">,</span>
+  <span class="kd">type</span> <span class="nx">NutspASpend</span><span class="p">,</span>
+  <span class="kd">type</span> <span class="nx">NutspAPackage</span><span class="p">,</span>
+  <span class="nx">leafHash</span><span class="p">,</span>
+  <span class="nx">branchHash</span><span class="p">,</span>
+  <span class="nx">merkleRoot</span><span class="p">,</span>
+  <span class="nx">nutrootTweak</span><span class="p">,</span>
+  <span class="nx">scriptDigest</span><span class="p">,</span>
+  <span class="nx">p2bkSlotBlinding</span><span class="p">,</span>
+  <span class="nx">encodeNutspA</span><span class="p">,</span>
+  <span class="nx">decodeNutspA</span><span class="p">,</span>
+  <span class="nx">encodeAfterLeaf</span><span class="p">,</span>
+<span class="p">}</span> <span class="k">from</span> <span class="dl">"</span><span class="s2">./nutroot.js</span><span class="dl">"</span><span class="p">;</span></code></pre>
+</div>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_exercises">Exercises</h3>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p><strong>Why <code>Cashu_NutrootScript</code> hashes <code>leaf_hash</code>:</strong> Suppose a coin commits Leaf A (<code>hashlock</code> requiring Dave&#8217;s signature plus a secret preimage) and Leaf B (<code>after</code> Friday, 1-of-1 Dave with no preimage). Dave signs a <code>nutspA</code> package for Leaf A before Friday, expecting the preimage to be revealed on spend. Without leaf binding in <code>script_digest</code>, how could the coordinator misuse Dave&#8217;s signature after Friday?</p>
+</li>
+<li>
+<p><strong>Spotting the P2BK forwarding trap:</strong> Alice pays Carol with P2BK (<code>E = e * G</code>, blinding offset <code>r_0</code>). Carol skips sweeping and forwards <code>k_blind = (p_carol + r_0) mod n</code> to Dave, who later sends it back to Alice. Write the exact modular subtraction Alice performs to recover Carol&#8217;s static private key <code>p_carol</code>.</p>
+</li>
+<li>
+<p><strong>Promoted leaf proof length:</strong> In <a href="#fig_ch13_nutroot_tree">Nutroot 5-leaf Merkle tree fold and Key-Path vs. Script-Path spending</a>, trace the sibling hashes needed to prove <code>H4</code> versus <code>H0</code>. Why does <code>H4</code> need only 1 sibling while <code>H0</code> needs 3?</p>
+</li>
+<li>
+<p><strong>Why NUMS coins check <code>NUT-06</code> <code>10.leaves</code>:</strong> Suppose a wallet locks a coin to a NUMS internal key <code>K = H + u * G</code> with a single <code>hashlock</code> leaf, without checking the Mint&#8217;s <code>NUT-06</code> <code>leaves</code> list. What happens if that Mint does not support leaf type <code>0003</code>?</p>
+</li>
+</ol>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_review_questions">Review Questions</h3>
+<div class="paragraph">
+<p>Check your intuition before moving on (answers appear in <a href="/book/appd#appd_answer_key" data-book-nav="appd">Appendix D</a>).</p>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p><strong>1. How does Nutroot&#8217;s tweak computation differ from Bitcoin BIP-341 Taproot, and why must wallets check all 33 bytes of a received secret P?</strong></p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><a href="/book/appd#ans-ch13-q1-A" data-book-nav="appd">A. Nutroot hashes all 33 bytes of K (parity included); an opposite-parity twin still verifies x-only BIP-340 yet fails the 33-byte commitment.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch13-q1-B">B. Nutroot hashes a 32-byte x-only K like BIP-341, while Mint databases store only the 32-byte x-coordinate without the parity prefix byte.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch13-q1-C">C. Nutroot hashes K together with the Mint&#8217;s G2 public key, so an opposite-parity secret fails BLS12-381 pairing verification at spend time.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch13-q1-D">D. Nutroot hashes K without a domain tag, so checking all 33 bytes prevents the Mint from confusing a Nutroot coin with a NUT-14 HTLC.</a></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p><strong>2. Why does Nutroot add a fresh offset scalar u (K = H + u * G) to the NUMS point H instead of using raw H as the internal key?</strong></p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><a href="/book/appd#ans-ch13-q2-A" data-book-nav="appd">A. Adding u gives the sender an emergency Key-Path backdoor so they can reclaim an escrow coin if co-signers go offline.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch13-q2-B">B. Adding fresh u avoids reusing raw H across script-only coins while keeping K&#8217;s discrete log computationally unknowable.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch13-q2-C">C. Adding u guarantees K has an even y-coordinate, because Nutroot rejects any internal key K starting with prefix byte 03.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch13-q2-D">D. Adding u binds the Merkle root directly into K so script-only coins do not need a separate Cashu_NutrootTweak step.</a></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p><strong>3. Why must a receiver sweep a NUT-28 (P2BK) coin at the Mint rather than forwarding the blinded private key (p + r) mod n?</strong></p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><a href="/book/appd#ans-ch13-q3-A" data-book-nav="appd">A. Forwarding the blinded key leaks the sender&#8217;s ephemeral secret e to the Mint, letting the Mint link all outputs from that swap.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch13-q3-B">B. Forwarding the blinded key breaks NUT-28&#8217;s slot-0 parity recovery, so the next receiver cannot reconstruct the 33-byte secret P.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch13-q3-C">C. The sender knows blinding offset r from ephemeral e, so anyone holding both the blinded key and r can subtract r to steal static key p.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch13-q3-D">D. Forwarding the blinded key omits the Nutroot tweak t, so the next receiver can spend only via Script Path and never via Key Path.</a></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p><strong>4. Why do published Nutroot Script-Path witnesses sign a leaf-bound script digest instead of signing the raw input digest?</strong></p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><a href="/book/appd#ans-ch13-q4-A" data-book-nav="appd">A. Hashing the leaf hash stops a signature approved for one leaf from being replayed onto a leaf with a different hash.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch13-q4-B">B. Hashing the leaf hash compresses multiple co-signer BIP-340 signatures into a single 64-byte aggregate witness.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch13-q4-C">C. Hashing the leaf hash replaces the transaction digest so offline co-signers do not need to inspect transaction outputs.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch13-q4-D">D. Hashing the leaf hash hides the executed leaf&#8217;s spending rules from the Mint during Script-Path verification.</a></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_looking_ahead">Looking Ahead</h3>
+<div class="paragraph">
+<p>Every "MUST reject" rule we built across this book—subgroup checks, duplicate inputs, <code>dleq</code> stripping, <code>Cashu_NutrootScript</code> leaf binding, and P2BK sweep rules—is a concrete attack surface.
+In <a href="/book/ch14#ch14_security_and_applications" data-book-nav="ch14">[ch14_security_and_applications]</a>, we put the entire Cashu stack under an adversarial microscope—examining custodial risk, proof-of-liabilities trade-offs, and an end-to-end adversarial test suite against our Rust Mint and TypeScript Wallet PoCs—and then explore real-world deployments, including HTTP <code>402</code> (<code>NUT-24</code> <code>X-Cashu</code>).</p>
+</div>
+</div>
+</div>
+</div>

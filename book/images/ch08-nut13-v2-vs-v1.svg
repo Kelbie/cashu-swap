@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 296" width="640" height="296">
+  <text x="16" y="22" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="13" font-weight="bold" fill="#111111">NUT-13 Derivation Dispatch: V2 HMAC-SHA256 vs. Legacy V1 BIP-32</text>
+
+  <!-- Left panel: V2 (recommended) -->
+  <rect x="16" y="34" width="300" height="250" rx="4" fill="#FFFFFF" stroke="#B45309" stroke-width="1.5"/>
+  <rect x="16" y="34" width="300" height="26" rx="4" fill="#B45309" stroke="#B45309" stroke-width="1.5"/>
+  <text x="166" y="51" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#FFFFFF" text-anchor="middle">V2 Keysets (01... | 33 bytes): HMAC-SHA256</text>
+  <text x="26" y="78" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#111111">Fixed 63-byte HMAC message:</text>
+  <rect x="24" y="86" width="284" height="50" rx="3" fill="#FEF3C7" stroke="#B45309" stroke-width="1"/>
+  <text x="166" y="101" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#1A1A1A" text-anchor="middle">"Cashu_KDF_HMAC_SHA256" (21B) ||</text>
+  <text x="166" y="114" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#1A1A1A" text-anchor="middle">keyset_id (33B) || counter u64be (8B)</text>
+  <text x="166" y="127" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#1A1A1A" text-anchor="middle">|| type (1B)</text>
+  <text x="26" y="157" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#1A1A1A">type = 0x00 -&gt; secret (64-char hex, raw digest)</text>
+  <text x="26" y="175" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#1A1A1A">type = 0x01 -&gt; r = OS2IP(digest) mod N (r != 0)</text>
+  <rect x="24" y="196" width="284" height="78" rx="3" fill="#FAFAFA" stroke="#CCCCCC" stroke-width="1"/>
+  <text x="32" y="213" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#B45309">[+]</text>
+  <text x="54" y="213" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#111111">Full 33-byte ID -&gt; zero keyset-ID</text>
+  <text x="54" y="226" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#111111">collisions</text>
+  <text x="32" y="244" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#B45309">[+]</text>
+  <text x="54" y="244" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">64-bit counter space (no 2^31 BIP-32 cap)</text>
+  <text x="32" y="260" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#B45309">[+]</text>
+  <text x="54" y="260" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">Single HMAC-SHA256 step (no BIP-32 tree)</text>
+
+  <!-- Right panel: legacy V1 -->
+  <rect x="324" y="34" width="300" height="250" rx="4" fill="#FFFFFF" stroke="#4A4A4A" stroke-width="1.5"/>
+  <rect x="324" y="34" width="300" height="26" rx="4" fill="#4A4A4A" stroke="#4A4A4A" stroke-width="1.5"/>
+  <text x="474" y="51" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#FFFFFF" text-anchor="middle">Legacy V1 Keysets (00... | 8 bytes): BIP-32</text>
+  <text x="334" y="78" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#111111">BIP-32 derivation paths (4 hardened, 1 normal):</text>
+  <rect x="332" y="86" width="284" height="50" rx="3" fill="#F5F5F5" stroke="#CCCCCC" stroke-width="1"/>
+  <text x="340" y="107" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#1A1A1A">secret:</text>
+  <text x="386" y="107" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#1A1A1A">m/129372'/0'/{id_int}'/{counter}'/0</text>
+  <text x="340" y="123" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#1A1A1A">r:</text>
+  <text x="386" y="123" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#1A1A1A">m/129372'/0'/{id_int}'/{counter}'/1</text>
+  <text x="334" y="154" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#1A1A1A">id_int = int(keyset_id, 16) mod (2^31 - 1)</text>
+  <text x="334" y="170" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#991B1B">Not bitwise &amp; 0x7FFFFFFF!</text>
+  <text x="334" y="184" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#4A4A4A">(2^31 - 1 = 2147483647)</text>
+  <rect x="332" y="196" width="284" height="78" rx="3" fill="#FAFAFA" stroke="#CCCCCC" stroke-width="1"/>
+  <text x="340" y="213" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#991B1B">[!]</text>
+  <text x="362" y="213" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#111111">31-bit id_int can collide across</text>
+  <text x="362" y="226" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#111111">00 keysets</text>
+  <text x="340" y="242" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#991B1B">[!]</text>
+  <text x="362" y="242" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">Counter capped at 0 &lt;= counter &lt; 2^31</text>
+  <line x1="340" y1="250" x2="608" y2="250" stroke="#CCCCCC" stroke-width="0.75"/>
+  <text x="340" y="265" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#1A1A1A">P2PK keys: m/129373'/10'/0'/0'/{counter}</text>
+</svg>

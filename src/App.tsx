@@ -15,6 +15,7 @@ const loaders: Record<ToolId, () => Promise<{ default: ComponentType<ToolProps> 
   debug: () => import('@/tools/debug/DebugTool'),
   recover: () => import('@/tools/recover/RecoverTool'),
   token: () => import('@/tools/token/TokenTool'),
+  book: () => import('@/tools/book/BookTool'),
 }
 
 const views: Record<ToolId, ComponentType<ToolProps>> = {
@@ -22,6 +23,7 @@ const views: Record<ToolId, ComponentType<ToolProps>> = {
   debug: lazy(loaders.debug),
   recover: lazy(loaders.recover),
   token: lazy(loaders.token),
+  book: lazy(loaders.book),
 }
 
 /** Fetches a tool's bundle ahead of the press that opens it. */

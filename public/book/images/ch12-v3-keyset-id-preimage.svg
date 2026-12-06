@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" width="640" height="240">
+  <defs>
+    <marker id="arr-k" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#1A1A1A"/>
+    </marker>
+  </defs>
+
+  <!-- Title -->
+  <text x="16" y="22" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="13" font-weight="bold" fill="#111111">NUT-02 Keyset v3 (0x02) Length-Framed Binary Preimage</text>
+
+  <!-- Field 1: keys -->
+  <rect x="16" y="36" width="262" height="68" rx="4" fill="#FFFFFF" stroke="#1A1A1A" stroke-width="1.5"/>
+  <text x="28" y="55" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10.5" font-weight="bold" fill="#111111">len32(keys)</text>
+  <text x="106" y="55" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#4A4A4A">[amounts sorted numerically]</text>
+  <text x="28" y="74" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#1A1A1A">len32(minimal_be(amt)) || len32(G2_96B)</text>
+  <text x="28" y="91" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#4A4A4A">1, 2, 4, 8, 16 ... (never lexicographic)</text>
+  <text x="288" y="74" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10.5" font-weight="bold" fill="#1A1A1A" text-anchor="middle">||</text>
+
+  <!-- Field 2: unit -->
+  <rect x="298" y="36" width="146" height="68" rx="4" fill="#FFFFFF" stroke="#1A1A1A" stroke-width="1.5"/>
+  <text x="371" y="55" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10.5" font-weight="bold" fill="#111111" text-anchor="middle">len32(utf8(unit))</text>
+  <text x="371" y="74" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#1A1A1A" text-anchor="middle">e.g. 00000003 "sat"</text>
+  <text x="371" y="91" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#4A4A4A" text-anchor="middle">Strict [a-z0-9_-]+</text>
+  <text x="454" y="74" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10.5" font-weight="bold" fill="#1A1A1A" text-anchor="middle">||</text>
+
+  <!-- Field 3: fee -->
+  <rect x="464" y="36" width="160" height="68" rx="4" fill="#FFFFFF" stroke="#1A1A1A" stroke-width="1.5"/>
+  <text x="544" y="55" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10.5" font-weight="bold" fill="#111111" text-anchor="middle">len32(minimal_be(fee))</text>
+  <text x="544" y="74" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#1A1A1A" text-anchor="middle">fee=0 -&gt; 00000000</text>
+  <text x="544" y="91" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#4A4A4A" text-anchor="middle">No leading zero bytes</text>
+
+  <!-- Concatenation bracket -->
+  <line x1="147" y1="104" x2="147" y2="116" stroke="#1A1A1A" stroke-width="1.5"/>
+  <line x1="371" y1="104" x2="371" y2="116" stroke="#1A1A1A" stroke-width="1.5"/>
+  <line x1="544" y1="104" x2="544" y2="116" stroke="#1A1A1A" stroke-width="1.5"/>
+  <line x1="147" y1="116" x2="544" y2="116" stroke="#1A1A1A" stroke-width="1.5"/>
+  <line x1="320" y1="116" x2="320" y2="138" stroke="#1A1A1A" stroke-width="1.5" marker-end="url(#arr-k)"/>
+  <text x="330" y="132" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#4A4A4A">preimage</text>
+
+  <!-- Keyset ID -->
+  <rect x="88" y="140" width="464" height="32" rx="4" fill="#FEF3C7" stroke="#B45309" stroke-width="1.5"/>
+  <text x="320" y="160" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10.5" font-weight="bold" fill="#1A1A1A" text-anchor="middle">id = "02" || hex(SHA256(preimage)) [33 bytes / 66 lowercase hex]</text>
+
+  <!-- Note -->
+  <rect x="16" y="184" width="608" height="40" rx="4" fill="#F5F5F5" stroke="#CCCCCC" stroke-width="1"/>
+  <text x="320" y="200" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#333333" text-anchor="middle">Note: final_expiry is intentionally omitted from v3 IDs (unlike v2)</text>
+  <text x="320" y="215" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#333333" text-anchor="middle">so expiry can change without rotating ID</text>
+</svg>

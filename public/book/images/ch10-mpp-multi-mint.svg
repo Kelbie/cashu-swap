@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 334" width="640" height="334">
+  <defs>
+    <marker id="arr-a" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#B45309"/>
+    </marker>
+    <marker id="arr-g" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#4A4A4A"/>
+    </marker>
+  </defs>
+  <text x="16" y="22" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="13" font-weight="bold" fill="#111111">NUT-15 Partial Multi-Path Payment (MPP) Across Two Mints</text>
+  <text x="16" y="38" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" fill="#4A4A4A">Carol pays one 100,000 sat Lightning invoice with two partial melts fired at the same time.</text>
+  <rect x="16" y="110" width="154" height="100" rx="4" fill="#FFFFFF" stroke="#1A1A1A" stroke-width="1.5"/>
+  <text x="93" y="132" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#111111" text-anchor="middle">Carol's Wallet</text>
+  <text x="45.0" y="152" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">Mint A:</text>
+  <text x="80.8" y="152" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#333333">62,000 sat</text>
+  <text x="45.0" y="168" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">Mint B:</text>
+  <text x="80.8" y="168" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#333333">45,000 sat</text>
+  <text x="93" y="194" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#111111" text-anchor="middle">Fires both concurrently</text>
+  <rect x="226" y="60" width="170" height="76" rx="4" fill="#FFFFFF"/>
+  <rect x="226" y="60" width="170" height="26" rx="4" fill="#111111"/>
+  <rect x="226" y="73" width="170" height="13" fill="#111111"/>
+  <rect x="226" y="60" width="170" height="76" rx="4" fill="none" stroke="#1A1A1A" stroke-width="1.5"/>
+  <text x="311" y="77" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#FFFFFF" text-anchor="middle">Mint A (Shard 1)</text>
+  <text x="311" y="106" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" font-weight="bold" fill="#1A1A1A" text-anchor="middle">mpp.amount = 60,000,000</text>
+  <text x="311" y="123" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#4A4A4A" text-anchor="middle">60,000 sat + fee_reserve</text>
+  <rect x="226" y="184" width="170" height="76" rx="4" fill="#FFFFFF"/>
+  <rect x="226" y="184" width="170" height="26" rx="4" fill="#111111"/>
+  <rect x="226" y="197" width="170" height="13" fill="#111111"/>
+  <rect x="226" y="184" width="170" height="76" rx="4" fill="none" stroke="#1A1A1A" stroke-width="1.5"/>
+  <text x="311" y="201" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#FFFFFF" text-anchor="middle">Mint B (Shard 2)</text>
+  <text x="311" y="230" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" font-weight="bold" fill="#1A1A1A" text-anchor="middle">mpp.amount = 40,000,000</text>
+  <text x="311" y="247" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#4A4A4A" text-anchor="middle">40,000 sat + fee_reserve</text>
+  <rect x="466" y="110" width="158" height="100" rx="4" fill="#F5F5F5" stroke="#4A4A4A" stroke-width="1.2" stroke-dasharray="4,3"/>
+  <text x="545" y="132" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#111111" text-anchor="middle">Roaster LN Node</text>
+  <text x="545" y="152" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10.5" font-weight="bold" fill="#1A1A1A" text-anchor="middle">100,000 sat</text>
+  <text x="545" y="170" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333" text-anchor="middle">Holds HTLC shards</text>
+  <text x="545" y="194" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#111111" text-anchor="middle">Settles all-or-nothing</text>
+  <line x1="172" y1="146" x2="222" y2="106" stroke="#B45309" stroke-width="1.8" marker-end="url(#arr-a)"/>
+  <line x1="172" y1="174" x2="222" y2="214" stroke="#B45309" stroke-width="1.8" marker-end="url(#arr-a)"/>
+  <line x1="398" y1="104" x2="462" y2="146" stroke="#4A4A4A" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#arr-g)"/>
+  <line x1="398" y1="216" x2="462" y2="174" stroke="#4A4A4A" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#arr-g)"/>
+  <rect x="16" y="274" width="608" height="42" rx="4" fill="#FFFFFF" stroke="#991B1B" stroke-width="1.2"/>
+  <text x="105.2" y="292" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#991B1B">Millisat Rule:</text>
+  <text x="172.6" y="292" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" font-weight="bold" fill="#991B1B">options.mpp.amount</text>
+  <text x="283.9" y="292" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#991B1B">is ALWAYS in msat (60,000 sat = 60,000,000 msat)</text>
+  <text x="320" y="307" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#991B1B" text-anchor="middle">Mints never talk</text>
+</svg>

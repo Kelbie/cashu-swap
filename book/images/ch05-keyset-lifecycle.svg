@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 394" width="640" height="394">
+  <rect x="0" y="0" width="640" height="394" fill="#FFFFFF"/>
+  <text x="16" y="22" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="13" font-weight="bold" fill="#111111">Keyset Lifecycle: Active Issuance, Rotation, Drain, and Final Expiry</text>
+  <text x="16" y="38" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" fill="#4A4A4A">Rotating a keyset never freezes existing proofs -- and in-flight accepted requests still receive signatures</text>
+  <rect x="56" y="50" width="568" height="64" rx="4" fill="#FFFFFF"/>
+  <rect x="56" y="50" width="140" height="64" rx="4" fill="#FEF3C7"/>
+  <rect x="126" y="50" width="70" height="64" fill="#FEF3C7"/>
+  <line x1="196" y1="50" x2="196" y2="114" stroke="#B45309" stroke-width="0.9"/>
+  <rect x="56" y="50" width="568" height="64" rx="4" fill="none" stroke="#B45309" stroke-width="1.5"/>
+  <circle cx="34" cy="82" r="11" fill="#111111"/>
+  <text x="34" y="85.6" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#FFFFFF" text-anchor="middle">1</text>
+  <text x="68" y="78" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#B45309">Active</text>
+  <text x="68" y="94" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#333333">active: true</text>
+  <circle cx="210" cy="66.6" r="1.6" fill="#4A4A4A"/>
+  <text x="217" y="70" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#1A1A1A">Listed in</text>
+  <text x="258.97" y="70" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#1A1A1A">GET /v1/keys</text>
+  <circle cx="210" cy="82.6" r="1.6" fill="#4A4A4A"/>
+  <text x="217" y="86" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#1A1A1A">Listed in</text>
+  <text x="258.97" y="86" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#1A1A1A">GET /v1/keysets</text>
+  <text x="406" y="70" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" font-weight="bold" fill="#B45309">[+]</text>
+  <text x="430" y="70" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#1A1A1A">Signs new blinded outputs</text>
+  <text x="406" y="86" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" font-weight="bold" fill="#B45309">[+]</text>
+  <text x="430" y="86" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#1A1A1A">Redeems &amp; swaps inputs</text>
+  <line x1="208" y1="94" x2="612" y2="94" stroke="#CCCCCC" stroke-width="0.75"/>
+  <text x="208" y="107" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#4A4A4A">Mint keeps &gt;= 1 active keyset</text>
+  <line x1="34" y1="93" x2="34" y2="159" stroke="#4A4A4A" stroke-width="1.4"/>
+  <polygon points="34,165 30.5,157 37.5,157" fill="#4A4A4A"/>
+  <text x="46" y="133" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#333333">Rotate</text>
+  <rect x="56" y="144" width="568" height="64" rx="4" fill="#FFFFFF"/>
+  <rect x="56" y="144" width="140" height="64" rx="4" fill="#E5E5E5"/>
+  <rect x="126" y="144" width="70" height="64" fill="#E5E5E5"/>
+  <rect x="60" y="148" width="132" height="56" fill="none" stroke="#4A4A4A" stroke-width="0.75" stroke-dasharray="3,2"/>
+  <line x1="196" y1="144" x2="196" y2="208" stroke="#1A1A1A" stroke-width="0.9"/>
+  <rect x="56" y="144" width="568" height="64" rx="4" fill="none" stroke="#1A1A1A" stroke-width="1.5"/>
+  <circle cx="34" cy="176" r="11" fill="#111111"/>
+  <text x="34" y="179.6" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#FFFFFF" text-anchor="middle">2</text>
+  <text x="68" y="172" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#111111">Inactive / Drain</text>
+  <text x="68" y="188" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#333333">active: false</text>
+  <circle cx="210" cy="160.6" r="1.6" fill="#4A4A4A"/>
+  <text x="217" y="164" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#1A1A1A">Omitted from</text>
+  <text x="283.92" y="164" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#1A1A1A">GET /v1/keys</text>
+  <circle cx="210" cy="176.6" r="1.6" fill="#4A4A4A"/>
+  <text x="217" y="180" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#1A1A1A">Fetch via</text>
+  <text x="260.89" y="180" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#1A1A1A">GET /v1/keys/{id}</text>
+  <text x="406" y="164" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" font-weight="bold" fill="#991B1B">[x]</text>
+  <text x="430" y="164" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#991B1B">Rejects new output requests</text>
+  <text x="406" y="180" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" font-weight="bold" fill="#B45309">[+]</text>
+  <text x="430" y="180" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#1A1A1A">Still redeems existing proofs</text>
+  <line x1="208" y1="188" x2="612" y2="188" stroke="#CCCCCC" stroke-width="0.75"/>
+  <text x="208" y="201" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#4A4A4A">Wallets swap old -&gt; new active ID</text>
+  <line x1="34" y1="187" x2="34" y2="253" stroke="#4A4A4A" stroke-width="1.4"/>
+  <polygon points="34,259 30.5,251 37.5,251" fill="#4A4A4A"/>
+  <text x="46" y="227" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" font-weight="bold" fill="#333333">now &gt;= exp</text>
+  <rect x="56" y="238" width="568" height="64" rx="4" fill="#FFFFFF"/>
+  <rect x="56" y="238" width="140" height="64" rx="4" fill="#F5F5F5"/>
+  <rect x="126" y="238" width="70" height="64" fill="#F5F5F5"/>
+  <line x1="196" y1="238" x2="196" y2="302" stroke="#991B1B" stroke-width="0.9"/>
+  <rect x="56" y="238" width="568" height="64" rx="4" fill="none" stroke="#991B1B" stroke-width="1.5"/>
+  <circle cx="34" cy="270" r="11" fill="#111111"/>
+  <text x="34" y="273.6" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#FFFFFF" text-anchor="middle">3</text>
+  <text x="68" y="266" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#991B1B">Expired</text>
+  <text x="68" y="282" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">(Optional)</text>
+  <circle cx="210" cy="254.6" r="1.6" fill="#4A4A4A"/>
+  <text x="217" y="258" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#1A1A1A">Only if</text>
+  <text x="249.89" y="258" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#1A1A1A">final_expiry</text>
+  <text x="327.73" y="258" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#1A1A1A">was set</text>
+  <circle cx="210" cy="270.6" r="1.6" fill="#4A4A4A"/>
+  <text x="217" y="274" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#1A1A1A">Committed inside V2 ID hash</text>
+  <text x="406" y="258" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" font-weight="bold" fill="#991B1B">[x]</text>
+  <text x="430" y="258" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#991B1B">Mint may reject all proofs</text>
+  <text x="406" y="274" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" font-weight="bold" fill="#B45309">[+]</text>
+  <text x="430" y="274" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#1A1A1A">Mint may purge nullifiers (Y)</text>
+  <line x1="208" y1="282" x2="612" y2="282" stroke="#CCCCCC" stroke-width="0.75"/>
+  <text x="208" y="295" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#4A4A4A">Reclaims unbounded DB growth</text>
+  <rect x="16" y="316" width="608" height="62" rx="4" fill="#F5F5F5" stroke="#CCCCCC" stroke-width="1"/>
+  <rect x="16" y="316" width="4" height="62" fill="#111111"/>
+  <text x="32" y="334" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#111111">NUT-02 Acceptance-Time Binding Rule (prevents races during NUT-08 melt change):</text>
+  <text x="32" y="351" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">Once a request is accepted while keyset K is active (inputs marked PENDING/SPENT or amount_issued</text>
+  <text x="32" y="366" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">incremented), the mint MUST still sign its outputs with K even if K rotates before signing finishes.</text>
+</svg>

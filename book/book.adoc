@@ -1,0 +1,54 @@
+= Mastering Cashu: Chaumian Ecash on Bitcoin
+Compiled by Kelbie
+v0.2 — Architecture & Chapter Goals
+:doctype: book
+:toc:
+:toclevels: 2
+:sectnums:
+:chapter-signifier: Chapter
+:appendix-caption: Appendix
+:icons!:
+:source-highlighter: rouge
+:title-page:
+:pdf-page-layout: portrait
+
+include::preface.adoc[]
+
+include::acknowledgments.adoc[]
+
+include::ch01_intro.adoc[]
+
+include::ch02_how_cashu_works.adoc[]
+
+include::ch03_cryptographic_foundations.adoc[]
+
+include::ch04_blind_signatures.adoc[]
+
+include::ch05_keysets_and_mints.adoc[]
+
+include::ch06_tokens_and_swaps.adoc[]
+
+include::ch07_minting_and_melting.adoc[]
+
+include::ch08_wallets_and_recovery.adoc[]
+
+include::ch09_spending_conditions.adoc[]
+
+include::ch10_payment_requests_and_transport.adoc[]
+
+include::ch11_authentication_and_ops.adoc[]
+
+include::ch12_v3_bls_and_transcripts.adoc[]
+
+include::ch13_v3_nutroot_and_blinding.adoc[]
+
+include::ch14_security_and_applications.adoc[]
+
+include::appa_nuts_index.adoc[]
+
+include::appb_minimal_poc_architecture.adoc[]
+
+
+include::appd_answer_key.adoc[]
+
+include::glossary.asciidoc[]

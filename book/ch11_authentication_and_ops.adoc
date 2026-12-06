@@ -1,0 +1,973 @@
+[[ch11_authentication_and_ops]]
+== Authentication, Signatories, and Production Mint Operations
+
+In <<ch10_payment_requests_and_transport>>, we built the user-facing transport layer: payment requests, WebSocket updates, cached retries, and multi-mint payments.
+Those features assume a Mint is already open, healthy, and reachable.
+Running a Mint in production introduces three harder operational questions:
+
+1. **Access control without surveillance:** How can a community, company, or regional Mint restrict access to registered users without logging every payment those users make?
+2. **Key isolation:** How do you keep denomination private keys safe when the Mint's HTTP API faces the public Internet?
+3. **Crash safety:** When the Mint process crashes mid-swap or mid-Lightning-payment, how does it recover on restart without either losing funds or freezing user ecash forever?
+
+Cashu answers these three questions with two-tier authentication (`NUT-21` and `NUT-22`), a narrow `Signatory` key-isolation boundary, and persistent swap/melt recovery sagas.
+
+=== Clear Authentication (`NUT-21`): The Front Desk Check-In
+
+Imagine a private members' club.
+At the front desk, you show your membership card so the staff knows you belong there.
+Showing that same photo ID every time you buy a coffee, tip a musician, or split a bill inside the club would let the club record your entire financial life.
+
+`NUT-21` is the front desk.
+It lets a Mint delegate user login to an external **OpenID Connect (OIDC)** / OAuth 2.0 identity provider—such as Keycloak or another standard login server—rather than inventing its own username-and-password database.
+When Alice signs in through the identity provider, her wallet receives an OAuth 2.0 `access_token`—the **Clear Authentication Token (CAT)**, commonly formatted as a JSON Web Token (JWT, a digitally signed pass).
+
+A Mint advertises `NUT-21` inside `GET /v1/info` under `nuts."21"`:
+
+[source%unbreakable,json]
+----
+"21": {
+  "openid_discovery": "https://id.example/.well-known/openid-configuration",
+  "client_id": "cashu-client",
+  "protected_endpoints": [
+    { "method": "POST", "path": "/v1/auth/blind/mint" }
+  ]
+}
+----
+
+To keep user credentials out of wallet code, `NUT-21` sets clear OIDC rules for public clients:
+
+* **No client secret (`MUST NOT`):** Mobile and desktop wallets ship to end users and cannot hide a shared secret.
+* **Safe login flows:** The provider `MUST` enable the **Authorization Code flow with PKCE** for mobile and web wallets (production wallets such as `cashu-ts` use the `S256` challenge to stop another app on the same device from hijacking the login). `NUT-21` also recommends the **Device Code flow** for command-line wallets. The legacy `password` grant (ROPC) is `SHOULD NOT` for consumer wallets, though `NUT-21` acknowledges headless wallets may still use it.
+* **Asymmetric signing:** Sign access and ID tokens with `RS256` or `ES256` so the Mint can verify JWTs using the provider's published JSON Web Key Set (JWKS).
+* **Redirect URLs:** Allow `+http://localhost:33388/callback+` plus the redirect URIs of supported wallets.
+
+When Alice's wallet calls a protected endpoint listed in `nuts."21"`, it attaches the CAT in an HTTP header:
+
+[source%unbreakable,http]
+----
+Clear-auth: <CAT>
+----
+
+Under `NUT-21`, the Mint verifies the CAT's signature against the OIDC provider's JWKS and checks expiration; the JWT may also carry an optional `aud` (audience) claim containing the Mint's public key.
+In practice, `cdk` checks issuer, expiry, and `client_id` (falling back to `azp`), refetches JWKS on an unknown `kid`, and disables `aud` validation; `nutshell` checks issuer and checks `azp` when present (ignoring RFC 9068 `client_id`), and also disables `aud` validation.
+Calling a clear-protected endpoint without `Clear-auth` returns `30001` ("Endpoint requires clear auth"); failed verification returns `30002` ("Clear authentication failed").
+
+[WARNING%unbreakable]
+.Never Require Clear Auth on Ecash Spending Endpoints
+====
+A CAT carries a stable user identifier (`sub`), which the Mint can use to rate-limit accounts.
+If a Mint requires `Clear-auth` on `+/v1/mint/*+`, `/v1/swap`, or `+/v1/melt/*+`, every ecash operation is tied directly to Alice's real account.
+`NUT-21` states that Mints `SHOULD` require clear authentication only on selected endpoints—such as `POST /v1/auth/blind/mint`—and use `NUT-22` blind tokens everywhere else.
+====
+
+==== Exact and Prefix Endpoint Matching (Never Regexes)
+
+Both `NUT-21` and `NUT-22` list `protected_endpoints` as `{ "method", "path" }` pairs.
+Because a wallet downloads these rules from a Mint it may not fully trust, compiling Mint-supplied strings as regular expressions risks Regular Expression Denial-of-Service (ReDoS), where a crafted pattern like `(a+)+$` stalls the wallet's CPU.
+Both specifications forbid regex matching outright:
+
+1. **Exact match:** If `path` does not end with `+*+`, the request path must equal `path` byte-for-byte.
+2. **Prefix match:** If `path` ends with `+*+`, the request path must start with `path` minus that trailing `+*+`.
+3. **Final character only:** `+*+` is allowed only as the last character (so `+/v1/mint/bolt*+` matches `/v1/mint/bolt11` and `/v1/mint/bolt12`, while `+/v1/*/mint+` is invalid).
+
+=== Blind Authentication (`NUT-22`): Unlinkable Single-Use Passes
+
+Once Alice proves her membership at the front desk (`NUT-21`), she exchanges her identity check for a stack of anonymous, single-use paper tickets.
+Inside the club, she hands over one ticket per request.
+The staff checks that each ticket is genuine and tears it in half so it cannot be reused, without ever knowing *which* member collected it at the front desk.
+
+In Cashu (`NUT-22`), those tickets are **Blind Authentication Tokens (BATs)**—ordinary BDHKE ecash (<<ch04_blind_signatures>>) minted on a dedicated keyset whose `unit` is `"auth"` and whose only denomination is `amount: 1` (<<fig_ch11_clear_and_blind_auth>>).
+
+[[fig_ch11_clear_and_blind_auth]]
+.Two-tier authentication: OIDC Clear Auth (CAT) mints unlinkable Blind Auth Tokens (BATs)
+image::images/ch11-clear-and-blind-auth.svg[Two-tier NUT-21 and NUT-22 authentication flow,width=100%]
+
+Cryptographically, blind signatures prevent the Mint from linking the `Clear-auth` request that minted a batch of BATs to the later API calls that spend them—provided every user receives signatures under the same shared `auth` keyset (`NUT-12` DLEQ proves the Mint signed with the published key the wallet fetched, while independent out-of-band observation ensures the Mint is not serving per-user keysets).
+Privacy holds across the anonymity set of all authorized users, though external metadata such as request timing or IP addresses can still correlate issuance and redemption if a user spends a BAT seconds after minting it.
+
+==== Minting BATs Directly (No Quote Required)
+
+A Mint advertising `NUT-22` exposes auth-specific key endpoints and a direct mint endpoint:
+
+* `GET /v1/auth/blind/keys` and `GET /v1/auth/blind/keys/{keyset_id}`: returns the `unit: "auth"` keyset containing only denomination `"1"`.
+* `GET /v1/auth/blind/keysets`: returns `NUT-02` keyset metadata for auth keysets.
+* `POST /v1/auth/blind/mint`: accepts `+{ "outputs": [BlindedMessage, ...] }+` (no payment quote needed) and returns `+{ "signatures": [BlindSignature, ...] }+`. Under `NUT-22`, the wallet attaches `Clear-auth: <CAT>` whenever `/v1/auth/blind/mint` is clear-protected in `nuts."21"` (and both `cdk` and `nutshell` require a CAT unconditionally on this route).
+
+In `GET /v1/info`, `nuts."22"` publishes `bat_max_mint`—the maximum output count allowed in one mint call—alongside the `protected_endpoints` that require a BAT:
+
+[source%unbreakable,json]
+----
+"22": {
+  "bat_max_mint": 50,
+  "protected_endpoints": [
+    { "method": "GET",  "path": "/v1/mint/*" },
+    { "method": "POST", "path": "/v1/mint/*" },
+    { "method": "POST", "path": "/v1/swap" }
+  ]
+}
+----
+
+Exceeding `bat_max_mint` returns `31003` ("Maximum BAT mint amount exceeded"); exceeding an operator-configured per-user quota returns `31004` ("BAT mint rate limit exceeded").
+Missing or invalid BATs return `31001` ("Endpoint requires blind auth") and `31002` ("Blind authentication failed").
+
+==== Mandatory DLEQ on Issuance, Mandatory Stripping on Use
+
+`NUT-22` formally depends on `NUT-12` (<<ch04_blind_signatures>>).
+Without DLEQ proofs, a malicious Mint could silently sign Alice's BATs with a unique secret key `k_alice` tied to her CAT, and then recognize her later when she redeems them.
+
+* **At issuance:** The Mint **MUST** include a `NUT-12` DLEQ proof on every blind signature in `POST /v1/auth/blind/mint`, and the wallet **MUST** verify it against the auth keyset's public key before admitting the resulting `AuthProof` into its pool.
+* **At redemption:** The wallet serializes one `AuthProof` as `authA` followed by base64url-encoded JSON `{ "id", "secret", "C" }` and sends it in `Blind-auth: authA<base64url>`. The wallet **MUST strip `dleq`** from this header—each `dleq` carries unique issuance values (`e`, `s`, `r`) that would let the Mint link the redeemed token straight back to the login log. (Unused `AuthProof` objects transferred peer-to-peer retain `dleq` for offline verification.)
+
+==== Implementation Details and Trade-Offs
+
+* **Padded and unpadded base64url:** `NUT-22` requires Mints to accept *both* padded and unpadded base64url after `authA`.
+* **Single-use burn timing (spec vs. production):** `NUT-22` states that a Mint does not mark a BAT spent if a request fails, yet advises wallets to delete a BAT after use even on error. A Mint can follow the spec literally via `PENDING` reservation + release on error, or (like `cdk` and our PoC) atomically burn `Y = hash_to_curve(secret)` in a dedicated auth store *before* running the handler to stop concurrent replays in one step. Hardened wallets (`cashu-ts`) eagerly pop each BAT before sending and skip `NUT-19` cache replay whenever `Blind-auth` is attached.
+* **Keyset rotation and non-swappability:** Minting fresh BATs requires an *active* `auth` keyset, whereas redeeming existing BATs continues to work on *inactive* (rotated) auth keysets until `final_expiry` passes. BATs cannot be swapped via `POST /v1/swap`.
+* **Wallet hardening & WebSockets:** Hardened wallets set `redirect: "error"` on token-bearing requests (blocking credential leaks via redirects), use `S256` PKCE, and refresh expiring CATs behind a single-flight lock. Browser `WebSocket` APIs cannot attach custom `Blind-auth` headers to `/v1/ws` today.
+
+=== Isolating Signing Keys Behind a `Signatory` Boundary
+
+Think of a bank's notary locked inside a separate room with a narrow mail slot.
+Clerks in the public lobby handle untrusted visitors, count cash, and check paperwork, then slide a document through the slot to be stamped.
+Even if an intruder breaks into the lobby, they cannot grab the notary's stamp and walk out the door.
+
+`cdk` splits the Mint across a narrow **`Signatory`** interface (`crates/cdk-signatory`), communicating over **mutual TLS (`mTLS`) gRPC** in remote deployments (<<fig_ch11_signatory_boundary>>):
+
+[[fig_ch11_signatory_boundary]]
+.Signatory key-isolation boundary separating the public Mint from master seed and private keys
+image::images/ch11-signatory-boundary.svg[Signatory key-isolation boundary,width=100%]
+
+Three design choices define this boundary:
+
+1. **No secret keys ever cross the interface:** `keysets()` and `subscribe_keysets()` return public keys and metadata only; `rotate_keyset()` and `reconstruct_dleq()` execute inside the vault.
+2. **`verify_proofs` must live on the Signatory:** In `secp256k1` BDHKE, checking `C == k * hash_to_curve(secret)` requires private `k`. The HTTP Mint validates spending conditions (`NUT-10`/`11`/`14`) and double-spend state in its database, asking the Signatory only whether BDHKE signatures are valid.
+3. **Policy vs. signing checks:** `blind_sign` rejects unknown keysets, unknown amounts, and expired keysets, while leaving *active*-keyset policy to the Mint so an operation approved just before a rotation can finish signing cleanly. On redemption, `verify_proofs` (and our PoC's single-proof `verify_proof`) has no clock and checks only the cryptographic signature—the HTTP Mint enforces expiry and unit rules.
+
+==== Embedded vs. Remote mTLS Signatory
+
+* **In-process (embedded) signatory:** Runs behind an internal interface for clean code separation and testing—**not** process or memory isolation.
+* **Remote mTLS signatory:** Runs as a standalone process on a locked-down host over **mTLS**, where both sides authenticate with X.509 certificates. In `cdk-mintd`, enabling a remote signatory refuses startup if a local seed or mnemonic is also configured.
+
+[NOTE%unbreakable]
+.What a Remote Signatory Prevents (and Does Not Prevent)
+====
+Isolating `xpriv` behind mTLS stops an attacker who compromises the HTTP host from *stealing* the seed and forging ecash offline forever.
+It does *not* make the signatory unreachable while the compromised Mint holds its mTLS client certificate—production operators therefore pair remote signatories with certificate rotation, signing rate limits, and anomaly alerts.
+====
+
+=== Crash-Safe Operations: Swap and Melt Sagas
+
+A single SQL transaction cannot span both a database and the Lightning Network.
+If Alice melts 1,000 sats and power cuts 50 milliseconds after the Mint calls its Lightning node, blindly releasing her `PENDING` proofs back to `UNSPENT` on reboot risks paying her invoice *and* letting her keep her ecash.
+Production Mints solve this with **persistent sagas**: before every external side effect, the Mint persists a durable state-machine checkpoint, and on startup—before accepting new traffic—scans incomplete sagas to finalize or **compensate** them.
+
+==== Swap Saga Recovery
+
+A swap has no external Lightning leg, so its persisted saga has one setup checkpoint (`SetupComplete`; `Signed` is an in-memory typestate):
+
+1. **Setup (`TX1`):** Atomically mark inputs `PENDING`, reserve output `B_` rows, and write a `SwapSaga` row in `SetupComplete`.
+2. **Sign:** Call the `Signatory` to compute `C_` and DLEQ proofs.
+3. **Finalize (`TX2`):** Atomically write signatures, mark inputs `SPENT`, and delete the saga row on a best-effort basis.
+
+On restart: if all inputs are `PENDING` and outputs unsigned, **compensate** (release inputs, delete `B_` rows, delete saga); if all inputs are `SPENT` and outputs signed, delete the orphan saga; if state is mixed or inconsistent, **fail safe** and escalate for operator review.
+
+==== Melt Saga Recovery and the `PaymentAttempted` Barrier
+
+Melts move through explicit persisted states anchored by the **`PaymentAttempted`** write-ahead barrier—persisted to disk *before* calling the Lightning node's `pay` RPC (<<fig_ch11_melt_saga_states>>):
+
+[[fig_ch11_melt_saga_states]]
+.Crash-safe melt saga state machine with PaymentAttempted write-ahead barrier
+image::images/ch11-melt-saga-states.svg[Crash-safe melt saga state machine,width=100%]
+
+Production Mints combine an in-memory lock with a time-limited **database lease** (`MELT_LEASE_SECONDS = 60` in `cdk`) and conditional DB writes to coordinate saga ownership, relying on Lightning payment-hash deduplication and an authoritative terminal backend result before compensating after `PaymentAttempted`.
+Startup recovery follows a fail-closed matrix:
+
+[cols="2,5",options="header"]
+|===
+| Persisted Saga State | Startup Recovery Action
+| `SetupComplete` | Lightning was never called. Safely **compensate** (release `PENDING` proofs to `UNSPENT`, reset quote to `UNPAID`, delete saga).
+| `PaymentFailed` | Backend authoritatively reported permanent failure. Safely **compensate**.
+| `PaymentAttempted` or `PaymentPending` | First check internal same-Mint settlement. If none, query the Lightning backend (`check_outgoing_payment`): +
+• `Paid` -> finalize (mark inputs `SPENT`, quote `PAID`, sign `NUT-08` change). +
+• `Unpaid` / `Failed` -> re-check internal settlement; if confirmed permanent failure with no stale dispatch possible, persist `PaymentFailed` and **compensate**. +
+• `Pending`, `Unknown`, or timeout -> **fail closed** (leave `PENDING` so an in-flight HTLC is never double-refunded).
+| `Finalizing` | `cdk` can persist `Finalizing` *before* the transaction that marks proofs `SPENT` and the quote `PAID`. Recovery verifies the finalization data (completing `SPENT`/`PAID` and signing persisted `NUT-08` change if not yet committed) and deletes the saga; if data is missing and the backend is not `Paid`, escalate to manual intervention.
+|===
+
+==== Three Production Lessons
+
+* **Disable Lightning self-payments:** LND, LDK, and CLN can fail self-payments in ways that trap melt proofs in `PENDING`; disable node self-payments and settle same-Mint melts internally.
+* **Coordinate multi-process recovery:** Never run two Mint processes against one database without shared leases; drain and stop older binaries before lock-schema upgrades.
+* **Size proof and witness caps realistically:** Overly tight secret/witness caps on `/v1/swap` reject legitimately minted multisig or HTLC proofs (<<ch09_spending_conditions>>).
+
+
+=== Contributor Map: Auth, Signatory, and Sagas in Production Codebases
+
+Use the map below to navigate `NUT-21`, `NUT-22`, `Signatory`, and saga recovery across the four production repositories:
+
+[[tbl_ch11_contributor_map]]
+.Where to find NUT-21 clear auth, NUT-22 blind auth, Signatory isolation, and saga recovery across production Cashu repositories
+[%unbreakable,cols="2,5", options="header"]
+|===
+| Concept | Production Implementations
+
+| `NUT-21` clear auth
+| *`cdk`:* `crates/cashu/src/nuts/auth/nut21.rs`, `crates/cdk-common/src/auth/oidc.rs`, `crates/cdk-axum/src/auth.rs` +
+*`cashu-ts`:* `src/auth/OIDCAuth.ts`, `src/model/MintInfo.ts` +
+*`nutshell`:* `cashu/mint/auth/server.py`, `cashu/mint/middleware.py` +
+*`coco`:* `packages/core/services/AuthService.ts`
+
+| `NUT-22` blind auth (BATs)
+| *`cdk`:* `crates/cashu/src/nuts/auth/nut22.rs`, `crates/cdk/src/mint/auth/mod.rs`, `crates/cdk/src/mint/issue/auth.rs` +
+*`cashu-ts`:* `src/auth/AuthManager.ts`, `src/mint/Mint.ts`, `src/transport/request.ts` +
+*`nutshell`:* `cashu/mint/auth/router.py`, `cashu/core/base.py` +
+*`coco`:* `packages/core/services/AuthService.ts` (delegates to `@cashu/cashu-ts`)
+
+| `Signatory` key isolation
+| *`cdk`:* `crates/cdk-signatory/src/signatory.rs`, `crates/cdk-signatory/src/proto/signatory.proto`, `crates/cdk-mintd/src/lib.rs` +
+*`cashu-ts` / `nutshell` / `coco`:* in-process signing (`nutshell`) or wallet-only
+
+| Crash-safe sagas
+| *`cdk`:* `crates/cdk/src/mint/swap/swap_saga/mod.rs`, `crates/cdk/src/mint/melt/lease.rs`, `crates/cdk/src/mint/start_up_check.rs` +
+*`nutshell`:* `cashu/mint/ledger.py` +
+*`coco`:* `packages/core/operations/melt/MeltOperationService.ts`
+|===
+
+=== Minimal Proof of Concept: `Signatory`, `BlindAuthGate`, and Browser-Native `auth.ts`
+
+In `rust-mint-poc`, we add two standalone library modules (not wired into `http.rs`)—`src/signatory.rs` (narrow key-isolation trait + `InMemorySignatory`) and `src/auth.rs` (non-regex matcher, padded/unpadded `authA` decoder, duplicate-`B_` batch guard, and an in-memory SQLite BAT burn store, with CAT validity passed in by the caller and `31002` used as a compact catch-all for malformed mint requests)—declared via a 2-line append to `src/lib.rs`.
+In `ts-wallet-poc`, we add zero-dependency browser-native `src/auth.ts` implementing non-regex endpoint matching, `dleq`-stripping `authA` serialization, mandatory-DLEQ BAT minting (`prepareBatOutputs` / `finalizeBatMint`), single-use `BatPool`, and `buildAuthHeaders` (refusing overlapping clear+blind rules on one request and flagging `skipNut19Retry`).
+
+==== Rust Mint: `Signatory` Boundary (`src/signatory.rs`)
+
+.rust-mint-poc/src/signatory.rs
+[source,rust,file="rust-mint-poc/src/signatory.rs"]
+----
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::RwLock;
+
+use secp256k1::PublicKey;
+
+use crate::curve::parse_compressed_pubkey;
+use crate::dhke::{create_dleq, verify_proof};
+use crate::keyset::MintKeyset;
+use crate::swap::{SwapBlindedMessage, SwapProof, WireBlindSignature, WireDleq};
+
+/// Public-only view of a keyset exposed across the Signatory boundary.
+/// No private signing keys ever leave the Signatory.
+#[derive(Debug, Clone)]
+pub struct PublicKeyset {
+    pub id: String,
+    pub unit: String,
+    pub active: bool,
+    pub input_fee_ppk: u64,
+    pub final_expiry: Option<u64>,
+    pub public_keys: BTreeMap<u64, PublicKey>,
+}
+
+impl From<&MintKeyset> for PublicKeyset {
+    fn from(ks: &MintKeyset) -> Self {
+        Self {
+            id: ks.id.clone(),
+            unit: ks.unit.clone(),
+            active: ks.active,
+            input_fee_ppk: ks.input_fee_ppk,
+            final_expiry: ks.final_expiry,
+            public_keys: ks.public_keys.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignatoryError {
+    UnknownKeyset(String),
+    DuplicateKeyset(String),
+    UnknownAmount(u64),
+    KeysetExpired(String),
+    InvalidBlindedMessage(String),
+    InvalidProof(String),
+}
+
+/// Isolation boundary separating secret signing keys from the HTTP Mint.
+/// Mirrors `cdk-signatory`: no seed or `SecretKey` ever crosses this trait.
+pub trait Signatory: Send + Sync {
+    fn public_keysets(&self) -> Vec<PublicKeyset>;
+
+    /// Blind-sign outputs with mandatory NUT-12 DLEQ proofs.
+    /// Rejects unknown/expired keysets and unknown amounts; active-keyset
+    /// policy stays on the Mint so in-flight requests finish across rotation.
+    fn blind_sign(
+        &self,
+        messages: &[SwapBlindedMessage],
+        now_unix: u64,
+    ) -> Result<Vec<WireBlindSignature>, SignatoryError>;
+
+    /// Verify `C == k * hash_to_curve(secret)` inside the key boundary.
+    fn verify_proof(&self, proof: &SwapProof) -> Result<(), SignatoryError>;
+
+    /// Rotate an active keyset using the Signatory's internal master seed.
+    fn rotate_keyset(
+        &self,
+        unit: &str,
+        max_order: u32,
+        input_fee_ppk: u64,
+        final_expiry: Option<u64>,
+    ) -> Result<PublicKeyset, SignatoryError>;
+}
+
+/// In-process Signatory holding the master seed and secret keysets internally.
+pub struct InMemorySignatory {
+    master_seed: Vec<u8>,
+    rotation_seq: AtomicU64,
+    keysets: RwLock<Vec<MintKeyset>>,
+}
+
+impl InMemorySignatory {
+    pub fn new(master_seed: impl Into<Vec<u8>>, keysets: Vec<MintKeyset>) -> Self {
+        Self {
+            master_seed: master_seed.into(),
+            rotation_seq: AtomicU64::new(1),
+            keysets: RwLock::new(keysets),
+        }
+    }
+}
+
+impl Signatory for InMemorySignatory {
+    fn public_keysets(&self) -> Vec<PublicKeyset> {
+        let guard = self.keysets.read().expect("signatory lock poisoned");
+        guard.iter().map(PublicKeyset::from).collect()
+    }
+
+    fn blind_sign(
+        &self,
+        messages: &[SwapBlindedMessage],
+        now_unix: u64,
+    ) -> Result<Vec<WireBlindSignature>, SignatoryError> {
+        let guard = self.keysets.read().expect("signatory lock poisoned");
+        let mut out = Vec::with_capacity(messages.len());
+        for msg in messages {
+            let ks = guard
+                .iter()
+                .find(|k| k.id == msg.id)
+                .ok_or_else(|| SignatoryError::UnknownKeyset(msg.id.clone()))?;
+            if ks.final_expiry.is_some_and(|exp| exp > 0 && now_unix >= exp) {
+                return Err(SignatoryError::KeysetExpired(ks.id.clone()));
+            }
+            let sk = ks
+                .private_keys
+                .get(&msg.amount)
+                .ok_or(SignatoryError::UnknownAmount(msg.amount))?;
+            let b_pt = parse_compressed_pubkey(&msg.b_).map_err(|_| {
+                SignatoryError::InvalidBlindedMessage(msg.b_.clone())
+            })?;
+            let (c_, dleq) = create_dleq(&b_pt, sk).map_err(|_| { // <1>
+                SignatoryError::InvalidBlindedMessage(msg.b_.clone())
+            })?;
+            out.push(WireBlindSignature {
+                amount: msg.amount,
+                id: ks.id.clone(),
+                c_: hex::encode(c_.serialize()),
+                dleq: WireDleq {
+                    e: hex::encode(dleq.e),
+                    s: hex::encode(dleq.s),
+                },
+            });
+        }
+        Ok(out)
+    }
+
+    fn verify_proof(&self, proof: &SwapProof) -> Result<(), SignatoryError> {
+        let guard = self.keysets.read().expect("signatory lock poisoned");
+        let ks = guard
+            .iter()
+            .find(|k| k.id == proof.id)
+            .ok_or_else(|| SignatoryError::UnknownKeyset(proof.id.clone()))?;
+        let sk = ks
+            .private_keys
+            .get(&proof.amount)
+            .ok_or(SignatoryError::UnknownAmount(proof.amount))?;
+        let c_pt = parse_compressed_pubkey(&proof.c)
+            .map_err(|_| SignatoryError::InvalidProof("invalid proof C".into()))?;
+        let ok = verify_proof(proof.secret.as_bytes(), &c_pt, sk)
+            .map_err(|_| SignatoryError::InvalidProof("BDHKE error".into()))?;
+        if !ok {
+            return Err(SignatoryError::InvalidProof("invalid BDHKE signature".into()));
+        }
+        Ok(())
+    }
+
+    fn rotate_keyset(
+        &self,
+        unit: &str,
+        max_order: u32,
+        input_fee_ppk: u64,
+        final_expiry: Option<u64>,
+    ) -> Result<PublicKeyset, SignatoryError> {
+        let mut guard = self.keysets.write().expect("signatory lock poisoned");
+        let unit_lc = unit.to_ascii_lowercase();
+        let seq = self.rotation_seq.fetch_add(1, Ordering::Relaxed);
+        let mut derived = Vec::with_capacity(self.master_seed.len() + unit_lc.len() + 13);
+        derived.extend_from_slice(&self.master_seed);
+        derived.extend_from_slice(b"|rot|");
+        derived.extend_from_slice(unit_lc.as_bytes());
+        derived.extend_from_slice(&seq.to_be_bytes());
+        let next = MintKeyset::generate(
+            &derived,
+            &unit_lc,
+            max_order,
+            input_fee_ppk,
+            final_expiry,
+        );
+        if guard.iter().any(|k| k.id == next.id) {
+            return Err(SignatoryError::DuplicateKeyset(next.id));
+        }
+        for ks in guard.iter_mut() {
+            if ks.unit == unit_lc {
+                ks.active = false;
+            }
+        }
+        let pub_view = PublicKeyset::from(&next);
+        guard.push(next);
+        Ok(pub_view)
+    }
+}
+----
+<1> Every signature emitted by `Signatory::blind_sign` carries a `NUT-12` DLEQ proof—mandatory for `NUT-22` BAT issuance.
+
+==== Rust Mint: `NUT-21`/`NUT-22` Gate and BAT Minting (`src/auth.rs`)
+
+.rust-mint-poc/src/auth.rs
+[source,rust,file="rust-mint-poc/src/auth.rs"]
+----
+use std::collections::HashSet;
+use std::sync::Mutex;
+
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+
+use crate::curve::{hash_to_curve, parse_compressed_pubkey};
+use crate::signatory::{PublicKeyset, Signatory};
+use crate::swap::{SwapBlindedMessage, SwapProof, WireBlindSignature};
+
+/// NUT-21 / NUT-22 protected-endpoint rule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProtectedEndpoint {
+    pub method: String,
+    pub path: String,
+}
+
+/// NUT-21 / NUT-22 exact or trailing-`*` prefix matcher (never regex).
+pub fn matches_protected_endpoint(
+    rule: &ProtectedEndpoint,
+    method: &str,
+    path: &str,
+) -> bool {
+    if !rule.method.eq_ignore_ascii_case(method) {
+        return false;
+    }
+    if let Some(prefix) = rule.path.strip_suffix('*') {
+        if prefix.contains('*') { // <1>
+            return false;
+        }
+        path.starts_with(prefix)
+    } else if rule.path.contains('*') {
+        false
+    } else {
+        path == rule.path
+    }
+}
+
+/// Wire payload inside `Blind-auth: authA<base64url(JSON)>` (no `dleq`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthProof {
+    pub id: String,
+    pub secret: String,
+    #[serde(rename = "C")]
+    pub c: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthError {
+    pub code: u32,
+    pub detail: String,
+}
+
+impl AuthError {
+    pub fn new(code: u32, detail: impl Into<String>) -> Self {
+        Self {
+            code,
+            detail: detail.into(),
+        }
+    }
+}
+
+/// Decode base64url accepting both padded and unpadded forms (NUT-22).
+pub fn base64url_decode(input: &str) -> Result<Vec<u8>, AuthError> {
+    let trimmed = input.trim_end_matches('=');
+    let pad_len = input.len() - trimmed.len();
+    if pad_len > 2 || (pad_len > 0 && input.len() % 4 != 0) || trimmed.len() % 4 == 1 {
+        return Err(AuthError::new(31002, "invalid base64url encoding"));
+    }
+    let mut out = Vec::with_capacity((trimmed.len() * 3) / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in trimmed.bytes() {
+        let val: u32 = match b {
+            b'A'..=b'Z' => (b - b'A') as u32,
+            b'a'..=b'z' => (b - b'a' + 26) as u32,
+            b'0'..=b'9' => (b - b'0' + 52) as u32,
+            b'-' => 62,
+            b'_' => 63,
+            _ => return Err(AuthError::new(31002, "invalid base64url char")),
+        };
+        buf = (buf << 6) | val;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    Ok(out)
+}
+
+/// Parse a `Blind-auth` header (`authA<base64url(JSON)>`).
+pub fn decode_bat(header: &str) -> Result<AuthProof, AuthError> {
+    let payload = header
+        .strip_prefix("authA")
+        .ok_or_else(|| AuthError::new(31002, "BAT must start with authA"))?;
+    let bytes = base64url_decode(payload)?;
+    serde_json::from_slice(&bytes)
+        .map_err(|_| AuthError::new(31002, "invalid AuthProof JSON"))
+}
+
+/// Separate SQLite auth store tracking burned single-use BAT Y-points.
+pub struct AuthStore {
+    conn: Mutex<Connection>,
+}
+
+impl AuthStore {
+    pub fn open_in_memory() -> Result<Self, AuthError> {
+        let conn = Connection::open_in_memory()
+            .map_err(|e| AuthError::new(31002, e.to_string()))?;
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS spent_bats (y TEXT PRIMARY KEY);")
+            .map_err(|e| AuthError::new(31002, e.to_string()))?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    /// Atomically burn a BAT's `Y` point. Returns `Err(31002)` on replay.
+    pub fn burn_bat(&self, y_hex: &str) -> Result<(), AuthError> {
+        let conn = self.conn.lock().expect("auth store mutex poisoned");
+        let rows = conn
+            .execute(
+                "INSERT INTO spent_bats (y) VALUES (?1) ON CONFLICT(y) DO NOTHING",
+                params![y_hex],
+            )
+            .map_err(|e| AuthError::new(31002, e.to_string()))?;
+        if rows != 1 {
+            return Err(AuthError::new(31002, "BAT already spent"));
+        }
+        Ok(())
+    }
+}
+
+/// NUT-22 blind-auth middleware gate.
+pub struct BlindAuthGate {
+    pub protected_endpoints: Vec<ProtectedEndpoint>,
+    pub store: AuthStore,
+}
+
+impl BlindAuthGate {
+    pub fn new(protected_endpoints: Vec<ProtectedEndpoint>) -> Self {
+        Self {
+            protected_endpoints,
+            store: AuthStore::open_in_memory().expect("in-memory auth db"),
+        }
+    }
+
+    pub fn verify_request(
+        &self,
+        signatory: &dyn Signatory,
+        method: &str,
+        path: &str,
+        blind_auth_header: Option<&str>,
+        now_unix: u64,
+    ) -> Result<(), AuthError> {
+        let protected = self
+            .protected_endpoints
+            .iter()
+            .any(|rule| matches_protected_endpoint(rule, method, path));
+        if !protected {
+            return Ok(());
+        }
+        let header = blind_auth_header
+            .ok_or_else(|| AuthError::new(31001, "Endpoint requires blind auth"))?;
+        let bat = decode_bat(header)?;
+        let keysets = signatory.public_keysets();
+        find_auth_keyset(&keysets, &bat.id, now_unix)?; // <2>
+
+        let proof = SwapProof {
+            amount: 1,
+            id: bat.id,
+            secret: bat.secret.clone(),
+            c: bat.c,
+            witness: None,
+        };
+        signatory
+            .verify_proof(&proof)
+            .map_err(|e| AuthError::new(31002, format!("invalid BAT: {e:?}")))?;
+
+        let y = hash_to_curve(bat.secret.as_bytes())
+            .map_err(|_| AuthError::new(31002, "hash_to_curve failed"))?;
+        self.store.burn_bat(&hex::encode(y.serialize()))
+    }
+}
+
+fn find_auth_keyset<'a>(
+    keysets: &'a [PublicKeyset],
+    id: &str,
+    now_unix: u64,
+) -> Result<&'a PublicKeyset, AuthError> {
+    let ks = keysets
+        .iter()
+        .find(|k| k.id == id)
+        .ok_or_else(|| AuthError::new(31002, "unknown auth keyset"))?;
+    if ks.unit != "auth" {
+        return Err(AuthError::new(31002, "keyset unit is not auth"));
+    }
+    if ks.final_expiry.is_some_and(|exp| exp > 0 && now_unix >= exp) {
+        return Err(AuthError::new(31002, "auth keyset expired"));
+    }
+    Ok(ks)
+}
+
+/// NUT-22 `POST /v1/auth/blind/mint` handler core (requires validated CAT).
+pub fn mint_blind_auth(
+    signatory: &dyn Signatory,
+    clear_auth_valid: Option<bool>,
+    outputs: &[SwapBlindedMessage],
+    bat_max_mint: usize,
+    now_unix: u64,
+) -> Result<Vec<WireBlindSignature>, AuthError> {
+    match clear_auth_valid {
+        None => return Err(AuthError::new(30001, "Endpoint requires clear auth")),
+        Some(false) => return Err(AuthError::new(30002, "Clear authentication failed")),
+        Some(true) => {}
+    }
+    if outputs.is_empty() {
+        return Err(AuthError::new(31002, "outputs must not be empty"));
+    }
+    if outputs.len() > bat_max_mint {
+        return Err(AuthError::new(31003, "Maximum BAT mint amount exceeded"));
+    }
+    let keysets = signatory.public_keysets();
+    let mut seen_bs = HashSet::new();
+    for msg in outputs {
+        if msg.amount != 1 {
+            return Err(AuthError::new(31002, "BAT amount must be 1"));
+        }
+        let ks = find_auth_keyset(&keysets, &msg.id, now_unix)?;
+        if !ks.active {
+            return Err(AuthError::new(31002, "auth keyset is inactive"));
+        }
+        let b_pt = parse_compressed_pubkey(&msg.b_)
+            .map_err(|_| AuthError::new(31002, "invalid blinded message B_"))?;
+        if !seen_bs.insert(hex::encode(b_pt.serialize())) { // <3>
+            return Err(AuthError::new(31002, "duplicate blinded message in batch"));
+        }
+    }
+    signatory
+        .blind_sign(outputs, now_unix)
+        .map_err(|e| AuthError::new(31002, format!("signatory error: {e:?}")))
+}
+----
+<1> `*` is permitted only as the final character, preventing ReDoS or wildcard injection.
+<2> Inactive (rotated) `auth` keysets remain redeemable until `final_expiry`, while `mint_blind_auth` requires `ks.active`.
+<3> Rejecting duplicate `B_` points inside one BAT mint batch prevents duplicate blind signatures in a single request.
+
+.rust-mint-poc/src/lib.rs (appended Ch 11 auth & signatory modules)
+[source,rust,file="rust-mint-poc/src/lib.rs",mode="append"]
+----
+
+pub mod auth;
+pub mod signatory;
+----
+
+==== TypeScript Wallet: Non-Regex Matcher, `authA`, `BatPool`, and Mandatory-DLEQ Minting (`src/auth.ts`)
+
+.ts-wallet-poc/src/auth.ts
+[source,typescript,file="ts-wallet-poc/src/auth.ts"]
+----
+import { decodeBase64Url, encodeBase64Url } from "./cbor.js";
+import {
+  bytesToHex,
+  compressPoint,
+  decompressPoint,
+  SECP256K1_N,
+  type Point,
+} from "./curve.js";
+import { blindMessage, unblindSignature, verifyDleq } from "./dhke.js";
+import type { SwapBlindSignature, SwapOutputMessage } from "./mint.js";
+
+const ENC = new TextEncoder();
+const DEC = new TextDecoder("utf-8", { fatal: true });
+
+export interface ProtectedEndpoint {
+  method: string;
+  path: string;
+}
+
+export interface AuthProof {
+  id: string;
+  secret: string;
+  C: string;
+  dleq?: { e: string; s: string; r: string };
+}
+
+/** Exact or trailing-`*` prefix match per NUT-21 / NUT-22 (never RegExp). */
+export function matchesProtectedEndpoint(
+  rule: ProtectedEndpoint,
+  method: string,
+  path: string
+): boolean {
+  if (rule.method.toUpperCase() !== method.toUpperCase()) return false;
+  if (rule.path.endsWith("*")) {
+    const prefix = rule.path.slice(0, -1);
+    if (prefix.includes("*")) return false;
+    return path.startsWith(prefix);
+  }
+  if (rule.path.includes("*")) return false;
+  return path === rule.path;
+}
+
+/** Serialize an AuthProof to `authA<base64url>` while ALWAYS stripping `dleq`. */
+export function serializeBat(proof: AuthProof, pad = true): string {
+  const wire = { id: proof.id, secret: proof.secret, C: proof.C }; // <1>
+  let b64 = encodeBase64Url(ENC.encode(JSON.stringify(wire)));
+  if (pad && b64.length % 4 !== 0) {
+    b64 += "=".repeat(4 - (b64.length % 4));
+  }
+  return `authA${b64}`;
+}
+
+/** Decode padded or unpadded `authA<base64url>` with strict UTF-8 validation. */
+export function deserializeBat(header: string): AuthProof {
+  if (!header.startsWith("authA")) {
+    throw new Error("BAT must start with authA");
+  }
+  const body = header.slice(5);
+  const trimmed = body.replace(/=+$/, "");
+  const padLen = body.length - trimmed.length;
+  if (
+    padLen > 2 ||
+    (padLen > 0 && body.length % 4 !== 0) ||
+    trimmed.length % 4 === 1 ||
+    !/^[A-Za-z0-9_-]+$/.test(trimmed)
+  ) {
+    throw new Error("Invalid base64url encoding in BAT");
+  }
+  const json = DEC.decode(decodeBase64Url(trimmed));
+  const obj = JSON.parse(json) as Record<string, unknown>;
+  if (
+    typeof obj !== "object" ||
+    obj === null ||
+    typeof obj.id !== "string" ||
+    typeof obj.secret !== "string" ||
+    typeof obj.C !== "string"
+  ) {
+    throw new Error("Invalid AuthProof JSON fields");
+  }
+  return { id: obj.id, secret: obj.secret, C: obj.C };
+}
+
+/** Single-use BAT pool: deduplicates by secret and pops before sending. */
+export class BatPool {
+  private readonly items: AuthProof[] = [];
+  private readonly seenSecrets = new Set<string>();
+
+  add(proofs: readonly AuthProof[]): number {
+    let added = 0;
+    for (const p of proofs) {
+      if (this.seenSecrets.has(p.secret)) continue;
+      this.seenSecrets.add(p.secret);
+      this.items.push({ id: p.id, secret: p.secret, C: p.C });
+      added++;
+    }
+    return added;
+  }
+
+  get size(): number {
+    return this.items.length;
+  }
+
+  takeHeader(pad = true): string {
+    const next = this.items.shift();
+    if (!next) throw new Error("BAT pool exhausted");
+    return serializeBat(next, pad);
+  }
+}
+----
+<1> `serializeBat` explicitly constructs `{ id, secret, C }` so `dleq` can never leak into a `Blind-auth` header.
+
+.ts-wallet-poc/src/auth.ts (appended mandatory-DLEQ BAT minting and header attachment)
+[source,typescript,file="ts-wallet-poc/src/auth.ts",mode="append"]
+----
+
+export interface PreparedBatBatch {
+  outputs: SwapOutputMessage[];
+  secrets: string[];
+  factors: bigint[];
+  blindedPoints: Point[];
+}
+
+function bytesToBigInt(bytes: Uint8Array): bigint {
+  let n = 0n;
+  for (const b of bytes) n = (n << 8n) | BigInt(b);
+  return n;
+}
+
+/** Prepare `count` denomination-1 blinded outputs for `POST /v1/auth/blind/mint`. */
+export function prepareBatOutputs(
+  authKeysetId: string,
+  count: number,
+  batMaxMint: number
+): PreparedBatBatch {
+  if (!Number.isSafeInteger(count) || count < 1 || count > batMaxMint) {
+    throw new Error(`BAT count ${count} outside 1..=${batMaxMint}`);
+  }
+  const outputs: SwapOutputMessage[] = [];
+  const secrets: string[] = [];
+  const factors: bigint[] = [];
+  const blindedPoints: Point[] = [];
+  for (let i = 0; i < count; i++) {
+    const secBytes = new Uint8Array(32);
+    crypto.getRandomValues(secBytes);
+    const secret = bytesToHex(secBytes);
+    const rBytes = new Uint8Array(32);
+    crypto.getRandomValues(rBytes);
+    const r = (bytesToBigInt(rBytes) % (SECP256K1_N - 1n)) + 1n;
+    const B_ = blindMessage(ENC.encode(secret), r);
+    secrets.push(secret);
+    factors.push(r);
+    blindedPoints.push(B_);
+    outputs.push({ amount: 1, id: authKeysetId, B_: compressPoint(B_) });
+  }
+  return { outputs, secrets, factors, blindedPoints };
+}
+
+/**
+ * Verify mandatory NUT-12 DLEQ on every BAT signature before unblinding.
+ * Rejects any signature missing `dleq` or failing verification.
+ */
+export function finalizeBatMint(
+  batch: PreparedBatBatch,
+  signatures: readonly SwapBlindSignature[],
+  authPubkeyHex: string
+): AuthProof[] {
+  if (signatures.length !== batch.outputs.length) {
+    throw new Error("Mismatched BAT signature count");
+  }
+  const A = decompressPoint(authPubkeyHex);
+  const proofs: AuthProof[] = [];
+  for (let i = 0; i < signatures.length; i++) {
+    const sig = signatures[i]!;
+    const out = batch.outputs[i]!;
+    if (sig.amount !== 1 || sig.id !== out.id) {
+      throw new Error(`BAT signature ${i} amount/keyset mismatch`);
+    }
+    if (!sig.dleq) { // <1>
+      throw new Error(`NUT-22 requires DLEQ proof on BAT signature ${i}`);
+    }
+    const C_ = decompressPoint(sig.C_);
+    const ok = verifyDleq(batch.blindedPoints[i]!, C_, sig.dleq, A);
+    if (!ok) {
+      throw new Error(`Invalid NUT-12 DLEQ proof on BAT signature ${i}`);
+    }
+    const C = unblindSignature(C_, batch.factors[i]!, A);
+    proofs.push({
+      id: out.id,
+      secret: batch.secrets[i]!,
+      C: compressPoint(C),
+      dleq: {
+        e: sig.dleq.e,
+        s: sig.dleq.s,
+        r: batch.factors[i]!.toString(16).padStart(64, "0"),
+      },
+    });
+  }
+  return proofs;
+}
+
+export function buildAuthHeaders(
+  rules: {
+    clear?: readonly ProtectedEndpoint[];
+    blind?: readonly ProtectedEndpoint[];
+  },
+  method: string,
+  path: string,
+  creds: { cat?: string; batPool?: BatPool }
+): { headers: Record<string, string>; skipNut19Retry: boolean } {
+  const needsClear = Boolean(
+    rules.clear?.some((r) => matchesProtectedEndpoint(r, method, path))
+  );
+  const needsBlind = Boolean(
+    rules.blind?.some((r) => matchesProtectedEndpoint(r, method, path))
+  );
+  if (needsClear && needsBlind) {
+    throw new Error("Refusing to attach both Clear-auth and Blind-auth on one request");
+  }
+  const headers: Record<string, string> = {};
+  if (needsClear) {
+    if (!creds.cat) throw new Error("Missing Clear-auth CAT for protected route");
+    headers["Clear-auth"] = creds.cat;
+  }
+  if (needsBlind) {
+    if (!creds.batPool) throw new Error("Missing BatPool for blind-protected route");
+    headers["Blind-auth"] = creds.batPool.takeHeader();
+  }
+  return { headers, skipNut19Retry: "Blind-auth" in headers }; // <2>
+}
+----
+<1> `finalizeBatMint` treats a missing `dleq` as a hard error per `NUT-22` (preventing key-pinning attacks).
+<2> Callers never auto-retry a `NUT-19` request carrying a burned single-use `Blind-auth` token (`skipNut19Retry: true`), and should send token-bearing requests with `redirect: "error"`.
+
+.ts-wallet-poc/src/index.ts (appended Ch 11 auth exports)
+[source,typescript,file="ts-wallet-poc/src/index.ts",mode="append"]
+----
+
+export {
+  type ProtectedEndpoint,
+  type AuthProof,
+  type PreparedBatBatch,
+  matchesProtectedEndpoint,
+  serializeBat,
+  deserializeBat,
+  BatPool,
+  prepareBatOutputs,
+  finalizeBatMint,
+  buildAuthHeaders,
+} from "./auth.js";
+----
+
+[NOTE%unbreakable]
+.PoC Scope and Simplifications
+====
+* **`InMemorySignatory` (`src/signatory.rs`):** Runs in-process without mTLS gRPC transport (demonstrating the zero-secret-export API boundary only).
+* **Standalone auth modules (`src/auth.rs`):** `mint_blind_auth` and `BlindAuthGate` are standalone library modules (not wired into `http.rs`); OIDC JWT validation is stubbed via `clear_auth_valid: Option<bool>`, `AuthStore` uses in-memory SQLite, the duplicate-`B_` guard is per-batch only, and per-user rate limits (`31004`) plus persisted crash-recovery sagas are omitted.
+====
+
+=== Exercises
+
+1. **Why `dleq` stripping matters:** Trace what happens if `serializeBat` includes `dleq` (`e`, `s`, `r`) in the `Blind-auth` header. Name two separate ways a Mint could link Alice's redemption back to her `POST /v1/auth/blind/mint` login session.
+2. **Non-regex matcher defense:** Suppose a malicious Mint advertises `{ "method": "POST", "path": "/v1/.+" }` in `protected_endpoints`. What does `matches_protected_endpoint` return for `POST /v1/swap`, and why does `NUT-21` forbid compiling `path` as a regular expression?
+3. **Fail-closed melt recovery:** Alice melts 1,000 sats and the Mint crashes in state `PaymentAttempted`. On restart, `check_outgoing_payment` returns `Unknown`. Why must recovery leave Alice's proofs `PENDING` rather than compensating immediately?
+4. **Pre-handler burn vs. reservation:** Compare `BlindAuthGate::verify_request` (which burns `Y` before running the route handler) against a two-step `PENDING` reservation. What failure mode does each design trade away?
+
+include::snippets/quiz-ch11.adoc[]
+
+=== Looking Ahead
+
+Two compromises in this chapter stem directly from `secp256k1` BDHKE: `Signatory::verify_proofs` needs private `k`, and `NUT-22` needs `NUT-12` DLEQ proofs on issuance (stripped on use).
+In <<ch12_v3_bls_and_transcripts>>, we step into Cashu's draft **Keysets v3** architecture, where **BLS12-381 pairings** enable public signature verification without DLEQ and canonical TLV transcripts bind every transaction—and even request-bound v3 blind-auth tokens (`0xF1`)—cleanly.

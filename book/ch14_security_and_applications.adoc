@@ -1,0 +1,584 @@
+[[ch14_security_and_applications]]
+== Security, Threat Models, and Real-World Applications
+
+Correct cryptography is only half of building a safe ecash system. Across earlier chapters we enforced curve checks, duplicate-input rejection, `dleq` stripping, `SIG_ALL` output binding, and Nutroot leaf proofs—yet even a spotless implementation still lives inside a real-world trust boundary.
+
+In this final chapter, we examine Cashu from an attacker's point of view. First, we draw the line between cryptographic privacy (which blind signatures provide) and custodial solvency (which they cannot). Next, we survey the metadata leaks and protocol-edge bug classes that appear across real implementations, run an adversarial test suite against our Rust Mint and TypeScript Wallet PoCs, and close with real-world deployments—including stateless HTTP `402` paywalls (`NUT-24` `X-Cashu`).
+
+=== The Custodial Boundary and Proof of Liabilities
+
+Think of a physical coat-check counter with tamper-proof numbered tickets. Unforgeable tickets stop strangers from claiming someone else's coat, and blind signing stops the attendant from knowing which guest holds which ticket. Neither mechanism stops the attendant from walking out the back door with the coats, or handing out twice as many tickets as there are hangers.
+
+Cashu is **custodial Chaumian ecash**. Blind signatures give Alice strong cryptographic privacy against Bob (the Mint)—assuming her wallet strips issuance-linking `dleq` metadata and sender-linking `p2pk_e` metadata before sending proofs to Bob: Bob cannot link the blinded message `B_` he signed at minting time to the unblinded proof `(secret, C)` Carol later redeems. What blind signatures do *not* give Alice or Carol is solvency assurance.
+
+[[fig_ch14_custodial_trust_boundary]]
+.What Cashu cryptography proves versus what remains Mint-enforced or custodial risk
+image::images/ch14-custodial-trust-boundary.svg[Cashu custodial trust boundary diagram,width=98%,align=center]
+
+Bob holds the backing Bitcoin and Lightning liquidity. Nothing in `NUT-00` or `NUT-12` stops Bob from signing unbacked blinded messages for himself or running a fractional reserve:
+
+* `NUT-02` proves that a keyset's advertised public keys match its keyset ID, not that satoshis sit behind them.
+* `NUT-12` (`DLEQ`) proves that Bob signed `B_` with the private scalar matching the advertised denomination public key `K` (denoted `A` in `NUT-12`), not that Bob collected an incoming Lightning payment first.
+* `NUT-07` (`checkstate`) reports whether Bob's database records `Y` as `PENDING` or `SPENT` (returning `UNSPENT` otherwise), not whether Bob can honor every unspent proof simultaneously.
+
+An unbacked signature from Bob verifies identically to a backed one.
+
+==== Why Proof of Liabilities Is Hard
+
+Returning to the coat-check counter: how could the attendant prove he has not printed extra tickets? He would have to publish a tamper-evident running total of every ticket issued and redeemed, so any guest can check that their own ticket is included in the public count.
+
+In Cashu, that idea is called **Proof of Liabilities (PoL)**. Community proposals explore recording issued `B_` and spent `Y` commitments in a **sum-tree** anchored to Bitcoin timestamps.footnote:[Draft PR `cashubtc/nuts#388` explores sum-MMRs with BIP-340 epoch manifests and OpenTimestamps; open design issue `cashubtc/nuts#451` discusses transparency logs and signed position receipts.] The tree root commits to the logged set and its total sum, while a separate inclusion proof establishes that Alice's coin belongs to that logged set. Neither establishes log completeness or asset backing on its own, and **Proof of Liabilities is not a merged NUT** because building one without eroding privacy faces two hard constraints:
+
+. *Omission vs. privacy:* Back at the coat-check counter, if the attendant leaves your ticket off the public board, proving he cheated means waving your receipt in public—revealing when you checked your coat and what it was worth. In DLEQ-based omission disputes, publishing Bob's signed issuance tuple exposes that issuance transcript (even if it does not automatically link to a later redemption), which is why newer proposals explore signed position receipts and heavier zero-knowledge proofs.
+. *Liabilities vs. assets:* Even a complete liability log only bounds what Bob *owes*. Proving what Bob *owns* across private Lightning channels—whose balances shift constantly and whose public exposure can reveal routing structure or invite liquidity-exhaustion attacks—remains an open problem.
+
+==== Practical Custodial Hygiene
+
+Because cryptography alone cannot verify a Mint's solvency, users and wallets manage custodial risk operationally—treating Cashu like **physical pocket cash**:
+
+* *Cap balances per Mint:* Hold only small, day-to-day spending amounts in ecash.
+* *Diversify across independent Mints:* Spread working balances across multiple operators (and use `NUT-15` Multi-Path Payments when paying larger Lightning invoices, provided both the participating Mints and the Lightning receiver support MPP).
+* *Sweep to self-custody:* Periodically melt accumulated balances out to a self-custodial Bitcoin or Lightning wallet.
+
+=== Privacy Leaks Beyond the Cryptography
+
+Even when Bob is honest about solvency, timing, metadata, and wallet mistakes can quietly weaken the unlinkability that BDHKE provides.
+
+==== Anonymity Sets and Timing Correlation
+
+Blind signatures only hide Alice inside a crowd—the set of users actively transacting on the same Mint in the same denominations. Blending into a busy festival is easy; being the only customer in a shop at 2 a.m. is not.
+
+If Alice mints a lone `128`-sat proof at 02:14:03 UTC on a quiet Mint and Carol melts a `128`-sat proof four seconds later, Bob does not need to break `secp256k1` to connect them. Larger active user pools, standard power-of-two denominations, and avoiding immediate mint-then-melt round-trips all enlarge the anonymity set.
+
+==== Output-Order Fingerprinting
+
+Imagine handing a cashier two separate descending stacks of bills—payment first, change second—instead of sorting all the bills together. In Cashu, suppose Alice wants to pay Carol `26` sats (`16 + 8 + 2`) out of `98` sats of inputs (ignoring input fees), keeping `72` sats (`64 + 8`) as change. If Alice's wallet sends `POST /v1/swap` outputs in creation order—`[16, 8, 2, 64, 8]`—the list counts *down* (`16, 8, 2`) and then suddenly jumps *back up* (`64, 8`). That jump is a strong heuristic fingerprint suggesting a likely boundary between payment and change.
+
+[[fig_ch14_output_order_fingerprinting]]
+.Creation-order output lists fingerprint the payment/change split; NUT-03 recommends ascending order
+image::images/ch14-output-order-fingerprinting.svg[NUT-03 output-order fingerprinting diagram,width=98%,align=center]
+
+`NUT-03` recommends (`SHOULD`) that wallets **sort requested output amounts in ascending order**: `[2, 8, 8, 16, 64]`. Two subtle details matter in practice:
+
+* *Tie-breaking equal denominations:* If a wallet always sorts payment outputs before change outputs with a stable sort, equal denominations (the two `8`-sat outputs above) can still preserve a subtle ordering pattern unless equal-amount outputs are shuffled.
+* *Sort before `SIG_ALL` signing:* Because `NUT-11` `SIG_ALL` commits to outputs in exact wire order, a wallet must finalize the sorted output list *before* signing. Signing first and sorting afterward breaks verification.
+
+==== Metadata Stripping (`NUT-12`, `NUT-22`, `NUT-28`) and State Polling
+
+Three wire-hygiene rules routinely determine whether BDHKE privacy survives contact with production wallets:
+
+* *Strip `dleq` before Mint requests (`NUT-12` / `NUT-22`):* As we enforced in <<ch04_blind_signatures>>, <<ch06_tokens_and_swaps>>, and <<ch11_authentication_and_ops>>, `NUT-12` says wallets **SHOULD** remove the *entire* `dleq` field before sending proofs to Bob in `/v1/swap` or `/v1/melt`, and `NUT-22` says a Blind Authentication Token (`authA`) **MUST NOT** carry `dleq`. Leaving `r` lets Bob recompute `B_ = Y + r * G`, and even `e` and `s` alone can match the issuance transcript.
+* *Strip `p2pk_e` before Mint requests (`NUT-28`):* Pay-to-Blinded-Key (`NUT-28`, <<ch13_v3_nutroot_and_blinding>>) instructs receivers (`28.md:172`) to remove the ephemeral blinding pubkey `p2pk_e` before spending the proof at Bob. Leaving `p2pk_e` attached lets Bob link blinded P2BK slots back to the sender's ephemeral key. Always clear `p2pk_e` inside the outbound swap and melt request constructors themselves rather than relying solely on a higher-level signing helper.
+* *Limit `NUT-07` / `NUT-17` state polling:* Polling `POST /v1/checkstate` or subscribing via `NUT-17` WebSockets reveals the exact `Y` points being watched. Reconcile ambiguous in-flight spends before deleting local proofs, then stop polling spent `Y` values. Remember that `Tor` or a VPN hides Alice's IP address, not the fact that someone is polling `Y`.
+
+==== Mint-Quote Front-Running (`NUT-04` and `NUT-20`)
+
+In `NUT-04`, an **unlocked** mint quote acts like a coffee-shop order number: whoever overhears the ticket number first can walk up to the counter and grab the drink. Anyone who learns a paid, unlocked `quote` ID (for example, from reverse-proxy access logs) can **front-run** Alice—calling `POST /v1/mint/bolt11` first and stealing the freshly minted ecash.
+
+Defending against front-running uses two layers:
+
+. *Make the order number unguessable and private:* `NUT-04` (`04.md:91`) says a quote ID **MUST** remain a secret and **MUST NOT** be derivable from the payment request, and **SHOULD** be a unique random UUIDv7 whose 74 variable bits come from a cryptographically secure random number generator (CSPRNG).footnote:[UUIDv7 embeds a millisecond timestamp, so implementations that want zero timing hints can use UUIDv4; our <<ch07_minting_and_melting>> PoC uses a deterministic ID helper strictly for reproducible tests.]
+. *Require a signature at pickup (`NUT-20`):* Like asking for your signature at the counter so overhearing the order number is not enough, `NUT-20` lets Alice attach a fresh one-time `pubkey` when creating the quote and sign the domain-separated, length-framed SHA-256 transcript from <<ch07_minting_and_melting>> (committing `quote_id` plus every output's amount and blinded point) with BIP-340 Schnorr.
+
+=== Recurring Implementation Pitfalls
+
+Across the Cashu specification and the four production codebases (`cdk`, `cashu-ts`, `nutshell`, and `coco`), five subtle bug classes recur often enough that every Mint and wallet engineer should audit for them explicitly:
+
+[cols="2,4,3",options="header"]
+|===
+| Pitfall | What Goes Wrong | Defense
+
+| Fail-open unknown `NUT-10` kinds
+| **Fail-open** means a Mint that does not recognize a new lock kind treats the secret as an unconditioned plain string (anyone-can-spend). A Mint that falls back to plain secrets on unknown kinds allows anyone to spend locked proofs; strict Mints **fail closed**.
+| Wallets MUST check `GET /v1/info` before locking funds to a `NUT-10` kind; strict Mints reject unrecognized structured `NUT-10` kinds.
+
+| Secret length: characters vs. bytes
+| A single Unicode character (such as an emoji) can take up to 4 UTF-8 bytes. Capping `secret` and `witness` by Unicode code-point count rather than raw UTF-8 bytes allows up to 4x the intended byte budget.
+| Enforce secret and witness limits in raw UTF-8 bytes and cap both `inputs` and `outputs` array lengths.
+
+| OIDC expiry (`exp`) and audience (`aud`) replay (`NUT-21`)
+| `NUT-21` checks JWT expiry (`exp`) to reject stale tokens, while checking the `aud` ("audience") stamp—like the hotel name on a keycard—prevents Eve from replaying a `Clear-auth` token issued for Mint A against Mint B sharing the same identity provider.footnote:[Enforcing `aud` is an OIDC deployment policy; `NUT-21` separately defines an optional mint-pubkey `aud` field.]
+| Enforce JWT signature, issuer (`iss`), expiry (`exp`), and audience (`aud`) under your OIDC deployment policy.
+
+| Unbound melt parameters (`NUT-30`)
+| Signing a payment while leaving the fee line blank lets a middleman alter first-execution `fee_index` on an on-chain melt quote before it becomes fixed.
+| Commit every economically meaningful field into the signed transcript (a core motivation for draft v3 TLV transcripts in <<ch12_v3_bls_and_transcripts>>).
+
+| Hold-invoice melt griefing
+| An attacker triggers a Lightning melt to a **hold invoice** (an invoice that stalls instead of settling or failing), locking up Mint liquidity and pending proofs.
+| Enforce melt timeouts and quote expiry, keep in-flight proofs `PENDING` until settlement or failure reconciles, and gate endpoints with `NUT-21`/`NUT-22` authentication plus per-user rate limits.
+|===
+
+[NOTE]
+====
+Look closely at the catch-all `+_ => return Ok(None)+` fallback arm of `parse_nut10_secret` in our own `rust-mint-poc/src/conditions.rs` (from <<ch09_spending_conditions>>): when it sees a two-element JSON array whose first element is neither `"P2PK"` nor `"HTLC"`, it treats the secret as an unconditioned plain string. That exact fail-open behavior is why a wallet must never assume a Mint enforces a spending condition unless `/v1/info` explicitly advertises it.
+====
+
+=== Adversarial Testing Against Our PoCs
+
+Security rules only hold if automated tests try to break them. Our Book-as-Source-of-Truth verification harness runs three dedicated adversarial suites for this chapter:
+
+* *Rust Mint suite:* `code/book-tests/ch14/rust/adversarial.rs`
+* *TypeScript Wallet suite:* `code/book-tests/ch14/ts/http402_and_security.test.mjs`
+* *Live HTTP 402 harmony suite:* `code/book-tests/ch14/harmony/http402_e2e.test.mjs`
+
+==== Attack 1: Concurrent 8-Thread Double-Spend Race
+
+A double-spend race is like trying to cash photocopies of the same check at eight teller windows at the exact same millisecond, hoping two tellers read `UNSPENT` before either writes `PENDING`. In <<ch06_tokens_and_swaps>>, we closed that window with SQLite `BEGIN IMMEDIATE` and a `PRIMARY KEY` on `Y`.
+
+In `code/book-tests/ch14/rust/adversarial.rs`, a `std::sync::Barrier` holds eight OS threads at a starting gate before every thread calls `process_swap(&cfg, &cfg.store, &req)` concurrently on the same proof. Because `MintStore` wraps its connection in a `Mutex`, this test proves our one-winner rule under serialized concurrent callers (and a companion test submits two inputs per thread with only one overlapping proof, proving losing threads leave their non-overlapping proof `UNSPENT`):
+
+[source,rust]
+----
+let threads = 8usize;
+let barrier = Arc::new(Barrier::new(threads));
+let mut handles = Vec::with_capacity(threads);
+
+for i in 0..threads {
+    let cfg = Arc::clone(&config);
+    let bar = Arc::clone(&barrier);
+    let p = proof.clone();
+    handles.push(thread::spawn(move || {
+        let t = i as u8;
+        let req = PostSwapRequest {
+            inputs: vec![p],
+            outputs: vec![
+                make_output(&cfg, ks_idx, 4, &format!("race-a-{i}"), &[t, 1]),
+                make_output(&cfg, ks_idx, 2, &format!("race-b-{i}"), &[t, 2]),
+                make_output(&cfg, ks_idx, 1, &format!("race-c-{i}"), &[t, 3]),
+            ],
+        };
+        bar.wait();
+        process_swap(&cfg, &cfg.store, &req)
+    }));
+}
+----
+
+Exactly one caller receives three blind signatures; all seven losers fail with `11001` (`AlreadySpent`) or `11002` (`AlreadyPending`).
+
+==== Attack 2: `SIG_ALL` Output Substitution
+
+Output substitution is like a middleman using white-out to rewrite the "Pay to" line on an already-signed check. When Carol signs a `SIG_ALL` swap, her BIP-340 Schnorr signature commits to every input secret, every input `C`, and every output `(amount, B_)` in wire order.
+
+In `test_sig_all_output_substitution_rejected`, Carol signs a 4-sat `SIG_ALL` P2PK proof for two intended outputs (`carol_out_a`, `carol_out_b`). Eve intercepts the request and swaps `carol_out_a` for her own 2-sat blinded output `eve_out_a`. The Mint rejects the tampered swap (`10001`), leaves the proof `UNSPENT` in `process_checkstate`, and still accepts Carol's untampered request:
+
+[source,rust]
+----
+// Eve swaps carol_out_a for eve_out_a (same amount, different B_).
+let tampered = PostSwapRequest {
+    inputs: vec![proof.clone()],
+    outputs: vec![eve_out_a, carol_out_b.clone()],
+};
+let err = process_swap(&config, &config.store, &tampered).unwrap_err();
+assert_eq!(err.code, 10001);
+
+// Proof state stays UNSPENT after rejection.
+let st = process_checkstate(
+    &config,
+    &config.store,
+    &CheckStateRequest { ys: vec![proof_y] },
+)
+.unwrap();
+assert_eq!(st.states[0].state, "UNSPENT");
+
+// Carol's untampered request still succeeds.
+let honest = PostSwapRequest {
+    inputs: vec![proof],
+    outputs: vec![carol_out_a, carol_out_b],
+};
+let resp = process_swap(&config, &config.store, &honest)
+    .expect("honest SIG_ALL swap succeeds");
+assert_eq!(resp.signatures.len(), 2);
+----
+
+==== Full Adversarial Matrix
+
+Together, the Rust, TypeScript, and live harmony suites verify nine adversarial scenarios end-to-end:
+
+[cols="4,3,2",options="header"]
+|===
+| Suite & Test | Attack Vector | Expected Outcome
+
+| Rust: `test_concurrent_double_spend_race`
+| 8 OS threads racing the same proof behind a `Barrier`.
+| Exactly 1 `Ok`; 7 `Err` (`11001`/`11002`).
+
+| Rust: `test_overlapping_double_spend_leaves_other_unspent`
+| 2 inputs per thread with 1 shared proof and 1 unique proof.
+| 1 winner; losing threads' unique proofs stay `UNSPENT`.
+
+| Rust: `test_forged_p2pk_and_wrong_htlc_preimage`
+| Missing P2PK witness, Eve's key, flipped hex char, wrong HTLC preimage (plus valid controls).
+| All 4 rejected (`10001`); valid controls succeed.
+
+| Rust: `test_wrong_keyset_and_balance_attacks`
+| Unknown keyset (`12001`), fee evasion (`11005`), dup input (`11007`), dup output (`11008`), inactive keyset (`12002`).
+| Exact NUT error code on each.
+
+| Rust: `test_sig_all_output_substitution_rejected`
+| MITM replaces `carol_out_a` in a `SIG_ALL` swap with same-amount `eve_out_a`.
+| Rejected (`10001`); state stays `UNSPENT`; honest swap succeeds.
+
+| TS: `forged DLEQ proof and tampered keyset ID are rejected`
+| Single flipped hex character in `dleq.e`; Mint substitutes pubkey under pinned V2 ID.
+| `verifyDleq` and `verifyKeysetId` return `false`.
+
+| TS: `malformed cashuB, corrupted creqB, and metadata stripping`
+| Invalid base64url `cashuB`, `cashuA` passed to V4 decoder, flipped Bech32m char, and `stripProofMetadata` removing `dleq` + `p2pk_e`.
+| Decoders throw cleanly; stripped proofs omit `dleq` and `p2pk_e`.
+
+| TS: `NUT-24 HTTP 402 X-Cashu preflight, NUT-10 lock, fee buffer, and 400s`
+| Valid `creqA`/`creqB` vs. wrong mint, malformed mint URL, wrong unit, underpaid token, fee-buffer shortfall, duplicate secret, expired/malformed `nut10` locktime, or present `t` (even empty).
+| Preflight passes valid case; mismatches return status `400`.
+
+| Harmony: `HTTP 402 X-Cashu live settlement and replay rejection`
+| Real local HTTP `402` server -> paid `cashuB` retry -> preflight + DLEQ verify + `stripProofMetadata` -> live Rust Mint `/v1/swap` -> `200 OK` -> replay of same `X-Cashu` header.
+| First request returns `200 OK`; replay fails Mint swap (`11001`) and returns `400`.
+|===
+
+=== Real-World Applications and `NUT-24` (HTTP 402 `X-Cashu`)
+
+Because Cashu tokens are compact bearer strings that settle in a single Mint round-trip—with no Lightning channel management, no on-chain footprint, and no user account—they fit naturally wherever traditional payment rails add too much friction.
+
+==== `NUT-24`: Stateless Pay-Per-Request APIs Over HTTP 402
+
+Just as HTTP `404 Not Found` tells your browser a page is missing, HTTP `402 Payment Required`—reserved for future use in the original HTTP specification and long associated with digital cash—acts like an **automatic digital tollbooth**. When Alice requests a paid API endpoint, the server replies with the price tag, Alice's client retries the exact same request with digital cash attached in the header, and the gate opens—no signup, no API key, no credit card.
+
+`NUT-24` standardizes that tollbooth by carrying `NUT-18` (`creqA`), `NUT-26` (`creqB`), and `NUT-00` (`cashuB`) inside a single HTTP header named `X-Cashu`:
+
+[[fig_ch14_http402_xcashu_flow]]
+.NUT-24 HTTP 402 X-Cashu exchange separating stateless preflight from online Mint settlement
+image::images/ch14-http402-xcashu-flow.svg[NUT-24 HTTP 402 X-Cashu sequence diagram,width=98%,align=center]
+
+The `NUT-24` wire rules are concise:
+
+. *Challenge (`HTTP 402`):* The server encodes a `PaymentRequest` with required amount `a`, unit `u` (such as `"sat"`, `"usd"`, or a custom quota unit like `"api"`), accepted mint URLs `m`, and an optional `nut10` lock. It **omits** the transport field `t` because payment travels inside the next HTTP request itself. Wallets **MUST** accept both `creqA` and `creqB` in the `X-Cashu` header.
+. *Payment retry:* Alice repeats the HTTP request with `X-Cashu: <cashuB token>` from an accepted Mint in `m`, matching unit `u`, with total value `>= a` (and satisfying `nut10` if requested). Legacy V3 (`cashuA`) tokens are outside `NUT-24`.
+. *Validation (`HTTP 400`):* `NUT-24` states that a server should respond `HTTP 400 Bad Request` when the token fails mint, unit, amount, or `nut10` lock checks. Returning `400` on malformed tokens, malformed mint URLs, duplicate secrets, or expired/malformed `locktime` tags is defensive server policy beyond the minimal spec text.
+
+==== Ecosystem Adoption Reality
+
+`NUT-24` is optional and still thinly adopted across the core protocol repositories: `cashubtc/nuts/README.md` currently lists no reference Mint or wallet entry, `cashu-ts/ROADMAP.md` lists `NUT-24` as unplanned / out of scope (`[!]`), and `cdk` has no dedicated `nut24` module. Among the four ecosystem codebases in this book, **`cashubtc/coco`** (`packages/cocod/src/routes.ts`) provides payer-side daemon helpers (`/x-cashu/parse` and `/x-cashu/handle`) that inspect challenges and construct `X-Cashu` payment headers, while third-party pay-per-request API gateways have experimented with `X-Cashu` paywalls in production.
+
+==== Implementing `NUT-24` Preflight and Wire Metadata Stripping
+
+Our browser-native, zero-dependency TypeScript PoC module `ts-wallet-poc/src/http402.ts` starts with the challenge codec (`encodeXCashuChallenge`, `parseXCashuChallenge`), `stripProofMetadata` (removing both `dleq` and `p2pk_e` before Mint submission), and the strict `NUT-10` lock matcher:
+
+.ts-wallet-poc/src/http402.ts (challenge codec, metadata stripping, and NUT-10 matcher)
+[source,typescript,file="ts-wallet-poc/src/http402.ts"]
+----
+import { decodeTokenV4, type TokenV4 } from "./cbor.js";
+import type { KeyChain } from "./keyset.js";
+import {
+  decodePaymentRequest,
+  encodeCreqA,
+  encodeCreqB,
+  normalizeMintUrl,
+  type PaymentRequest,
+  type PaymentRequestNut10,
+} from "./payment_request.js";
+
+export type XCashuChallengeFormat = "creqA" | "creqB";
+
+export interface XCashuVerifyOptions {
+  nowSecs?: number;
+  /** Optional KeyChain to expand V4 short keyset IDs before Mint swap. */
+  keyChain?: KeyChain;
+  /** Optional server-policy map of keyset ID -> input_fee_ppk (nuts#498). */
+  feePpkByKeyset?: Record<string, number>;
+}
+
+export type XCashuVerifyResult =
+  | { ok: true; token: TokenV4; total: number; requiredFee: number }
+  | { ok: false; status: 400; reason: string };
+
+/** Strip NUT-12 `dleq` and NUT-28 `p2pk_e` before sending proofs to a Mint. */
+export function stripProofMetadata<
+  T extends { dleq?: unknown; p2pk_e?: unknown },
+>(proofs: readonly T[]): Omit<T, "dleq" | "p2pk_e">[] {
+  return proofs.map((p) => {
+    const { dleq: _d, p2pk_e: _e, ...clean } = p;
+    return clean;
+  });
+}
+
+function assertValidChallenge(challenge: PaymentRequest): number {
+  if (challenge.t !== undefined) {
+    throw new Error("NUT-24 challenge must omit transport field t");
+  }
+  if (
+    challenge.a === undefined ||
+    !Number.isSafeInteger(challenge.a) ||
+    challenge.a <= 0
+  ) {
+    throw new Error("NUT-24 challenge requires positive integer amount a");
+  }
+  if (!challenge.u || challenge.u.trim().length === 0) {
+    throw new Error("NUT-24 challenge requires non-empty unit u");
+  }
+  if (!challenge.m || challenge.m.length === 0) {
+    throw new Error("NUT-24 challenge requires at least one mint URL in m");
+  }
+  for (const url of challenge.m) {
+    normalizeMintUrl(url);
+  }
+  return challenge.a;
+}
+
+export function encodeXCashuChallenge(
+  challenge: PaymentRequest,
+  format: XCashuChallengeFormat = "creqB",
+): string {
+  assertValidChallenge(challenge);
+  return format === "creqA"
+    ? encodeCreqA(challenge)
+    : encodeCreqB(challenge);
+}
+
+export function parseXCashuChallenge(headerValue: string): PaymentRequest {
+  const req = decodePaymentRequest(headerValue.trim());
+  assertValidChallenge(req);
+  return req;
+}
+
+function proofMatchesNut10(
+  secret: string,
+  req: PaymentRequestNut10,
+  nowSecs: number,
+): boolean {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(secret);
+  } catch {
+    return false;
+  }
+  if (!Array.isArray(parsed) || parsed.length !== 2) return false;
+  const [kind, body] = parsed;
+  if (kind !== req.k || typeof body !== "object" || body === null) {
+    return false;
+  }
+  const obj = body as Record<string, unknown>;
+  if (typeof obj["nonce"] !== "string" || obj["nonce"].length === 0) {
+    return false;
+  }
+  if (obj["data"] !== req.d) return false;
+
+  const rawTags = obj["tags"];
+  if (rawTags !== undefined && !Array.isArray(rawTags)) return false;
+  const actualTags: string[][] = [];
+  for (const tag of rawTags ?? []) {
+    if (
+      !Array.isArray(tag) ||
+      tag.length === 0 ||
+      !tag.every((v) => typeof v === "string" && v.length > 0)
+    ) {
+      return false;
+    }
+    actualTags.push(tag as string[]);
+  }
+  const requiredTags = req.t ?? [];
+  if (actualTags.length !== requiredTags.length) return false;
+  for (const tag of actualTags) {
+    if (tag[0] === "locktime") {
+      const raw = tag[1];
+      if (raw === undefined || !/^\d+$/.test(raw)) return false;
+      const lt = Number(raw);
+      if (!Number.isSafeInteger(lt) || lt <= nowSecs) return false;
+    }
+  }
+  for (const needed of requiredTags) {
+    const found = actualTags.some(
+      (tag) =>
+        tag.length === needed.length &&
+        tag.every((v, idx) => v === needed[idx]),
+    );
+    if (!found) return false;
+  }
+  return true;
+}
+----
+
+Next, `verifyXCashuPayment` runs the stateless preflight check—decoding `cashuB` (expanding V4 short keyset IDs when a `KeyChain` is supplied), normalizing the Mint URL safely, checking unit, amount, duplicate secrets, `NUT-10` locks, and optional `feePpkByKeyset` fee buffers—before the server hands the stripped proofs to `POST /v1/swap`:
+
+.ts-wallet-poc/src/http402.ts (appended stateless preflight validator)
+[source,typescript,file="ts-wallet-poc/src/http402.ts",mode="append"]
+----
+
+function computeRequiredFee(
+  token: TokenV4,
+  feePpkByKeyset?: Record<string, number>,
+): { ok: true; fee: number } | { ok: false; reason: string } {
+  if (!feePpkByKeyset) return { ok: true, fee: 0 };
+  let sumPpk = 0;
+  for (const p of token.proofs) {
+    const ppk = feePpkByKeyset[p.id.toLowerCase()] ?? feePpkByKeyset[p.id];
+    if (ppk === undefined) {
+      return { ok: false, reason: `unknown keyset fee rate for ${p.id}` };
+    }
+    if (!Number.isSafeInteger(ppk) || ppk < 0) {
+      throw new Error(`invalid input_fee_ppk for keyset ${p.id}`);
+    }
+    sumPpk += ppk;
+  }
+  return { ok: true, fee: Math.ceil(sumPpk / 1000) };
+}
+
+/**
+ * Stateless NUT-24 HTTP 402 X-Cashu preflight validator.
+ * Callers MUST still verify NUT-12 DLEQ (if present) and swap at the Mint.
+ */
+export function verifyXCashuPayment(
+  paymentHeader: string,
+  challenge: PaymentRequest,
+  options: XCashuVerifyOptions = {},
+): XCashuVerifyResult {
+  const requiredAmount = assertValidChallenge(challenge);
+  const nowSecs = options.nowSecs ?? Math.floor(Date.now() / 1000);
+
+  let token: TokenV4;
+  try {
+    token = decodeTokenV4(paymentHeader.trim(), options.keyChain);
+  } catch (err) {
+    return {
+      ok: false,
+      status: 400,
+      reason: `invalid cashuB token: ${(err as Error).message}`,
+    };
+  }
+
+  let normalizedTokenMint: string;
+  try {
+    normalizedTokenMint = normalizeMintUrl(token.mint);
+  } catch (err) {
+    return {
+      ok: false,
+      status: 400,
+      reason: `invalid token mint URL: ${(err as Error).message}`,
+    };
+  }
+
+  const accepted = (challenge.m ?? []).map(normalizeMintUrl);
+  if (!accepted.includes(normalizedTokenMint)) {
+    return {
+      ok: false,
+      status: 400,
+      reason: `mint ${token.mint} is not in accepted list`,
+    };
+  }
+
+  if (token.unit !== challenge.u) {
+    return {
+      ok: false,
+      status: 400,
+      reason: `unit mismatch: expected ${challenge.u}, got ${token.unit}`,
+    };
+  }
+
+  let total = 0;
+  const seenSecrets = new Set<string>();
+  for (const p of token.proofs) {
+    if (!Number.isSafeInteger(p.amount) || p.amount <= 0) {
+      return { ok: false, status: 400, reason: "invalid proof amount" };
+    }
+    if (seenSecrets.has(p.secret)) {
+      return { ok: false, status: 400, reason: "duplicate proof secret" };
+    }
+    seenSecrets.add(p.secret);
+    if (
+      challenge.nut10 &&
+      !proofMatchesNut10(p.secret, challenge.nut10, nowSecs)
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        reason: "proof does not satisfy required NUT-10 lock",
+      };
+    }
+    total += p.amount;
+    if (!Number.isSafeInteger(total)) {
+      return { ok: false, status: 400, reason: "proof total overflow" };
+    }
+  }
+
+  const feeRes = computeRequiredFee(token, options.feePpkByKeyset);
+  if (!feeRes.ok) {
+    return { ok: false, status: 400, reason: feeRes.reason };
+  }
+  const requiredFee = feeRes.fee;
+  const minimumTotal = requiredAmount + requiredFee;
+  if (total < minimumTotal) {
+    return {
+      ok: false,
+      status: 400,
+      reason:
+        `insufficient amount: required ${minimumTotal} ` +
+        `(a=${requiredAmount}, fee=${requiredFee}), got ${total}`,
+    };
+  }
+
+  return { ok: true, token, total, requiredFee };
+}
+----
+
+.ts-wallet-poc/src/index.ts (appended Ch 14 HTTP 402 exports)
+[source,typescript,file="ts-wallet-poc/src/index.ts",mode="append"]
+----
+
+export {
+  type XCashuChallengeFormat,
+  type XCashuVerifyOptions,
+  type XCashuVerifyResult,
+  stripProofMetadata,
+  encodeXCashuChallenge,
+  parseXCashuChallenge,
+  verifyXCashuPayment,
+} from "./http402.js";
+----
+
+[WARNING]
+====
+*Spec boundaries in `NUT-24`:* Passing `verifyXCashuPayment` is only a stateless preflight—it does *not* verify cryptographic signatures or prevent double-spending. Before delivering an expensive resource, a server must verify any supplied `NUT-12` DLEQ, strip `dleq` and `p2pk_e` via `stripProofMetadata`, and swap the token at Bob (`POST /v1/swap`). `NUT-24` intentionally leaves three operational details to the server:
+
+* *Redemption timing:* Accepting tokens offline using `NUT-12` DLEQ alone leaves a double-spend window until the server swaps them at Bob.
+* *Input fees:* `NUT-24` compares token face value directly against `a`, whereas `NUT-18` defines `a` net of Mint input fees (for example, if a request asks for `8` sats and redeeming the token costs `1` sat in Mint fees, does Alice send `8` or `9`?).footnote:[Aligning `NUT-24` and `NUT-18` input-fee semantics is tracked in `cashubtc/nuts#498`.] Servers either absorb Bob's `input_fee_ppk` inside `a` or supply `feePpkByKeyset` to require extra value covering redemption fees.
+* *Retries and idempotency:* If the HTTP response drops after the server swaps Alice's token, `NUT-24` defines no replay header—services should pair `X-Cashu` with an **idempotency key** (so retrying after a dropped connection does not charge Alice twice) or a short-lived receipt token.
+====
+
+==== Beyond HTTP 402: Three Ecosystem Patterns
+
+* *AI agents and metered APIs:* Autonomous agents can pay per-request or per-tool-call via `NUT-24` without creating accounts, storing credit cards, or managing OAuth secrets—just a small funded ecash wallet and a Mint allowlist.
+* *NFC and offline bearer transfers:* A compact `cashuB` token (carrying a small proof count) fits inside a single NFC tap or QR frame, so peer-to-peer tap-to-pay works even when Alice is offline. The catch is that a disconnected receiver cannot call `NUT-07` (`checkstate`) or `/v1/swap` until back online, so limiting offline acceptance to low-value, trusted counterparties reduces exposure rather than eliminating double-spend risk (and the receiver still owes any redemption input fees defined by each proof's keyset).
+* *Merchant Point-of-Sale and Nostr commerce:* Merchants send `NUT-18`/`NUT-26` payment requests over Nostr and watch `NUT-17` WebSocket alerts for settlement. On the back end, they back up their Mint list with `NUT-27` and sweep daily proceeds to self-custodial Bitcoin.
+
+=== Contributor Map
+
+[[tbl_ch14_contributor_map]]
+.Security, validation, and HTTP 402 entry points across the four Cashu codebases
+[cols="2,5",options="header"]
+|===
+| Repository | Key Files (Default Branch)
+
+| `cashubtc/cdk` (Rust)
+| `crates/cdk/src/mint/verification.rs` (UTF-8 byte caps, balance & condition checks), `crates/cdk-axum/src/router_handlers.rs` (HTTP route handlers & `NUT-19` cache), `crates/cashu/src/nuts/nut18/payment_request.rs` and `crates/cashu/src/nuts/nut26/encoding.rs` (payment request codecs; no `nut24.rs`)
+
+| `cashubtc/cashu-ts` (TypeScript)
+| `src/model/PaymentRequest.ts` (`creqA`/`creqB` codec), `src/wallet/Wallet.ts` and `src/wallet/_internal.ts` (output sorting, proof stripping, swap/melt guards), `src/utils/limits.ts` (wire safety caps)
+
+| `cashubtc/nutshell` (Python)
+| `cashu/mint/verification.py` and `cashu/mint/validation.py` (proof & secret validation), `cashu/core/nuts/nut18.py` and `cashu/core/nuts/nut26.py` (payment request codecs)
+
+| `cashubtc/coco` (TypeScript SDK)
+| `packages/cocod/src/routes.ts` (`/x-cashu/parse` and `/x-cashu/handle` `NUT-24` daemon routes), `packages/core/services/PaymentRequestService.ts`, `packages/core/services/MintService.ts`, `packages/core/services/watchers/ProofStateWatcherService.ts`
+|===
+
+include::snippets/quiz-ch14.adoc[]
+
+=== Exercises
+
+. **Enforce fail-closed `NUT-10`:** Change `parse_nut10_secret` in `rust-mint-poc/src/conditions.rs` so an unknown two-element JSON array whose second element has `"nonce"` and `"data"` returns `Err(SwapError::new(10001, "unsupported NUT-10 kind"))` instead of `Ok(None)`. Run `cargo test` to verify whether any existing tests break.
+. **Add UTF-8 byte caps to `process_swap`:** Enforce a 1024-byte UTF-8 limit (`+proof.secret.len() <= 1024+`, since Rust `str::len()` counts UTF-8 bytes) on `proof.secret` and `proof.witness` inside `rust-mint-poc/src/swap.rs`, and write a unit test proving that 300 four-byte emoji (`1200` UTF-8 bytes) are rejected while 300 ASCII bytes pass.
+. **Add idempotency receipts to `NUT-24`:** Extend the `NUT-24` tollbooth pattern with a persistent receipt table keyed by `(Idempotency-Key, HTTP method, request path, SHA-256 of request body)` so that retrying a request after a dropped HTTP response returns the original `200 OK` body without calling `POST /v1/swap` a second time, while rejecting conflicting payloads under the same key.
+
+=== Bridge to the Appendices
+
+You have now traced Cashu from elliptic-curve blinding and SQLite swap atomicity all the way through Lightning quotes, spending conditions, blind authentication, draft BLS12-381 / Nutroot upgrades, and adversarial defense. In <<appa_nuts_index>>, you will find a cross-reference index of every merged NUT (`NUT-00` through `NUT-30`) and active draft proposal mapped to the chapters and PoC modules where they live. In <<appb_minimal_poc_architecture>>, we lay out the complete Book-as-Source-of-Truth architecture, module map, and build commands for both `rust-mint-poc` and `ts-wallet-poc`.

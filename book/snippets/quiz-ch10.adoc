@@ -1,0 +1,43 @@
+=== Review Questions
+
+Check your intuition before moving on (answers appear in <<appd_answer_key,Appendix D>>).
+
+[%unbreakable]
+--
+*1. Carol's NUT-18 request asks for a = 500 sat with m = [Mint A], mp = true, and sm = [{mn: "bolt11", mf: 5}, {mn: "onchain", mf: 50}]. Alice pays from Mint B (supports both bolt11 and onchain, input_fee = 1). What minimum gross proof sum must Alice send?*
+
+* <<ans-ch10-q1-A,A. 500 sats, because mp = true waives both the Mint's input fee and all sm melt-out method fees whenever the payer uses another Mint.>>
+* <<ans-ch10-q1-B,B. 501 sats, because Mint B supports bolt11 so mf is always zero, leaving only the 1-sat swap input fee above the 500-sat net amount.>>
+* <<ans-ch10-q1-C,C. 506 sats, because unlisted Mint B owes the lowest supported method fee (5 sats for bolt11) plus the 1-sat input fee above 500 sats.>>
+* <<ans-ch10-q1-D,D. 551 sats, because an unlisted Mint must cover the highest listed method fee (50 sats for onchain) plus the 1-sat swap input fee.>>
+--
+
+[%unbreakable]
+--
+*2. Why does NUT-26 (creqB) recommend uppercase Bech32m over TLV records, and how must a decoder handle unknown TLV tags?*
+
+* <<ans-ch10-q2-A,A. Uppercase Bech32m enables compact QR alphanumeric mode with a 6-char checksum, and decoders must skip unknown TLV tags by their length.>>
+* <<ans-ch10-q2-B,B. Uppercase Bech32m enables compact QR alphanumeric mode with a 6-char checksum, and decoders must reject unknown TLV tags for safety.>>
+* <<ans-ch10-q2-C,C. Lowercase Bech32m is required for compact QR byte-mode parity with creqA, and decoders must skip unknown TLV tags by their length.>>
+* <<ans-ch10-q2-D,D. Uppercase Bech32m replaces the 2-byte TLV lengths with self-delimiting varints, and decoders must strip unknown tags before re-hashing.>>
+--
+
+[%unbreakable]
+--
+*3. In NUT-17 WebSocket subscriptions and NUT-19 cached responses, which pair of rules is accurate for reliable wallet recovery?*
+
+* <<ans-ch10-q3-A,A. NUT-17 notifications echo the original subscribe id for correlation, while NUT-19 caches HTTP 200 hits keyed by method, path, and body.>>
+* <<ans-ch10-q3-B,B. NUT-17 skips initial state replay on subscribe to save bandwidth, while NUT-19 requires a unique Idempotency-Key header on every retry.>>
+* <<ans-ch10-q3-C,C. NUT-17 pushes only SPENT transitions (never PENDING on swaps), while NUT-19 lets Mints skip authentication before returning cached hits.>>
+* <<ans-ch10-q3-D,D. NUT-17 omits id on notifications and wallets keep an HTTP fallback on reconnect, while NUT-19 caches HTTP 200 hits keyed by method, path, and body.>>
+--
+
+[%unbreakable]
+--
+*4. Carol wants to pay a 100,000-sat Lightning invoice using NUT-15 MPP across Mint A (60,000 sat shard) and Mint B (40,000 sat shard) with unit = "sat". What value must she pass in options.mpp.amount to Mint A, and how must the two melts be dispatched?*
+
+* <<ans-ch10-q4-A,A. Pass 60000 (in satoshis because unit is "sat") and wait for Mint A's melt to reach PAID before sending Mint B's melt request.>>
+* <<ans-ch10-q4-B,B. Pass 60000000 (always in millisatoshis) and fire both POST /v1/melt/bolt11 requests concurrently so the receiver settles all-or-nothing.>>
+* <<ans-ch10-q4-C,C. Pass 60000000 (in millisatoshis) and wait for Mint A's melt to return a payment_preimage before dispatching Mint B's partial melt.>>
+* <<ans-ch10-q4-D,D. Pass 100000000 (the full invoice in msat) to both Mints and let Mint A and Mint B coordinate the 60/40 split directly over /v1/ws.>>
+--

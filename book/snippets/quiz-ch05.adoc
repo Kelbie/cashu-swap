@@ -1,0 +1,43 @@
+=== Review Questions
+
+Check your intuition before moving on (answers appear in <<appd_answer_key,Appendix D>>).
+
+[%unbreakable]
+--
+*1. When deriving a NUT-02 Keyset ID V2 (prefix 01) for a sat keyset with input_fee_ppk = 0 and final_expiry = null, which segments appear in the UTF-8 preimage hashed by SHA-256?*
+
+* <<ans-ch05-q1-A,A. Raw 33-byte binary pubkeys concatenated in ascending amount order, with no unit or metadata.>>
+* <<ans-ch05-q1-B,B. Amount-labelled lowercase pubkeys sorted numerically, followed by |unit:sat, |input_fee_ppk:0, and |final_expiry:0.>>
+* <<ans-ch05-q1-C,C. Amount-labelled lowercase pubkeys sorted numerically, followed by |unit:sat only (omitting both zero fee and null expiry).>>
+* <<ans-ch05-q1-D,D. Amount-labelled lowercase pubkeys sorted lexicographically by amount string, followed by |unit:sat and |active:true.>>
+--
+
+[%unbreakable]
+--
+*2. A wallet spends 4 proofs from a sat keyset with input_fee_ppk = 250. What is the exact NUT-02 input fee, and what happens to the fee if the wallet adds a 5th proof from that same keyset?*
+
+* <<ans-ch05-q2-A,A. 1 sat for 4 proofs, and 2 sats for 5 proofs.>>
+* <<ans-ch05-q2-B,B. 1 sat for 4 proofs, and still 1 sat for 5 proofs because fees round down.>>
+* <<ans-ch05-q2-C,C. 4 sats for 4 proofs, and 5 sats for 5 proofs because each proof rounds up individually.>>
+* <<ans-ch05-q2-D,D. 0 sats for 4 proofs, and 1 sat for 5 proofs because fees only apply strictly above 1000 ppk.>>
+--
+
+[%unbreakable]
+--
+*3. A Mint operator rotates keyset K-old by setting active = false while a wallet's NUT-08 melt request referencing K-old for change outputs has already been accepted (inputs marked PENDING). Under NUT-02, what must the Mint do when the melt settles with positive change?*
+
+* <<ans-ch05-q3-A,A. Reject the in-flight change outputs with error 12002 because K-old is now inactive.>>
+* <<ans-ch05-q3-B,B. Still sign the accepted request's change outputs with K-old, while refusing any new output requests targeting K-old.>>
+* <<ans-ch05-q3-C,C. Immediately purge K-old's spent-proof table so holders can no longer redeem K-old proofs.>>
+* <<ans-ch05-q3-D,D. Re-sign the outputs silently using K-new's private keys without changing the BlindedMessage keyset ID.>>
+--
+
+[%unbreakable]
+--
+*4. A wallet receives a compact token carrying a 16-character short keyset ID (s_id) that matches two different cached V2 keysets from the same Mint. What must the wallet do?*
+
+* <<ans-ch05-q4-A,A. Pick the newer active keyset automatically and proceed with the swap.>>
+* <<ans-ch05-q4-B,B. Send the 16-character short ID directly to GET /v1/keys/{id} and let the Mint disambiguate it.>>
+* <<ans-ch05-q4-C,C. Fail parsing with an error because ambiguous short keyset IDs cannot be resolved safely.>>
+* <<ans-ch05-q4-D,D. Try unblinding or verifying against both keysets in turn until one succeeds.>>
+--

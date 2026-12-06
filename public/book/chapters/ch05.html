@@ -1,0 +1,1577 @@
+<div class="sect1">
+<h2 id="ch05_keysets_and_mints">Keysets, Denominations, Fees, and Mint Info</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p><a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">[ch04_blind_signatures]</a> built a blind-signing and DLEQ verification engine for a single denomination key.
+In practice, a Cashu Mint usually needs to issue many denominations (<code>1</code>, <code>2</code>, <code>4</code>, <code>8</code>, and so on), support one or more currencies (<code>sat</code>, <code>msat</code>, <code>usd</code>, <code>eur</code>), optionally charge per-input fees to pay for database storage, and periodically retire old keys without freezing users' existing ecash.</p>
+</div>
+<div class="paragraph">
+<p>Cashu solves these needs with one container: the <strong>keyset</strong>, defined in <code>NUT-01</code> (public key exchange) and <code>NUT-02</code> (keysets and fees), while the Mint itself is described by <code>NUT-06</code> (Mint information).
+By the end of this chapter, our minimal Rust Mint will serve Version 2 (V2) keysets and <code>NUT-06</code> metadata over HTTP, and our TypeScript Wallet will synchronize, cryptographically verify, and compute exact input fees against them.</p>
+</div>
+<div class="sect2">
+<h3 id="_anatomy_of_a_keyset_nut_01_and_nut_02">Anatomy of a Keyset (<code>NUT-01</code> and <code>NUT-02</code>)</h3>
+<div class="paragraph">
+<p>Think of a keyset as a Mint&#8217;s edition of banknotes for one currency.
+Just as a central bank prints a series of notes with distinct plates for each denomination—and can later retire that series while still honoring old notes at the counter—a Cashu Mint groups one compressed <code>secp256k1</code> signing key per denomination under a single <strong>Keyset ID</strong>.</p>
+</div>
+<div class="paragraph">
+<p>Here is a complete <code>GET /v1/keys</code> response containing one four-denomination keyset (with <code>final_expiry</code> set to a date in 2035):</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="json"><span class="p">{</span><span class="w">
+  </span><span class="nl">"keysets"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="w">
+    </span><span class="p">{</span><span class="w">
+      </span><span class="nl">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"015ba18a8adcd02e715a58358eb618da4a4b3791151a4bee5e968bb88406ccf76a"</span><span class="p">,</span><span class="w">
+      </span><span class="nl">"unit"</span><span class="p">:</span><span class="w"> </span><span class="s2">"sat"</span><span class="p">,</span><span class="w">
+      </span><span class="nl">"active"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span><span class="w">
+      </span><span class="nl">"input_fee_ppk"</span><span class="p">:</span><span class="w"> </span><span class="mi">100</span><span class="p">,</span><span class="w">
+      </span><span class="nl">"final_expiry"</span><span class="p">:</span><span class="w"> </span><span class="mi">2059210353</span><span class="p">,</span><span class="w">
+      </span><span class="nl">"keys"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w">
+        </span><span class="nl">"1"</span><span class="p">:</span><span class="w"> </span><span class="s2">"03a40f20667ed53513075dc51e715ff2046cad64eb68960632269ba7f0210e38bc"</span><span class="p">,</span><span class="w">
+        </span><span class="nl">"2"</span><span class="p">:</span><span class="w"> </span><span class="s2">"03fd4ce5a16b65576145949e6f99f445f8249fee17c606b688b504a849cdc452de"</span><span class="p">,</span><span class="w">
+        </span><span class="nl">"4"</span><span class="p">:</span><span class="w"> </span><span class="s2">"02648eccfa4c026960966276fa5a4cae46ce0fd432211a4f449bf84f13aa5f8303"</span><span class="p">,</span><span class="w">
+        </span><span class="nl">"8"</span><span class="p">:</span><span class="w"> </span><span class="s2">"02fdfd6796bfeac490cbee12f778f867f0a2c68f6508d17c649759ea0dc3547528"</span><span class="w">
+      </span><span class="p">}</span><span class="w">
+    </span><span class="p">}</span><span class="w">
+  </span><span class="p">]</span><span class="w">
+</span><span class="p">}</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>The first five fields are the keyset&#8217;s <strong>metadata</strong> (returned alone inside <code>{"keysets": [...]}</code> by <code>GET /v1/keysets</code>), and <code>keys</code> is its denomination map (included by <code>GET /v1/keys</code> and <code>GET /v1/keys/{keyset_id}</code>):</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><strong><code>id</code>:</strong> A deterministic hex fingerprint derived from the keyset&#8217;s public keys (and, in V2, its metadata). Every <code>BlindedMessage</code>, <code>BlindSignature</code>, and <code>Proof</code> carries this ID so both sides know which key signed it.</p>
+</li>
+<li>
+<p><strong><code>unit</code>:</strong> The currency&#8217;s <strong>minor unit</strong>—its smallest indivisible accounting unit. Examples include <code>sat</code> (preferred over <code>btc</code>, where <code>1</code> also means 1 satoshi), <code>msat</code> (1/1000 of a satoshi), <code>auth</code> (reserved for <code>NUT-22</code> blind authentication in <a href="/book/ch11#ch11_authentication_and_ops" data-book-nav="ch11">[ch11_authentication_and_ops]</a>), standard three-letter ISO 4217 fiat codes (<code>usd</code> counts US cents, so <code>amount: 100</code> means <code>$1.00</code>; <code>jpy</code> counts whole yen; <code>bhd</code> counts fils), and stablecoin codes such as <code>usdt</code>.</p>
+</li>
+<li>
+<p><strong><code>active</code>:</strong> A boolean indicating whether the Mint will sign <strong>new</strong> outputs on this keyset. Setting <code>active</code> to <code>false</code> stops new issuance while letting holders redeem existing proofs.</p>
+</li>
+<li>
+<p><strong><code>input_fee_ppk</code>:</strong> Optional integer fee charged per input proof in <strong>parts per thousand</strong> (<code>ppk</code>) of the minor unit. If omitted or <code>null</code>, it defaults to <code>0</code>.</p>
+</li>
+<li>
+<p><strong><code>final_expiry</code>:</strong> Optional Unix timestamp (seconds since January 1, 1970 UTC) after which the Mint is no longer obliged to redeem proofs from this keyset and may discard its spent-point records. Under <code>NUT-02</code>, omitting the field or setting it to <code>null</code> means the keyset does not expire (major libraries such as <code>cdk</code> and <code>cashu-ts</code> also normalize <code>0</code> as absent, though <code>nutshell</code> hashes <code>0</code> differently—always omit or send <code>null</code> on the wire).</p>
+</li>
+<li>
+<p><strong><code>keys</code>:</strong> A map from each decimal denomination string to its 33-byte compressed <code>secp256k1</code> public key (<code>02</code> or <code>03</code> prefix, 66 hex characters).</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>Wallets must reject malformed keys—including truncated 64-character hex strings, 65-byte uncompressed <code>04...</code> keys (both explicitly pinned as invalid in <code>tests/01-tests.md</code>), and correctly formatted 66-character <code>02</code>/<code>03</code> hex strings that do not correspond to a real point on <code>secp256k1</code>.</p>
+</div>
+<div class="admonitionblock note">
+<table>
+<tr>
+<td class="icon">
+<div class="title">Note</div>
+</td>
+<td class="content">
+<div class="title">Watch the 64th Denomination: 2<sup>63</sup> Overflows <code>i64</code> and Exceeds JS Safe Integers</div>
+<div class="paragraph">
+<p>A signed 64-bit integer (<code>i64</code>) spends 1 of its 64 bits on a sign bit, leaving a maximum value of <code>2^63 - 1</code>.
+A full 64-key power-of-two keyset runs from <code>1</code> (<code>2^0</code>) up to <code>9223372036854775808</code> (<code>2^63</code>), which is one greater than <code>i64::MAX</code> (<code>tests/01-tests.md</code>) and far above JavaScript&#8217;s <code>Number.MAX_SAFE_INTEGER</code> (<code>2^53 - 1</code>).
+Always parse and sort denominations with unsigned 64-bit integers (<code>u64</code> in Rust) or arbitrary-precision integers (<code>BigInt</code> in TypeScript).</p>
+</div>
+</td>
+</tr>
+</table>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_why_powers_of_two">Why Powers of Two?</h3>
+<div class="paragraph">
+<p>Recall from <a href="/book/ch02#ch02_how_cashu_works" data-book-nav="ch02">[ch02_how_cashu_works]</a> that Cashu decomposes amounts into binary powers of two: <code>13 = 8 + 4 + 1</code> (three proofs), and <code>255 = 128 + 64 + 32 + 16 + 8 + 4 + 2 + 1</code> (eight proofs).
+Binary denominations solve two competing pressures at once:</p>
+</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p><strong>Compact keysets:</strong> Just 64 signing keys cover every possible unsigned 64-bit amount, keeping <code>GET /v1/keys</code> small enough to fetch in one HTTP response.</p>
+</li>
+<li>
+<p><strong>Large anonymity sets:</strong> Because every proof of the same denomination uses the same Mint key <code>K</code> (<a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">[ch04_blind_signatures]</a> called this <code>A</code> in <code>NUT-12</code> DLEQ notation; from here on we write <code>K = k · G</code>), fewer denominations concentrate more users into each key&#8217;s crowd. If a Mint issued a key for every integer amount, a <code>137</code>-sat proof would stand out immediately.</p>
+</li>
+</ol>
+</div>
+<div class="paragraph">
+<p>A Mint does not need to publish all 64 powers of two; an educational or low-limit Mint might publish only <code>1</code> through <code>524288</code> (<code>2^0</code> through <code>2^19</code>).
+For power-of-two keysets, wallets decompose amounts by greedily picking the largest available denominations that fit (if a Mint ever publishes an arbitrary non-binary denomination set permitted by <code>NUT-01</code>, such as <code>{3, 4}</code>, wallets need general coin-change logic instead of greedy selection).</p>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_deriving_keyset_ids_v1_00_vs_v2_01">Deriving Keyset IDs: V1 (<code>00</code>) vs. V2 (<code>01</code>)</h3>
+<div class="paragraph">
+<p>A Keyset ID is not an arbitrary database label—it is a cryptographic fingerprint of the keyset itself.
+Under <code>NUT-02</code>, a wallet <strong>SHOULD</strong> recompute each keyset&#8217;s ID locally from the keys it receives and reject any mismatch or <strong>collision</strong> (two different keysets producing the same fingerprint).
+Cashu has used two hex Keyset ID versions, identified by their leading version byte.</p>
+</div>
+<div id="fig_v1_vs_v2_keyset_id" class="imageblock text-center">
+<div class="content">
+<img src="/book/images/ch05-v1-vs-v2-keyset-id.svg" alt="Keyset ID V1 vs V2 derivation and short ID prefix" width="100%">
+</div>
+<div class="title">Figure 1. Keyset ID V1 (00, deprecated) vs. Keyset ID V2 (01, current) and compact short IDs (s_id)</div>
+</div>
+<div class="sect3">
+<h4 id="_v1_0x00_deprecated_keys_only">V1 (<code>0x00</code>, Deprecated): Keys Only</h4>
+<div class="paragraph">
+<p>A V1 Keyset ID is 8 bytes (16 hex characters): the version byte <code>00</code> followed by the first 7 bytes (14 hex characters) of <code>SHA-256</code> over the <strong>raw 33-byte binary</strong> compressed public keys, sorted numerically ascending by amount (<code>1, 2, 4, 8</code>, never lexicographical string order where <code>"16"</code> would sort before <code>"2"</code>).
+Here, the <strong>preimage</strong> is the exact byte input fed into the hash, <code>||</code> means concatenating bytes end-to-end, and <code>[0..7]</code> takes the first 7 bytes of the hash digest:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="text">preimage_v1 = raw_33_bytes(K_1) || raw_33_bytes(K_2) || ... || raw_33_bytes(K_m)
+id_v1       = "00" || hex(SHA256(preimage_v1)[0..7])</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>On <code>NUT-02</code>'s four-key test vector (<code>1</code>, <code>2</code>, <code>4</code>, <code>8</code> from <code>tests/02-tests.md</code>), hashing those <code>4 × 33 = 132</code> raw bytes yields <code>00456a94ab4e1c46</code>.
+On the 64-key vector (<code>2^0</code> through <code>2^63</code>), hashing all <code>64 × 33 = 2,112</code> raw bytes yields <code>000f01df73ea149a</code>.</p>
+</div>
+<div class="paragraph">
+<p>V1 worked for early Cashu, but two weaknesses forced an upgrade in <code>NUT-02</code> Keyset ID V2<sup class="footnote">[<a id="_footnoteref_1" class="footnote" href="#_footnotedef_1" title="View footnote.">1</a>]</sup>:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><strong>Short-prefix collision risk:</strong> Keeping only 7 bytes (56 bits) of the hash leaves a weak collision bound. By the birthday paradox, an attacker needs only about <code>2^28</code> (roughly 268 million) candidate keysets—compared to an infeasible <code>2^128</code> for a full 32-byte (256-bit) digest—to craft two different keysets with the same V1 ID and serve different keysets to different users under one ID.</p>
+</li>
+<li>
+<p><strong>Uncommitted metadata:</strong> Because V1 hashes <strong>only</strong> raw public keys, it does not commit to denomination labels, <code>unit</code>, <code>input_fee_ppk</code>, or <code>final_expiry</code>. A Mint could alter a V1 keyset&#8217;s fee rate without changing its ID, and a wallet verifying the ID would never detect the change.</p>
+</li>
+</ul>
+</div>
+</div>
+<div class="sect3">
+<h4 id="_v2_0x01_current_keys_plus_metadata">V2 (<code>0x01</code>, Current): Keys Plus Metadata</h4>
+<div class="paragraph">
+<p>A V2 Keyset ID is 33 bytes (66 hex characters): the version byte <code>01</code> followed by the full 32-byte (64-hex-character) <code>SHA-256</code> digest of a <strong>UTF-8 text</strong> preimage.
+Notice the encoding switch from V1: V1 hashes raw binary pubkeys, whereas V2 hashes readable UTF-8 text built in exact order (<code>NUT-02</code>):</p>
+</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p>Sort all <code>(amount, pubkey)</code> entries by numeric amount ascending.</p>
+</li>
+<li>
+<p>Format each entry as <code>{amount}:{lowercase_pubkey_hex}</code> and join with <code>,</code>.</p>
+</li>
+<li>
+<p>Append <code>|unit:{lowercase_unit}</code> (lowercased so capitalization differences never invalidate an ID).</p>
+</li>
+<li>
+<p>If <code>input_fee_ppk</code> is non-zero, append <code>|input_fee_ppk:{n}</code>. If <code>input_fee_ppk</code> is <code>0</code>, <code>null</code>, or omitted, <strong>leave this segment out</strong>.</p>
+</li>
+<li>
+<p>If <code>final_expiry</code> is specified and non-zero, append <code>|final_expiry:{n}</code>. If omitted, <code>null</code>, or <code>0</code>, leave it out (matching the <code>NUT-02</code> reference code, <code>cdk</code>, and <code>cashu-ts</code>).</p>
+</li>
+<li>
+<p>Compute <code>SHA-256</code> of the UTF-8 bytes, hex-encode all 32 bytes in lowercase, and prepend <code>01</code>.</p>
+</li>
+</ol>
+</div>
+<div class="paragraph">
+<p>For the same four keys (<code>1, 2, 4, 8</code>) with <code>unit = "sat"</code>, <code>input_fee_ppk = 100</code>, and <code>final_expiry = 2059210353</code>, the preimage (pubkeys shortened) is:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="text">1:03a4...bc,2:03fd...de,4:0264...03,8:02fd...28|unit:sat|input_fee_ppk:100|final_expiry:2059210353</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Hashing that 326-byte UTF-8 string produces the official <code>tests/02-tests.md</code> V2 Vector 1:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="text">015ba18a8adcd02e715a58358eb618da4a4b3791151a4bee5e968bb88406ccf76a</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>To pin the omission rules, <code>tests/02-tests.md</code> includes two 64-key vectors with identical keys and <code>input_fee_ppk = 0</code>: Vector 2 sets <code>final_expiry = 2059210353</code> (<code>01ab6aa4...764f</code>), while Vector 3 omits <code>final_expiry</code> (<code>012fbb01...08f8</code>).</p>
+</div>
+<table class="tableblock frame-all grid-all stretch">
+<colgroup>
+<col style="width: 22.2222%;">
+<col style="width: 33.3333%;">
+<col style="width: 44.4445%;">
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">Property</th>
+<th class="tableblock halign-left valign-top">Keyset ID V1 (0x00, deprecated)</th>
+<th class="tableblock halign-left valign-top">Keyset ID V2 (0x01, current)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Total length</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">8 bytes (16 hex chars)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">33 bytes (66 hex chars)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Preimage format</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Raw 33-byte binary pubkeys concatenated in ascending amount order</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">UTF-8 text: <code>amt:hex,...|unit:...[|input_fee_ppk:...][|final_expiry:...]</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Hash digest kept</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">First 7 bytes of <code>SHA-256</code> (56 bits)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Full 32 bytes of <code>SHA-256</code> (256 bits)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Commits to amounts, unit, fee, expiry?</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">No (only raw pubkeys)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Yes (amounts, lowercased <code>unit</code>, and non-zero fee and expiry)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Compact form in tokens</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Full 8-byte ID</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Optional 8-byte short ID (<code>s_id</code>, first 16 hex chars)</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="sect3">
+<h4 id="_short_keyset_ids_s_id_and_future_curve_versions">Short Keyset IDs (<code>s_id</code>) and Future Curve Versions</h4>
+<div class="paragraph">
+<p>Because 33-byte IDs add overhead to compact offline tokens, <code>NUT-00</code> defines a <strong>short keyset ID</strong> (<code>s_id</code>) consisting of the first 8 bytes (16 hex characters, such as <code>015ba18a8adcd02e</code>).
+The Mint itself is unaware of <code>s_id</code> on standard endpoints—all Mint HTTP requests use the full keyset ID.
+When a wallet receives a token carrying a short ID, it must resolve <code>s_id</code> against the Mint&#8217;s known keysets and <strong>must fail parsing if two keysets share the same prefix</strong><sup class="footnote">[<a id="_footnoteref_2" class="footnote" href="#_footnotedef_2" title="View footnote.">2</a>]</sup>.</p>
+</div>
+<div class="paragraph">
+<p>Prefixing every ID with a version byte also future-proofs the protocol: implementations such as <code>cashu-ts</code> already reserve version byte <code>0x02</code> for experimental <code>BLS12-381</code> (an alternative elliptic curve used in Cashu&#8217;s experimental v3 protocol), covered in <a href="/book/ch12#ch12_v3_bls_and_transcripts" data-book-nav="ch12">[ch12_v3_bls_and_transcripts]</a> and <a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">[ch13_v3_nutroot_and_blinding]</a>, without disturbing <code>0x00</code> or <code>0x01</code> keysets.</p>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_input_fees_input_fee_ppk_and_exact_integer_arithmetic">Input Fees (<code>input_fee_ppk</code>) and Exact Integer Arithmetic</h3>
+<div class="paragraph">
+<p>Every time a user spends a proof, the Mint must record it as spent for as long as the keyset can be redeemed.
+In practice, Mints index spent proofs by their curve point <code>Y = hash_to_curve(x)</code> rather than raw <code>x</code>, so wallets can later check spent status without exposing the secret <code>x</code> (<a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">[ch06_tokens_and_swaps]</a>).
+Database growth therefore scales with the <strong>number of input proofs</strong>, not their total value: spending one <code>1,024</code>-sat proof adds one database row, whereas spending <code>1,024</code> one-sat proofs adds <code>1,024</code> rows.</p>
+</div>
+<div class="paragraph">
+<p>That is why <code>NUT-02</code> charges fees <strong>per input proof</strong> rather than as a percentage of amount<sup class="footnote">[<a id="_footnoteref_3" class="footnote" href="#_footnotedef_3" title="View footnote.">3</a>]</sup>.
+With <code>input_fee_ppk</code> measured in parts per thousand, <code>100 ppk</code> equals <code>0.1</code> sat per input proof and <code>1000 ppk</code> equals <code>1</code> sat per input proof.</p>
+</div>
+<div class="paragraph">
+<p>To compute the fee for a set of input proofs, look up each proof&#8217;s own keyset fee rate by <code>proof.id</code>, sum those rates, and round up <strong>once</strong> using exact integer division (<code>//</code> discards the remainder):</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="text">fees = (sum(input_fee_ppk) + 999) // 1000</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Adding <code>999</code> before integer division is standard <strong>integer ceiling division</strong>: any partial thousand—even <code>1 ppk</code>—gets nudged up to the next whole unit, while an exact multiple like <code>1000</code> becomes <code>1999</code> and stays at <code>1</code>.
+<code>NUT-02</code> marks floating-point <code>ceil(sum / 1000)</code> as "not recommended": summing per-proof decimal fractions such as <code>0.1</code> in binary floating point can drift just above a whole number so <code>ceil</code> adds an extra sat, and IEEE 754 doubles lose exact integer precision above <code>2^53</code>.</p>
+</div>
+<div class="paragraph">
+<p>Check the arithmetic on four concrete cases:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><strong>3 proofs at <code>100 ppk</code>:</strong> <code>(300 + 999) // 1000 = 1299 // 1000 = 1 sat</code>.</p>
+</li>
+<li>
+<p><strong>5 proofs at <code>200 ppk</code>:</strong> <code>(1000 + 999) // 1000 = 1999 // 1000 = 1 sat</code>.</p>
+</li>
+<li>
+<p><strong>6 proofs at <code>200 ppk</code>:</strong> <code>(1200 + 999) // 1000 = 2199 // 1000 = 2 sat</code>.</p>
+</li>
+<li>
+<p><strong>Mixed keysets (2 proofs at <code>100 ppk</code> + 1 proof at <code>250 ppk</code>):</strong> Sum first (<code>200 + 250 = 450 ppk</code>), then round up once: <code>(450 + 999) // 1000 = 1 sat</code>. Rounding each proof separately would wrongly charge <code>3</code> sats.</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>In every swap, the Mint enforces the exact balance equation:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="text">sum(inputs) - fees == sum(outputs)</code></pre>
+</div>
+</div>
+<div class="admonitionblock warning">
+<table>
+<tr>
+<td class="icon">
+<div class="title">Warning</div>
+</td>
+<td class="content">
+<div class="title">The Coin-Selection Threshold Trap</div>
+<div class="paragraph">
+<p>When a wallet selects proofs to pay an amount <strong>plus</strong> input fees, adding one extra proof to cover a 1-sat fee can push <code>sum(input_fee_ppk)</code> past the next <code>1000</code>-ppk multiple and raise the required fee by another sat—for example, at <code>200 ppk</code>, 5 proofs cost <code>1</code> sat, but adding a 6th proof pushes the fee to <code>2</code> sats.
+Real wallets hit this exact off-by-one bug in production<sup class="footnote">[<a id="_footnoteref_4" class="footnote" href="#_footnotedef_4" title="View footnote.">4</a>]</sup>.
+After adding each candidate proof, recompute <code>fee(selected)</code>; stop only when <code>sum(selected) &gt;= target + fee(selected)</code>.</p>
+</div>
+</td>
+</tr>
+</table>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_key_rotation_lifecycle_and_wallet_synchronization">Key Rotation, Lifecycle, and Wallet Synchronization</h3>
+<div class="paragraph">
+<p>Mints rotate keys periodically to limit the lifetime of online signing keys, change <code>input_fee_ppk</code>, or migrate from V1 to V2 keysets.
+Rotation follows a three-stage lifecycle:</p>
+</div>
+<div id="fig_keyset_lifecycle" class="imageblock text-center">
+<div class="content">
+<img src="/book/images/ch05-keyset-lifecycle.svg" alt="Keyset lifecycle from active to inactive to expired" width="100%">
+</div>
+<div class="title">Figure 2. Keyset lifecycle from active issuance through rotation, drain, and optional final expiry</div>
+</div>
+<div class="paragraph">
+<p>Four operational rules keep rotation safe for users:</p>
+</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p><strong>Always keep at least one active keyset:</strong> <code>NUT-02</code> requires a Mint to have at least one active keyset. A Mint may also run multiple active keysets simultaneously (for different units or fee tiers). As a wallet convention, <code>cashu-ts</code> selects active keysets by highest ID version first, then lowest <code>input_fee_ppk</code>, then latest <code>final_expiry</code> (preferring no expiry over a finite one); our PoC uses a simplified fee-first policy with the same expiry tie-break.</p>
+</li>
+<li>
+<p><strong>Drain inactive keysets gracefully:</strong> Wallets must only request new outputs on active keysets and should prioritize spending or swapping inactive proofs.</p>
+</li>
+<li>
+<p><strong>Honor accepted in-flight outputs:</strong> Once a Mint validates and accepts an output-bearing request—recording its inputs as <code>PENDING</code>/<code>SPENT</code> or incrementing <code>amount_issued</code> on the mint quote—those outputs stay bound to that keyset, even if the operator flips <code>active</code> to <code>false</code> before signing completes<sup class="footnote">[<a id="_footnoteref_5" class="footnote" href="#_footnotedef_5" title="View footnote.">5</a>]</sup>.</p>
+</li>
+<li>
+<p><strong>Filter expired keysets on both sides:</strong> Mints should reject past-dated <code>final_expiry</code> values on rotation and reject expired keysets during verification (error code <code>12003</code>), while wallets should exclude expired keysets from coin selection<sup class="footnote">[<a id="_footnoteref_6" class="footnote" href="#_footnotedef_6" title="View footnote.">6</a>]</sup>.</p>
+</li>
+</ol>
+</div>
+<div class="sect3">
+<h4 id="_the_three_key_endpoints_and_wallet_sync_flow">The Three Key Endpoints and Wallet Sync Flow</h4>
+<div class="paragraph">
+<p><code>NUT-01</code> and <code>NUT-02</code> split key discovery across three HTTP routes so wallets can poll cheaply without re-downloading every keyset&#8217;s full key map:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><strong><code>GET /v1/keys</code> (<code>NUT-01</code>):</strong> Returns <strong>only active</strong> keysets, including their full <code>keys</code> maps.</p>
+</li>
+<li>
+<p><strong><code>GET /v1/keysets</code> (<code>NUT-02</code>):</strong> Returns <strong>all</strong> keysets (active <strong>and</strong> inactive) with metadata only—no <code>keys</code> field.</p>
+</li>
+<li>
+<p><strong><code>GET /v1/keys/{keyset_id}</code> (<code>NUT-02</code>):</strong> Returns the full <code>keys</code> map for one specific active or inactive keyset (by full ID; unknown IDs return error code <code>12001</code>).</p>
+</li>
+</ul>
+</div>
+<div id="fig_wallet_sync" class="imageblock text-center">
+<div class="content">
+<img src="/book/images/ch05-wallet-sync-flow.svg" alt="Wallet discovery and KeyChain sync sequence" width="100%">
+</div>
+<div class="title">Figure 3. Wallet discovery and KeyChain synchronization sequence across NUT-06, NUT-02, and NUT-01</div>
+</div>
+<div class="paragraph">
+<p>Local verification protects <code>V2</code>'s metadata commitment across polls: while <code>active</code> is outside the commitment and may legitimately flip between <code>true</code> and <code>false</code>, any change to the normalized <code>unit</code>, <code>input_fee_ppk</code>, or <code>final_expiry</code> under a known V2 ID is tampering and must be rejected (for deprecated V1 keysets, metadata is uncommitted, so wallets should warn the user or refuse unexpected fee jumps).
+Rejecting duplicate IDs (after canonicalizing hex case) prevents a Mint from advertising two conflicting rows under one ID, and staging all updates before publishing ensures a failed fetch or verification never leaves the wallet with half-updated state or "ghost" active keysets<sup class="footnote">[<a id="_footnoteref_7" class="footnote" href="#_footnotedef_7" title="View footnote.">7</a>]</sup>.</p>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_mint_information_and_capabilities_nut_06_get_v1info">Mint Information and Capabilities (<code>NUT-06</code>: <code>GET /v1/info</code>)</h3>
+<div class="paragraph">
+<p>Before a wallet interacts with an unfamiliar Mint, it calls <code>GET /v1/info</code> (<code>NUT-06</code>) to learn who runs the Mint, what limits it enforces, and which optional NUTs it supports.
+Here is an illustrative response from our PoC Mint at this stage of the book:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="json"><span class="p">{</span><span class="w">
+  </span><span class="nl">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"mastering-cashu-mint"</span><span class="p">,</span><span class="w">
+  </span><span class="nl">"pubkey"</span><span class="p">:</span><span class="w"> </span><span class="s2">"0377c366f4fd1e0bd2e72dd0536677d594c0b137628bf8bc68be5a8a3d77143db9"</span><span class="p">,</span><span class="w">
+  </span><span class="nl">"version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"mastering-cashu/0.1.0"</span><span class="p">,</span><span class="w">
+  </span><span class="nl">"description"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Minimal educational Cashu Mint from Mastering Cashu"</span><span class="p">,</span><span class="w">
+  </span><span class="nl">"motd"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Educational PoC Mint — do not store real value."</span><span class="p">,</span><span class="w">
+  </span><span class="nl">"time"</span><span class="p">:</span><span class="w"> </span><span class="mi">1725304480</span><span class="p">,</span><span class="w">
+  </span><span class="nl">"max_array_length"</span><span class="p">:</span><span class="w"> </span><span class="mi">1000</span><span class="p">,</span><span class="w">
+  </span><span class="nl">"nuts"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w">
+    </span><span class="nl">"4"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nl">"methods"</span><span class="p">:</span><span class="w"> </span><span class="p">[],</span><span class="w"> </span><span class="nl">"disabled"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="w"> </span><span class="p">},</span><span class="w">
+    </span><span class="nl">"5"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nl">"methods"</span><span class="p">:</span><span class="w"> </span><span class="p">[],</span><span class="w"> </span><span class="nl">"disabled"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="w"> </span><span class="p">},</span><span class="w">
+    </span><span class="nl">"7"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nl">"supported"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="w"> </span><span class="p">},</span><span class="w">
+    </span><span class="nl">"12"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nl">"supported"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="w"> </span><span class="p">}</span><span class="w">
+  </span><span class="p">}</span><span class="w">
+</span><span class="p">}</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Every top-level field is optional in <code>NUT-06</code> (though in practice <code>cdk</code> and <code>cashu-ts</code> both require <code>nuts</code> when parsing <code>/v1/info</code>, while <code>nutshell</code> defaults a missing <code>nuts</code> field to <code>None</code>—always include <code>"nuts": {}</code> even on a minimal Mint). Five fields deserve special care:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><strong><code>pubkey</code>:</strong> A static <code>secp256k1</code> public key acting as the Mint&#8217;s durable identity anchor. Once a wallet already trusts a Mint&#8217;s <code>pubkey</code>, it can recognize that operator across URL or Tor <code>.onion</code> migrations. An unsigned <code>/v1/info</code> response alone does not authenticate a new endpoint, however, because anyone can copy another Mint&#8217;s <code>pubkey</code> into a fake <code>/v1/info</code> response without proving they hold the matching private key<sup class="footnote">[<a id="_footnoteref_8" class="footnote" href="#_footnotedef_8" title="View footnote.">8</a>]</sup>.</p>
+</li>
+<li>
+<p><strong><code>motd</code> (Message of the Day):</strong> Operator announcements (such as scheduled maintenance or keyset sunset notices) that wallets display to the user.</p>
+</li>
+<li>
+<p><strong><code>time</code>:</strong> The Mint&#8217;s current Unix timestamp in seconds. Wallets should compare this against their local clock when using time-locked spending conditions (<a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">[ch09_spending_conditions]</a>), because a skewed or cached Mint clock can open or close locktime paths unexpectedly<sup class="footnote">[<a id="_footnoteref_9" class="footnote" href="#_footnotedef_9" title="View footnote.">9</a>]</sup>.</p>
+</li>
+<li>
+<p><strong><code>max_array_length</code>:</strong> The maximum number of elements the Mint accepts in any request array (<code>inputs</code>, <code>outputs</code>, or spent-point lists <code>Ys</code>). Wallets should stay within this bound (splitting large swaps into independent batches is possible, though each batch rounds fees separately and loses single-swap atomicity).</p>
+</li>
+<li>
+<p><strong><code>nuts</code>:</strong> The capability map. <code>NUT-04</code> (minting) and <code>NUT-05</code> (melting) advertise supported payment <code>methods</code> (such as <code>bolt11</code> Lightning Network invoices), currency <code>unit</code>s, amount bounds, and a <code>disabled</code> kill switch; boolean NUTs such as <code>7</code> (token state check) and <code>12</code> (DLEQ proofs) declare <code>{"supported": true}</code> or <code>false</code>.</p>
+</li>
+</ul>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_contributor_map_where_keysets_and_mint_info_live">Contributor Map: Where Keysets and Mint Info Live</h3>
+<div class="paragraph">
+<p>Use this map to jump directly to the production implementations of <code>NUT-01</code>, <code>NUT-02</code>, and <code>NUT-06</code>:</p>
+</div>
+<table class="tableblock frame-all grid-all stretch">
+<colgroup>
+<col style="width: 18.1818%;">
+<col style="width: 27.2727%;">
+<col style="width: 27.2727%;">
+<col style="width: 27.2728%;">
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">Component</th>
+<th class="tableblock halign-left valign-top">cdk (Rust)</th>
+<th class="tableblock halign-left valign-top">cashu-ts (TypeScript)</th>
+<th class="tableblock halign-left valign-top">nutshell (Python)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">V1 / V2 ID derivation &amp; <code>s_id</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>crates/cashu/src/</code><br>
+<code>nuts/nut02.rs</code> (<code>Id::v1_from_keys</code>, <code>Id::v2_from_data</code>, <code>ShortKeysetId</code>)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/utils/core.ts</code> (<code>deriveKeysetId</code>, <code>mapShortKeysetIds</code>)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>cashu/core/crypto/</code><br>
+<code>keys.py</code> (<code>derive_keyset_id</code>, <code>derive_keyset_id_v2</code>)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Keyset models &amp; wallet cache</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>crates/cdk/src/</code><br>
+<code>wallet/keysets.rs</code>,<br>
+<code>wallet/</code><br>
+<code>mint_metadata_cache.rs</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/wallet/</code><br>
+<code>Keyset.ts</code>,<br>
+<code>src/wallet/</code><br>
+<code>KeyChain.ts</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>cashu/core/base.py</code>,<br>
+<code>cashu/wallet/</code><br>
+<code>keyset_manager.py</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Fee calculation</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>crates/cdk/src/</code><br>
+<code>fees.rs</code> (<code>calculate_fee</code>)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/wallet/Wallet.ts</code> (<code>getFeesForProofs</code>)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>cashu/mint/</code><br>
+<code>verification.py</code>,<br>
+<code>cashu/wallet/</code><br>
+<code>transactions.py</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Mint HTTP routes (<code>/v1/info</code>, <code>/v1/keys*</code>)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>crates/cdk-axum/src/</code><br>
+<code>router_handlers.rs</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/mint/Mint.ts</code> (HTTP client)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>cashu/mint/router.py</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-06</code> <code>MintInfo</code> types</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>crates/cashu/src/</code><br>
+<code>nuts/nut06.rs</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/model/</code><br>
+<code>MintInfo.ts</code>,<br>
+<code>src/model/types/</code><br>
+<code>NUT06.ts</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>cashu/core/models/</code><br>
+<code>info.py</code>,<br>
+<code>cashu/core/</code><br>
+<code>mint_info.py</code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="sect2">
+<h3 id="_minimal_proof_of_concept_discovery_key_exchange_and_fees">Minimal Proof-of-Concept: Discovery, Key Exchange, and Fees</h3>
+<div class="paragraph">
+<p>We now extend both PoCs with this chapter&#8217;s milestone: Mint discovery (<code>GET /v1/info</code>), keyset exchange (<code>GET /v1/keys</code>, <code>GET /v1/keysets</code>, <code>GET /v1/keys/{keyset_id}</code>), V1/V2 ID verification, short-ID resolution, and exact integer fee calculation.
+Our Mint&#8217;s <code>/v1/info</code> accurately reports <code>NUT-04</code>/<code>05</code> disabled and <code>NUT-07</code>/<code>12</code> unsupported over HTTP until we wire up the first client-facing signing and state-check routes in <a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">[ch06_tokens_and_swaps]</a> and <a href="/book/ch07#ch07_minting_and_melting" data-book-nav="ch07">[ch07_minting_and_melting]</a>.</p>
+</div>
+<div class="sect3">
+<h4 id="_rust_mint_srckeyset_rs_srclib_rs_and_srchttp_rs">Rust Mint: <code>src/keyset.rs</code>, <code>src/lib.rs</code>, and <code>src/http.rs</code></h4>
+<div class="paragraph">
+<p><code>src/keyset.rs</code> implements real <code>secp256k1</code> denomination key generation, <code>NUT-02</code> V1 and V2 ID derivation, checked <code>u128</code> ceiling fee arithmetic, and deterministic <code>NUT-01</code>/<code>NUT-02</code> JSON serialization.
+Notice that storing keys in a <code>BTreeMap&lt;u64, PublicKey&gt;</code> guarantees ascending numeric order automatically, including the 64th denomination <code>2^63</code> (<code>9223372036854775808</code>).</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="rust"><span class="k">use</span> <span class="nn">std</span><span class="p">::</span><span class="nn">collections</span><span class="p">::</span><span class="n">BTreeMap</span><span class="p">;</span>
+
+<span class="k">use</span> <span class="nn">secp256k1</span><span class="p">::{</span><span class="n">PublicKey</span><span class="p">,</span> <span class="n">Secp256k1</span><span class="p">,</span> <span class="n">SecretKey</span><span class="p">};</span>
+<span class="k">use</span> <span class="nn">sha2</span><span class="p">::{</span><span class="n">Digest</span><span class="p">,</span> <span class="n">Sha256</span><span class="p">};</span>
+
+<span class="k">use</span> <span class="k">crate</span><span class="p">::</span><span class="nn">http</span><span class="p">::</span><span class="n">json_escape</span><span class="p">;</span>
+
+<span class="nd">#[derive(Debug,</span> <span class="nd">Clone,</span> <span class="nd">PartialEq,</span> <span class="nd">Eq)]</span>
+<span class="k">pub</span> <span class="k">enum</span> <span class="n">KeysetError</span> <span class="p">{</span>
+    <span class="nf">UnknownKeyset</span><span class="p">(</span><span class="nb">String</span><span class="p">),</span>
+    <span class="n">FeeOverflow</span><span class="p">,</span>
+<span class="p">}</span>
+
+<span class="cd">/// Derive a deprecated NUT-02 V1 keyset ID (`00` + first 7 bytes of SHA-256</span>
+<span class="cd">/// over concatenated raw 33-byte compressed public keys in ascending amount order).</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">derive_keyset_id_v1</span><span class="p">(</span><span class="n">keys</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">BTreeMap</span><span class="o">&lt;</span><span class="nb">u64</span><span class="p">,</span> <span class="n">PublicKey</span><span class="o">&gt;</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">String</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">hasher</span> <span class="o">=</span> <span class="nn">Sha256</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="k">for</span> <span class="n">pubkey</span> <span class="k">in</span> <span class="n">keys</span><span class="nf">.values</span><span class="p">()</span> <span class="p">{</span>
+        <span class="n">hasher</span><span class="nf">.update</span><span class="p">(</span><span class="n">pubkey</span><span class="nf">.serialize</span><span class="p">());</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="n">digest</span> <span class="o">=</span> <span class="n">hasher</span><span class="nf">.finalize</span><span class="p">();</span>
+    <span class="nd">format!</span><span class="p">(</span><span class="s">"00{}"</span><span class="p">,</span> <span class="nn">hex</span><span class="p">::</span><span class="nf">encode</span><span class="p">(</span><span class="o">&amp;</span><span class="n">digest</span><span class="p">[</span><span class="o">..</span><span class="mi">7</span><span class="p">]))</span>
+<span class="p">}</span>
+
+<span class="cd">/// Derive a NUT-02 V2 keyset ID (`01` + full 32-byte SHA-256 over the UTF-8</span>
+<span class="cd">/// metadata preimage). Omits `input_fee_ppk` when 0 and `final_expiry` when None/0.</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">derive_keyset_id_v2</span><span class="p">(</span>
+    <span class="n">keys</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">BTreeMap</span><span class="o">&lt;</span><span class="nb">u64</span><span class="p">,</span> <span class="n">PublicKey</span><span class="o">&gt;</span><span class="p">,</span>
+    <span class="n">unit</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">,</span>
+    <span class="n">input_fee_ppk</span><span class="p">:</span> <span class="nb">u64</span><span class="p">,</span>
+    <span class="n">final_expiry</span><span class="p">:</span> <span class="nb">Option</span><span class="o">&lt;</span><span class="nb">u64</span><span class="o">&gt;</span><span class="p">,</span>
+<span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">String</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">preimage</span> <span class="o">=</span> <span class="nn">String</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="k">for</span> <span class="p">(</span><span class="n">idx</span><span class="p">,</span> <span class="p">(</span><span class="n">amount</span><span class="p">,</span> <span class="n">pubkey</span><span class="p">))</span> <span class="k">in</span> <span class="n">keys</span><span class="nf">.iter</span><span class="p">()</span><span class="nf">.enumerate</span><span class="p">()</span> <span class="p">{</span>
+        <span class="k">if</span> <span class="n">idx</span> <span class="o">&gt;</span> <span class="mi">0</span> <span class="p">{</span>
+            <span class="n">preimage</span><span class="nf">.push</span><span class="p">(</span><span class="sc">','</span><span class="p">);</span>
+        <span class="p">}</span>
+        <span class="n">preimage</span><span class="nf">.push_str</span><span class="p">(</span><span class="o">&amp;</span><span class="n">amount</span><span class="nf">.to_string</span><span class="p">());</span>
+        <span class="n">preimage</span><span class="nf">.push</span><span class="p">(</span><span class="sc">':'</span><span class="p">);</span>
+        <span class="n">preimage</span><span class="nf">.push_str</span><span class="p">(</span><span class="o">&amp;</span><span class="nn">hex</span><span class="p">::</span><span class="nf">encode</span><span class="p">(</span><span class="n">pubkey</span><span class="nf">.serialize</span><span class="p">()));</span>
+    <span class="p">}</span>
+    <span class="n">preimage</span><span class="nf">.push_str</span><span class="p">(</span><span class="s">"|unit:"</span><span class="p">);</span>
+    <span class="n">preimage</span><span class="nf">.push_str</span><span class="p">(</span><span class="o">&amp;</span><span class="n">unit</span><span class="nf">.to_ascii_lowercase</span><span class="p">());</span>
+    <span class="k">if</span> <span class="n">input_fee_ppk</span> <span class="o">&gt;</span> <span class="mi">0</span> <span class="p">{</span>
+        <span class="n">preimage</span><span class="nf">.push_str</span><span class="p">(</span><span class="s">"|input_fee_ppk:"</span><span class="p">);</span>
+        <span class="n">preimage</span><span class="nf">.push_str</span><span class="p">(</span><span class="o">&amp;</span><span class="n">input_fee_ppk</span><span class="nf">.to_string</span><span class="p">());</span>
+    <span class="p">}</span>
+    <span class="k">if</span> <span class="k">let</span> <span class="nf">Some</span><span class="p">(</span><span class="n">expiry</span><span class="p">)</span> <span class="o">=</span> <span class="n">final_expiry</span><span class="nf">.filter</span><span class="p">(|</span><span class="o">&amp;</span><span class="n">e</span><span class="p">|</span> <span class="n">e</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span> <span class="p">{</span>
+        <span class="n">preimage</span><span class="nf">.push_str</span><span class="p">(</span><span class="s">"|final_expiry:"</span><span class="p">);</span>
+        <span class="n">preimage</span><span class="nf">.push_str</span><span class="p">(</span><span class="o">&amp;</span><span class="n">expiry</span><span class="nf">.to_string</span><span class="p">());</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="n">digest</span> <span class="o">=</span> <span class="nn">Sha256</span><span class="p">::</span><span class="nf">digest</span><span class="p">(</span><span class="n">preimage</span><span class="nf">.as_bytes</span><span class="p">());</span>
+    <span class="nd">format!</span><span class="p">(</span><span class="s">"01{}"</span><span class="p">,</span> <span class="nn">hex</span><span class="p">::</span><span class="nf">encode</span><span class="p">(</span><span class="n">digest</span><span class="p">))</span>
+<span class="p">}</span>
+
+<span class="cd">/// Exact integer input fee formula from NUT-02: `(sum(input_fee_ppk) + 999) / 1000`.</span>
+<span class="cd">/// Accumulates in `u128` so valid `u64` rates never overflow.</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">calculate_input_fee</span><span class="p">(</span>
+    <span class="n">input_keyset_ids</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="o">&amp;</span><span class="nb">str</span><span class="p">],</span>
+    <span class="n">fee_lookup</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">BTreeMap</span><span class="o">&lt;</span><span class="nb">String</span><span class="p">,</span> <span class="nb">u64</span><span class="o">&gt;</span><span class="p">,</span>
+<span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="nb">u64</span><span class="p">,</span> <span class="n">KeysetError</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">sum_ppk</span><span class="p">:</span> <span class="nb">u128</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span>
+    <span class="k">for</span> <span class="o">&amp;</span><span class="n">id</span> <span class="k">in</span> <span class="n">input_keyset_ids</span> <span class="p">{</span>
+        <span class="k">let</span> <span class="n">ppk</span> <span class="o">=</span> <span class="n">fee_lookup</span>
+            <span class="nf">.get</span><span class="p">(</span><span class="n">id</span><span class="p">)</span>
+            <span class="nf">.copied</span><span class="p">()</span>
+            <span class="nf">.ok_or_else</span><span class="p">(||</span> <span class="nn">KeysetError</span><span class="p">::</span><span class="nf">UnknownKeyset</span><span class="p">(</span><span class="n">id</span><span class="nf">.to_string</span><span class="p">()))</span><span class="o">?</span><span class="p">;</span>
+        <span class="n">sum_ppk</span> <span class="o">=</span> <span class="n">sum_ppk</span>
+            <span class="nf">.checked_add</span><span class="p">(</span><span class="nn">u128</span><span class="p">::</span><span class="nf">from</span><span class="p">(</span><span class="n">ppk</span><span class="p">))</span>
+            <span class="nf">.ok_or</span><span class="p">(</span><span class="nn">KeysetError</span><span class="p">::</span><span class="n">FeeOverflow</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="p">}</span>
+    <span class="k">if</span> <span class="n">sum_ppk</span> <span class="o">==</span> <span class="mi">0</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Ok</span><span class="p">(</span><span class="mi">0</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="n">fee</span> <span class="o">=</span> <span class="n">sum_ppk</span>
+        <span class="nf">.checked_add</span><span class="p">(</span><span class="mi">999</span><span class="p">)</span>
+        <span class="nf">.map</span><span class="p">(|</span><span class="n">v</span><span class="p">|</span> <span class="n">v</span> <span class="o">/</span> <span class="mi">1000</span><span class="p">)</span>
+        <span class="nf">.ok_or</span><span class="p">(</span><span class="nn">KeysetError</span><span class="p">::</span><span class="n">FeeOverflow</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="nn">u64</span><span class="p">::</span><span class="nf">try_from</span><span class="p">(</span><span class="n">fee</span><span class="p">)</span><span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">KeysetError</span><span class="p">::</span><span class="n">FeeOverflow</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="cd">/// A Mint keyset holding private signing keys and derived compressed public keys.</span>
+<span class="nd">#[derive(Debug,</span> <span class="nd">Clone)]</span>
+<span class="k">pub</span> <span class="k">struct</span> <span class="n">MintKeyset</span> <span class="p">{</span>
+    <span class="k">pub</span> <span class="n">id</span><span class="p">:</span> <span class="nb">String</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">unit</span><span class="p">:</span> <span class="nb">String</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">active</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">input_fee_ppk</span><span class="p">:</span> <span class="nb">u64</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">final_expiry</span><span class="p">:</span> <span class="nb">Option</span><span class="o">&lt;</span><span class="nb">u64</span><span class="o">&gt;</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">private_keys</span><span class="p">:</span> <span class="n">BTreeMap</span><span class="o">&lt;</span><span class="nb">u64</span><span class="p">,</span> <span class="n">SecretKey</span><span class="o">&gt;</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">public_keys</span><span class="p">:</span> <span class="n">BTreeMap</span><span class="o">&lt;</span><span class="nb">u64</span><span class="p">,</span> <span class="n">PublicKey</span><span class="o">&gt;</span><span class="p">,</span>
+<span class="p">}</span>
+
+<span class="k">impl</span> <span class="n">MintKeyset</span> <span class="p">{</span>
+    <span class="cd">/// Deterministically derive a power-of-two keyset (`2^0..2^(max_order-1)`)</span>
+    <span class="cd">/// from a seed slice and compute its canonical V2 keyset ID.</span>
+    <span class="k">pub</span> <span class="k">fn</span> <span class="nf">generate</span><span class="p">(</span>
+        <span class="n">seed</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">],</span>
+        <span class="n">unit</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">,</span>
+        <span class="n">max_order</span><span class="p">:</span> <span class="nb">u32</span><span class="p">,</span>
+        <span class="n">input_fee_ppk</span><span class="p">:</span> <span class="nb">u64</span><span class="p">,</span>
+        <span class="n">final_expiry</span><span class="p">:</span> <span class="nb">Option</span><span class="o">&lt;</span><span class="nb">u64</span><span class="o">&gt;</span><span class="p">,</span>
+    <span class="p">)</span> <span class="k">-&gt;</span> <span class="k">Self</span> <span class="p">{</span>
+        <span class="nd">assert!</span><span class="p">((</span><span class="mi">1</span><span class="o">..=</span><span class="mi">64</span><span class="p">)</span><span class="nf">.contains</span><span class="p">(</span><span class="o">&amp;</span><span class="n">max_order</span><span class="p">),</span> <span class="s">"max_order must be in 1..=64"</span><span class="p">);</span>
+        <span class="k">let</span> <span class="n">secp</span> <span class="o">=</span> <span class="nn">Secp256k1</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+        <span class="k">let</span> <span class="n">unit_lc</span> <span class="o">=</span> <span class="n">unit</span><span class="nf">.to_ascii_lowercase</span><span class="p">();</span>
+        <span class="k">let</span> <span class="n">norm_expiry</span> <span class="o">=</span> <span class="n">final_expiry</span><span class="nf">.filter</span><span class="p">(|</span><span class="o">&amp;</span><span class="n">e</span><span class="p">|</span> <span class="n">e</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">);</span>
+        <span class="k">let</span> <span class="k">mut</span> <span class="n">private_keys</span> <span class="o">=</span> <span class="nn">BTreeMap</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+        <span class="k">let</span> <span class="k">mut</span> <span class="n">public_keys</span> <span class="o">=</span> <span class="nn">BTreeMap</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+
+        <span class="k">for</span> <span class="n">bit</span> <span class="k">in</span> <span class="mi">0</span><span class="o">..</span><span class="n">max_order</span> <span class="p">{</span>
+            <span class="k">let</span> <span class="n">amount</span> <span class="o">=</span> <span class="mi">1u64</span> <span class="o">&lt;&lt;</span> <span class="n">bit</span><span class="p">;</span>
+            <span class="k">let</span> <span class="k">mut</span> <span class="n">ctr</span><span class="p">:</span> <span class="nb">u32</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span>
+            <span class="k">let</span> <span class="n">sk</span> <span class="o">=</span> <span class="k">loop</span> <span class="p">{</span>
+                <span class="k">let</span> <span class="k">mut</span> <span class="n">h</span> <span class="o">=</span> <span class="nn">Sha256</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+                <span class="n">h</span><span class="nf">.update</span><span class="p">(</span><span class="n">seed</span><span class="p">);</span>
+                <span class="n">h</span><span class="nf">.update</span><span class="p">(</span><span class="s">b"|"</span><span class="p">);</span>
+                <span class="n">h</span><span class="nf">.update</span><span class="p">(</span><span class="n">unit_lc</span><span class="nf">.as_bytes</span><span class="p">());</span>
+                <span class="n">h</span><span class="nf">.update</span><span class="p">(</span><span class="s">b"|"</span><span class="p">);</span>
+                <span class="n">h</span><span class="nf">.update</span><span class="p">(</span><span class="n">amount</span><span class="nf">.to_be_bytes</span><span class="p">());</span>
+                <span class="n">h</span><span class="nf">.update</span><span class="p">(</span><span class="n">ctr</span><span class="nf">.to_be_bytes</span><span class="p">());</span>
+                <span class="k">let</span> <span class="n">digest</span> <span class="o">=</span> <span class="n">h</span><span class="nf">.finalize</span><span class="p">();</span>
+                <span class="k">if</span> <span class="k">let</span> <span class="nf">Ok</span><span class="p">(</span><span class="n">key</span><span class="p">)</span> <span class="o">=</span> <span class="nn">SecretKey</span><span class="p">::</span><span class="nf">from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="n">digest</span><span class="p">)</span> <span class="p">{</span>
+                    <span class="k">break</span> <span class="n">key</span><span class="p">;</span>
+                <span class="p">}</span>
+                <span class="n">ctr</span> <span class="o">=</span> <span class="n">ctr</span><span class="nf">.checked_add</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span><span class="nf">.expect</span><span class="p">(</span><span class="s">"key derivation counter overflow"</span><span class="p">);</span>
+            <span class="p">};</span>
+            <span class="k">let</span> <span class="n">pk</span> <span class="o">=</span> <span class="nn">PublicKey</span><span class="p">::</span><span class="nf">from_secret_key</span><span class="p">(</span><span class="o">&amp;</span><span class="n">secp</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">sk</span><span class="p">);</span>
+            <span class="n">private_keys</span><span class="nf">.insert</span><span class="p">(</span><span class="n">amount</span><span class="p">,</span> <span class="n">sk</span><span class="p">);</span>
+            <span class="n">public_keys</span><span class="nf">.insert</span><span class="p">(</span><span class="n">amount</span><span class="p">,</span> <span class="n">pk</span><span class="p">);</span>
+        <span class="p">}</span>
+
+        <span class="k">let</span> <span class="n">id</span> <span class="o">=</span> <span class="nf">derive_keyset_id_v2</span><span class="p">(</span><span class="o">&amp;</span><span class="n">public_keys</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">unit_lc</span><span class="p">,</span> <span class="n">input_fee_ppk</span><span class="p">,</span> <span class="n">norm_expiry</span><span class="p">);</span>
+        <span class="k">Self</span> <span class="p">{</span>
+            <span class="n">id</span><span class="p">,</span>
+            <span class="n">unit</span><span class="p">:</span> <span class="n">unit_lc</span><span class="p">,</span>
+            <span class="n">active</span><span class="p">:</span> <span class="k">true</span><span class="p">,</span>
+            <span class="n">input_fee_ppk</span><span class="p">,</span>
+            <span class="n">final_expiry</span><span class="p">:</span> <span class="n">norm_expiry</span><span class="p">,</span>
+            <span class="n">private_keys</span><span class="p">,</span>
+            <span class="n">public_keys</span><span class="p">,</span>
+        <span class="p">}</span>
+    <span class="p">}</span>
+
+    <span class="k">pub</span> <span class="k">fn</span> <span class="nf">is_expired</span><span class="p">(</span><span class="o">&amp;</span><span class="k">self</span><span class="p">,</span> <span class="n">now_unix</span><span class="p">:</span> <span class="nb">u64</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">bool</span> <span class="p">{</span>
+        <span class="k">self</span><span class="py">.final_expiry</span><span class="nf">.map</span><span class="p">(|</span><span class="n">exp</span><span class="p">|</span> <span class="n">exp</span> <span class="o">&gt;</span> <span class="mi">0</span> <span class="o">&amp;&amp;</span> <span class="n">now_unix</span> <span class="o">&gt;=</span> <span class="n">exp</span><span class="p">)</span><span class="nf">.unwrap_or</span><span class="p">(</span><span class="k">false</span><span class="p">)</span>
+    <span class="p">}</span>
+
+    <span class="cd">/// Serialize metadata only (for `GET /v1/keysets`).</span>
+    <span class="k">pub</span> <span class="k">fn</span> <span class="nf">to_info_json</span><span class="p">(</span><span class="o">&amp;</span><span class="k">self</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">String</span> <span class="p">{</span>
+        <span class="k">let</span> <span class="k">mut</span> <span class="n">out</span> <span class="o">=</span> <span class="nd">format!</span><span class="p">(</span>
+            <span class="s">r#"{{"id":"{}","unit":"{}","active":{},"input_fee_ppk":{}"#</span><span class="p">,</span>
+            <span class="nf">json_escape</span><span class="p">(</span><span class="o">&amp;</span><span class="k">self</span><span class="py">.id</span><span class="p">),</span>
+            <span class="nf">json_escape</span><span class="p">(</span><span class="o">&amp;</span><span class="k">self</span><span class="py">.unit</span><span class="p">),</span>
+            <span class="k">self</span><span class="py">.active</span><span class="p">,</span>
+            <span class="k">self</span><span class="py">.input_fee_ppk</span><span class="p">,</span>
+        <span class="p">);</span>
+        <span class="k">if</span> <span class="k">let</span> <span class="nf">Some</span><span class="p">(</span><span class="n">exp</span><span class="p">)</span> <span class="o">=</span> <span class="k">self</span><span class="py">.final_expiry</span><span class="nf">.filter</span><span class="p">(|</span><span class="o">&amp;</span><span class="n">e</span><span class="p">|</span> <span class="n">e</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span> <span class="p">{</span>
+            <span class="n">out</span><span class="nf">.push_str</span><span class="p">(</span><span class="o">&amp;</span><span class="nd">format!</span><span class="p">(</span><span class="s">r#","final_expiry":{}"#</span><span class="p">,</span> <span class="n">exp</span><span class="p">));</span>
+        <span class="p">}</span>
+        <span class="n">out</span><span class="nf">.push</span><span class="p">(</span><span class="sc">'}'</span><span class="p">);</span>
+        <span class="n">out</span>
+    <span class="p">}</span>
+
+    <span class="cd">/// Serialize metadata + full compressed pubkey map (for `GET /v1/keys` and `/v1/keys/{id}`).</span>
+    <span class="k">pub</span> <span class="k">fn</span> <span class="nf">to_keys_json</span><span class="p">(</span><span class="o">&amp;</span><span class="k">self</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">String</span> <span class="p">{</span>
+        <span class="k">let</span> <span class="k">mut</span> <span class="n">out</span> <span class="o">=</span> <span class="nd">format!</span><span class="p">(</span>
+            <span class="s">r#"{{"id":"{}","unit":"{}","active":{},"input_fee_ppk":{}"#</span><span class="p">,</span>
+            <span class="nf">json_escape</span><span class="p">(</span><span class="o">&amp;</span><span class="k">self</span><span class="py">.id</span><span class="p">),</span>
+            <span class="nf">json_escape</span><span class="p">(</span><span class="o">&amp;</span><span class="k">self</span><span class="py">.unit</span><span class="p">),</span>
+            <span class="k">self</span><span class="py">.active</span><span class="p">,</span>
+            <span class="k">self</span><span class="py">.input_fee_ppk</span><span class="p">,</span>
+        <span class="p">);</span>
+        <span class="k">if</span> <span class="k">let</span> <span class="nf">Some</span><span class="p">(</span><span class="n">exp</span><span class="p">)</span> <span class="o">=</span> <span class="k">self</span><span class="py">.final_expiry</span><span class="nf">.filter</span><span class="p">(|</span><span class="o">&amp;</span><span class="n">e</span><span class="p">|</span> <span class="n">e</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span> <span class="p">{</span>
+            <span class="n">out</span><span class="nf">.push_str</span><span class="p">(</span><span class="o">&amp;</span><span class="nd">format!</span><span class="p">(</span><span class="s">r#","final_expiry":{}"#</span><span class="p">,</span> <span class="n">exp</span><span class="p">));</span>
+        <span class="p">}</span>
+        <span class="n">out</span><span class="nf">.push_str</span><span class="p">(</span><span class="s">r#","keys":{"#</span><span class="p">);</span>
+        <span class="k">for</span> <span class="p">(</span><span class="n">idx</span><span class="p">,</span> <span class="p">(</span><span class="n">amount</span><span class="p">,</span> <span class="n">pk</span><span class="p">))</span> <span class="k">in</span> <span class="k">self</span><span class="py">.public_keys</span><span class="nf">.iter</span><span class="p">()</span><span class="nf">.enumerate</span><span class="p">()</span> <span class="p">{</span>
+            <span class="k">if</span> <span class="n">idx</span> <span class="o">&gt;</span> <span class="mi">0</span> <span class="p">{</span>
+                <span class="n">out</span><span class="nf">.push</span><span class="p">(</span><span class="sc">','</span><span class="p">);</span>
+            <span class="p">}</span>
+            <span class="n">out</span><span class="nf">.push_str</span><span class="p">(</span><span class="o">&amp;</span><span class="nd">format!</span><span class="p">(</span><span class="s">r#""{}":"{}""#</span><span class="p">,</span> <span class="n">amount</span><span class="p">,</span> <span class="nn">hex</span><span class="p">::</span><span class="nf">encode</span><span class="p">(</span><span class="n">pk</span><span class="nf">.serialize</span><span class="p">())));</span>
+        <span class="p">}</span>
+        <span class="n">out</span><span class="nf">.push_str</span><span class="p">(</span><span class="s">"}}"</span><span class="p">);</span>
+        <span class="n">out</span>
+    <span class="p">}</span>
+<span class="p">}</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Next we register <code>keyset</code> in <code>src/lib.rs</code> and enrich <code>MintConfig</code> with <code>NUT-06</code> metadata and an initial active <code>sat</code> V2 keyset (keeping <code>MintConfig::default()</code> backwards-compatible with Chapter 01&#8217;s <code>main.rs</code> and smoke tests):</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="rust"><span class="k">pub</span> <span class="k">mod</span> <span class="n">curve</span><span class="p">;</span>
+<span class="k">pub</span> <span class="k">mod</span> <span class="n">dhke</span><span class="p">;</span>
+<span class="k">pub</span> <span class="k">mod</span> <span class="n">http</span><span class="p">;</span>
+<span class="k">pub</span> <span class="k">mod</span> <span class="n">keyset</span><span class="p">;</span>
+<span class="k">pub</span> <span class="k">mod</span> <span class="n">model</span><span class="p">;</span>
+
+<span class="k">use</span> <span class="nn">keyset</span><span class="p">::</span><span class="n">MintKeyset</span><span class="p">;</span>
+<span class="k">use</span> <span class="nn">secp256k1</span><span class="p">::{</span><span class="n">PublicKey</span><span class="p">,</span> <span class="n">Secp256k1</span><span class="p">,</span> <span class="n">SecretKey</span><span class="p">};</span>
+<span class="k">use</span> <span class="nn">sha2</span><span class="p">::{</span><span class="n">Digest</span><span class="p">,</span> <span class="n">Sha256</span><span class="p">};</span>
+
+<span class="cd">/// Configuration and live keyset set for this minimal Mint instance.</span>
+<span class="nd">#[derive(Debug,</span> <span class="nd">Clone)]</span>
+<span class="k">pub</span> <span class="k">struct</span> <span class="n">MintConfig</span> <span class="p">{</span>
+    <span class="k">pub</span> <span class="n">name</span><span class="p">:</span> <span class="nb">String</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">pubkey</span><span class="p">:</span> <span class="nb">String</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">version</span><span class="p">:</span> <span class="nb">String</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">description</span><span class="p">:</span> <span class="nb">String</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">motd</span><span class="p">:</span> <span class="nb">Option</span><span class="o">&lt;</span><span class="nb">String</span><span class="o">&gt;</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">max_array_length</span><span class="p">:</span> <span class="nb">usize</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">keysets</span><span class="p">:</span> <span class="nb">Vec</span><span class="o">&lt;</span><span class="n">MintKeyset</span><span class="o">&gt;</span><span class="p">,</span>
+<span class="p">}</span>
+
+<span class="k">fn</span> <span class="nf">derive_identity_pubkey</span><span class="p">(</span><span class="n">seed</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">])</span> <span class="k">-&gt;</span> <span class="nb">String</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="n">secp</span> <span class="o">=</span> <span class="nn">Secp256k1</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="k">let</span> <span class="n">digest</span> <span class="o">=</span> <span class="nn">Sha256</span><span class="p">::</span><span class="nf">digest</span><span class="p">([</span><span class="n">seed</span><span class="p">,</span> <span class="s">b"|mint-identity"</span><span class="p">]</span><span class="nf">.concat</span><span class="p">());</span>
+    <span class="k">let</span> <span class="n">sk</span> <span class="o">=</span> <span class="nn">SecretKey</span><span class="p">::</span><span class="nf">from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="n">digest</span><span class="p">)</span><span class="nf">.expect</span><span class="p">(</span><span class="s">"valid identity scalar"</span><span class="p">);</span>
+    <span class="nn">hex</span><span class="p">::</span><span class="nf">encode</span><span class="p">(</span><span class="nn">PublicKey</span><span class="p">::</span><span class="nf">from_secret_key</span><span class="p">(</span><span class="o">&amp;</span><span class="n">secp</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">sk</span><span class="p">)</span><span class="nf">.serialize</span><span class="p">())</span>
+<span class="p">}</span>
+
+<span class="k">impl</span> <span class="nb">Default</span> <span class="k">for</span> <span class="n">MintConfig</span> <span class="p">{</span>
+    <span class="k">fn</span> <span class="nf">default</span><span class="p">()</span> <span class="k">-&gt;</span> <span class="k">Self</span> <span class="p">{</span>
+        <span class="k">let</span> <span class="n">seed</span> <span class="o">=</span> <span class="s">b"mastering-cashu-poc-seed-v1"</span><span class="p">;</span>
+        <span class="k">let</span> <span class="n">default_sat</span> <span class="o">=</span> <span class="nn">MintKeyset</span><span class="p">::</span><span class="nf">generate</span><span class="p">(</span><span class="n">seed</span><span class="p">,</span> <span class="s">"sat"</span><span class="p">,</span> <span class="mi">20</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="nb">None</span><span class="p">);</span>
+        <span class="c1">// Derive the durable NUT-06 identity key independently of rotating keysets.</span>
+        <span class="k">let</span> <span class="n">pubkey</span> <span class="o">=</span> <span class="nf">derive_identity_pubkey</span><span class="p">(</span><span class="n">seed</span><span class="p">);</span>
+        <span class="k">Self</span> <span class="p">{</span>
+            <span class="n">name</span><span class="p">:</span> <span class="s">"mastering-cashu-mint"</span><span class="nf">.to_string</span><span class="p">(),</span>
+            <span class="n">pubkey</span><span class="p">,</span>
+            <span class="n">version</span><span class="p">:</span> <span class="nd">format!</span><span class="p">(</span><span class="s">"mastering-cashu/{}"</span><span class="p">,</span> <span class="nd">env!</span><span class="p">(</span><span class="s">"CARGO_PKG_VERSION"</span><span class="p">)),</span>
+            <span class="n">description</span><span class="p">:</span> <span class="s">"Minimal educational Cashu Mint from Mastering Cashu"</span><span class="nf">.to_string</span><span class="p">(),</span>
+            <span class="n">motd</span><span class="p">:</span> <span class="nf">Some</span><span class="p">(</span><span class="s">"Educational PoC Mint — do not store real value."</span><span class="nf">.to_string</span><span class="p">()),</span>
+            <span class="n">max_array_length</span><span class="p">:</span> <span class="mi">1000</span><span class="p">,</span>
+            <span class="n">keysets</span><span class="p">:</span> <span class="nd">vec!</span><span class="p">[</span><span class="n">default_sat</span><span class="p">],</span>
+        <span class="p">}</span>
+    <span class="p">}</span>
+<span class="p">}</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Finally, we upgrade <code>src/http.rs</code> so the transport-agnostic <code>handle_request</code> router serves <code>GET /v1/info</code> (<code>NUT-06</code>), <code>GET /v1/keys</code> (<code>NUT-01</code>, active keysets only), <code>GET /v1/keysets</code> (<code>NUT-02</code>, all keysets metadata), and <code>GET /v1/keys/{keyset_id}</code> (<code>NUT-02</code>, full ID lookup, returning <code>NUT-00</code> error code <code>12001</code> when unknown):</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="rust"><span class="k">use</span> <span class="nn">std</span><span class="p">::</span><span class="nn">time</span><span class="p">::{</span><span class="n">SystemTime</span><span class="p">,</span> <span class="n">UNIX_EPOCH</span><span class="p">};</span>
+
+<span class="k">use</span> <span class="k">crate</span><span class="p">::</span><span class="n">MintConfig</span><span class="p">;</span>
+
+<span class="nd">#[derive(Debug,</span> <span class="nd">Clone,</span> <span class="nd">PartialEq,</span> <span class="nd">Eq)]</span>
+<span class="k">pub</span> <span class="k">struct</span> <span class="n">HttpResponse</span> <span class="p">{</span>
+    <span class="k">pub</span> <span class="n">status_code</span><span class="p">:</span> <span class="nb">u16</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">reason</span><span class="p">:</span> <span class="o">&amp;</span><span class="k">'static</span> <span class="nb">str</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">body</span><span class="p">:</span> <span class="nb">String</span><span class="p">,</span>
+<span class="p">}</span>
+
+<span class="k">impl</span> <span class="n">HttpResponse</span> <span class="p">{</span>
+    <span class="k">pub</span> <span class="k">fn</span> <span class="nf">ok_json</span><span class="p">(</span><span class="n">body</span><span class="p">:</span> <span class="nb">String</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="k">Self</span> <span class="p">{</span>
+        <span class="k">Self</span> <span class="p">{</span> <span class="n">status_code</span><span class="p">:</span> <span class="mi">200</span><span class="p">,</span> <span class="n">reason</span><span class="p">:</span> <span class="s">"OK"</span><span class="p">,</span> <span class="n">body</span> <span class="p">}</span>
+    <span class="p">}</span>
+
+    <span class="k">pub</span> <span class="k">fn</span> <span class="nf">nut00_error</span><span class="p">(</span>
+        <span class="n">status_code</span><span class="p">:</span> <span class="nb">u16</span><span class="p">,</span>
+        <span class="n">reason</span><span class="p">:</span> <span class="o">&amp;</span><span class="k">'static</span> <span class="nb">str</span><span class="p">,</span>
+        <span class="n">code</span><span class="p">:</span> <span class="nb">u32</span><span class="p">,</span>
+        <span class="n">detail</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">,</span>
+    <span class="p">)</span> <span class="k">-&gt;</span> <span class="k">Self</span> <span class="p">{</span>
+        <span class="k">let</span> <span class="n">body</span> <span class="o">=</span> <span class="nd">format!</span><span class="p">(</span>
+            <span class="s">r#"{{"detail":"{}","code":{}}}"#</span><span class="p">,</span>
+            <span class="nf">json_escape</span><span class="p">(</span><span class="n">detail</span><span class="p">),</span>
+            <span class="n">code</span>
+        <span class="p">);</span>
+        <span class="k">Self</span> <span class="p">{</span> <span class="n">status_code</span><span class="p">,</span> <span class="n">reason</span><span class="p">,</span> <span class="n">body</span> <span class="p">}</span>
+    <span class="p">}</span>
+
+    <span class="k">pub</span> <span class="k">fn</span> <span class="nf">to_wire_bytes</span><span class="p">(</span><span class="o">&amp;</span><span class="k">self</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">u8</span><span class="o">&gt;</span> <span class="p">{</span>
+        <span class="nd">format!</span><span class="p">(</span>
+            <span class="nd">concat!</span><span class="p">(</span>
+                <span class="s">"HTTP/1.1 {} {}</span><span class="se">\r\n</span><span class="s">"</span><span class="p">,</span>
+                <span class="s">"Content-Type: application/json</span><span class="se">\r\n</span><span class="s">"</span><span class="p">,</span>
+                <span class="s">"Access-Control-Allow-Origin: *</span><span class="se">\r\n</span><span class="s">"</span><span class="p">,</span>
+                <span class="s">"Content-Length: {}</span><span class="se">\r\n</span><span class="s">"</span><span class="p">,</span>
+                <span class="s">"Connection: close</span><span class="se">\r\n\r\n</span><span class="s">{}"</span>
+            <span class="p">),</span>
+            <span class="k">self</span><span class="py">.status_code</span><span class="p">,</span> <span class="k">self</span><span class="py">.reason</span><span class="p">,</span> <span class="k">self</span><span class="py">.body</span><span class="nf">.len</span><span class="p">(),</span> <span class="k">self</span><span class="py">.body</span>
+        <span class="p">)</span>
+        <span class="nf">.into_bytes</span><span class="p">()</span>
+    <span class="p">}</span>
+<span class="p">}</span>
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">json_escape</span><span class="p">(</span><span class="n">input</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">String</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">out</span> <span class="o">=</span> <span class="nn">String</span><span class="p">::</span><span class="nf">with_capacity</span><span class="p">(</span><span class="n">input</span><span class="nf">.len</span><span class="p">());</span>
+    <span class="k">for</span> <span class="n">ch</span> <span class="k">in</span> <span class="n">input</span><span class="nf">.chars</span><span class="p">()</span> <span class="p">{</span>
+        <span class="k">match</span> <span class="n">ch</span> <span class="p">{</span>
+            <span class="sc">'"'</span> <span class="k">=&gt;</span> <span class="n">out</span><span class="nf">.push_str</span><span class="p">(</span><span class="s">r#"\""#</span><span class="p">),</span>
+            <span class="sc">'\\'</span> <span class="k">=&gt;</span> <span class="n">out</span><span class="nf">.push_str</span><span class="p">(</span><span class="s">r#"\\"#</span><span class="p">),</span>
+            <span class="sc">'\n'</span> <span class="k">=&gt;</span> <span class="n">out</span><span class="nf">.push_str</span><span class="p">(</span><span class="s">r#"\n"#</span><span class="p">),</span>
+            <span class="sc">'\r'</span> <span class="k">=&gt;</span> <span class="n">out</span><span class="nf">.push_str</span><span class="p">(</span><span class="s">r#"\r"#</span><span class="p">),</span>
+            <span class="sc">'\t'</span> <span class="k">=&gt;</span> <span class="n">out</span><span class="nf">.push_str</span><span class="p">(</span><span class="s">r#"\t"#</span><span class="p">),</span>
+            <span class="n">c</span> <span class="k">if</span> <span class="n">c</span><span class="nf">.is_control</span><span class="p">()</span> <span class="k">=&gt;</span> <span class="p">{</span>
+                <span class="n">out</span><span class="nf">.push_str</span><span class="p">(</span><span class="o">&amp;</span><span class="nd">format!</span><span class="p">(</span><span class="s">r#"\u{:04x}"#</span><span class="p">,</span> <span class="n">c</span> <span class="k">as</span> <span class="nb">u32</span><span class="p">));</span>
+            <span class="p">}</span>
+            <span class="n">c</span> <span class="k">=&gt;</span> <span class="n">out</span><span class="nf">.push</span><span class="p">(</span><span class="n">c</span><span class="p">),</span>
+        <span class="p">}</span>
+    <span class="p">}</span>
+    <span class="n">out</span>
+<span class="p">}</span>
+
+<span class="k">fn</span> <span class="nf">unix_now</span><span class="p">()</span> <span class="k">-&gt;</span> <span class="nb">u64</span> <span class="p">{</span>
+    <span class="nn">SystemTime</span><span class="p">::</span><span class="nf">now</span><span class="p">()</span>
+        <span class="nf">.duration_since</span><span class="p">(</span><span class="n">UNIX_EPOCH</span><span class="p">)</span>
+        <span class="nf">.map</span><span class="p">(|</span><span class="n">d</span><span class="p">|</span> <span class="n">d</span><span class="nf">.as_secs</span><span class="p">())</span>
+        <span class="nf">.unwrap_or</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="k">fn</span> <span class="nf">render_mint_info</span><span class="p">(</span><span class="n">config</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">MintConfig</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">String</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="n">motd_field</span> <span class="o">=</span> <span class="k">match</span> <span class="o">&amp;</span><span class="n">config</span><span class="py">.motd</span> <span class="p">{</span>
+        <span class="nf">Some</span><span class="p">(</span><span class="n">m</span><span class="p">)</span> <span class="k">=&gt;</span> <span class="nd">format!</span><span class="p">(</span><span class="s">r#","motd":"{}""#</span><span class="p">,</span> <span class="nf">json_escape</span><span class="p">(</span><span class="n">m</span><span class="p">)),</span>
+        <span class="nb">None</span> <span class="k">=&gt;</span> <span class="nn">String</span><span class="p">::</span><span class="nf">new</span><span class="p">(),</span>
+    <span class="p">};</span>
+    <span class="nd">format!</span><span class="p">(</span>
+        <span class="nd">concat!</span><span class="p">(</span>
+            <span class="s">r#"{{"name":"{}","pubkey":"{}","version":"{}","#</span><span class="p">,</span>
+            <span class="s">r#""description":"{}"{},"time":{},"max_array_length":{},"#</span><span class="p">,</span>
+            <span class="s">r#""nuts":{{"4":{{"methods":[],"disabled":true}},"#</span><span class="p">,</span>
+            <span class="s">r#""5":{{"methods":[],"disabled":true}},"#</span><span class="p">,</span>
+            <span class="s">r#""7":{{"supported":false}},"12":{{"supported":false}}}}}}"#</span>
+        <span class="p">),</span>
+        <span class="nf">json_escape</span><span class="p">(</span><span class="o">&amp;</span><span class="n">config</span><span class="py">.name</span><span class="p">),</span>
+        <span class="nf">json_escape</span><span class="p">(</span><span class="o">&amp;</span><span class="n">config</span><span class="py">.pubkey</span><span class="p">),</span>
+        <span class="nf">json_escape</span><span class="p">(</span><span class="o">&amp;</span><span class="n">config</span><span class="py">.version</span><span class="p">),</span>
+        <span class="nf">json_escape</span><span class="p">(</span><span class="o">&amp;</span><span class="n">config</span><span class="py">.description</span><span class="p">),</span>
+        <span class="n">motd_field</span><span class="p">,</span>
+        <span class="nf">unix_now</span><span class="p">(),</span>
+        <span class="n">config</span><span class="py">.max_array_length</span><span class="p">,</span>
+    <span class="p">)</span>
+<span class="p">}</span>
+
+<span class="cd">/// Transport-agnostic HTTP router for the minimal Mint.</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">handle_request</span><span class="p">(</span>
+    <span class="n">config</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">MintConfig</span><span class="p">,</span>
+    <span class="n">method</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">,</span>
+    <span class="n">path</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">,</span>
+    <span class="n">_body</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">],</span>
+<span class="p">)</span> <span class="k">-&gt;</span> <span class="n">HttpResponse</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="n">clean_path</span> <span class="o">=</span> <span class="n">path</span><span class="nf">.split</span><span class="p">(</span><span class="sc">'?'</span><span class="p">)</span><span class="nf">.next</span><span class="p">()</span><span class="nf">.unwrap_or</span><span class="p">(</span><span class="n">path</span><span class="p">);</span>
+    <span class="k">match</span> <span class="p">(</span><span class="n">method</span><span class="p">,</span> <span class="n">clean_path</span><span class="p">)</span> <span class="p">{</span>
+        <span class="p">(</span><span class="s">"GET"</span><span class="p">,</span> <span class="s">"/health"</span><span class="p">)</span> <span class="k">=&gt;</span> <span class="nn">HttpResponse</span><span class="p">::</span><span class="nf">ok_json</span><span class="p">(</span><span class="nd">format!</span><span class="p">(</span>
+            <span class="s">r#"{{"status":"ok","name":"{}","version":"{}"}}"#</span><span class="p">,</span>
+            <span class="nf">json_escape</span><span class="p">(</span><span class="o">&amp;</span><span class="n">config</span><span class="py">.name</span><span class="p">),</span>
+            <span class="nf">json_escape</span><span class="p">(</span><span class="o">&amp;</span><span class="n">config</span><span class="py">.version</span><span class="p">),</span>
+        <span class="p">)),</span>
+        <span class="p">(</span><span class="s">"GET"</span><span class="p">,</span> <span class="s">"/v1/info"</span><span class="p">)</span> <span class="k">=&gt;</span> <span class="nn">HttpResponse</span><span class="p">::</span><span class="nf">ok_json</span><span class="p">(</span><span class="nf">render_mint_info</span><span class="p">(</span><span class="n">config</span><span class="p">)),</span>
+        <span class="p">(</span><span class="s">"GET"</span><span class="p">,</span> <span class="s">"/v1/keys"</span><span class="p">)</span> <span class="k">=&gt;</span> <span class="p">{</span>
+            <span class="k">let</span> <span class="n">now</span> <span class="o">=</span> <span class="nf">unix_now</span><span class="p">();</span>
+            <span class="k">let</span> <span class="n">items</span><span class="p">:</span> <span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">String</span><span class="o">&gt;</span> <span class="o">=</span> <span class="n">config</span>
+                <span class="py">.keysets</span>
+                <span class="nf">.iter</span><span class="p">()</span>
+                <span class="nf">.filter</span><span class="p">(|</span><span class="n">k</span><span class="p">|</span> <span class="n">k</span><span class="py">.active</span> <span class="o">&amp;&amp;</span> <span class="o">!</span><span class="n">k</span><span class="nf">.is_expired</span><span class="p">(</span><span class="n">now</span><span class="p">))</span>
+                <span class="nf">.map</span><span class="p">(|</span><span class="n">k</span><span class="p">|</span> <span class="n">k</span><span class="nf">.to_keys_json</span><span class="p">())</span>
+                <span class="nf">.collect</span><span class="p">();</span>
+            <span class="nn">HttpResponse</span><span class="p">::</span><span class="nf">ok_json</span><span class="p">(</span><span class="nd">format!</span><span class="p">(</span><span class="s">r#"{{"keysets":[{}]}}"#</span><span class="p">,</span> <span class="n">items</span><span class="nf">.join</span><span class="p">(</span><span class="s">","</span><span class="p">)))</span>
+        <span class="p">}</span>
+        <span class="p">(</span><span class="s">"GET"</span><span class="p">,</span> <span class="s">"/v1/keysets"</span><span class="p">)</span> <span class="k">=&gt;</span> <span class="p">{</span>
+            <span class="k">let</span> <span class="n">items</span><span class="p">:</span> <span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">String</span><span class="o">&gt;</span> <span class="o">=</span> <span class="n">config</span>
+                <span class="py">.keysets</span>
+                <span class="nf">.iter</span><span class="p">()</span>
+                <span class="nf">.map</span><span class="p">(|</span><span class="n">k</span><span class="p">|</span> <span class="n">k</span><span class="nf">.to_info_json</span><span class="p">())</span>
+                <span class="nf">.collect</span><span class="p">();</span>
+            <span class="nn">HttpResponse</span><span class="p">::</span><span class="nf">ok_json</span><span class="p">(</span><span class="nd">format!</span><span class="p">(</span><span class="s">r#"{{"keysets":[{}]}}"#</span><span class="p">,</span> <span class="n">items</span><span class="nf">.join</span><span class="p">(</span><span class="s">","</span><span class="p">)))</span>
+        <span class="p">}</span>
+        <span class="p">(</span><span class="s">"GET"</span><span class="p">,</span> <span class="n">p</span><span class="p">)</span> <span class="k">if</span> <span class="n">p</span><span class="nf">.starts_with</span><span class="p">(</span><span class="s">"/v1/keys/"</span><span class="p">)</span> <span class="k">=&gt;</span> <span class="p">{</span>
+            <span class="k">let</span> <span class="n">requested_id</span> <span class="o">=</span> <span class="o">&amp;</span><span class="n">p</span><span class="p">[</span><span class="s">"/v1/keys/"</span><span class="nf">.len</span><span class="p">()</span><span class="o">..</span><span class="p">];</span>
+            <span class="k">if</span> <span class="n">requested_id</span><span class="nf">.is_empty</span><span class="p">()</span> <span class="p">||</span> <span class="n">requested_id</span><span class="nf">.contains</span><span class="p">(</span><span class="sc">'/'</span><span class="p">)</span> <span class="p">{</span>
+                <span class="k">return</span> <span class="nn">HttpResponse</span><span class="p">::</span><span class="nf">nut00_error</span><span class="p">(</span>
+                    <span class="mi">400</span><span class="p">,</span>
+                    <span class="s">"Bad Request"</span><span class="p">,</span>
+                    <span class="mi">12001</span><span class="p">,</span>
+                    <span class="s">"keyset not found"</span><span class="p">,</span>
+                <span class="p">);</span>
+            <span class="p">}</span>
+            <span class="k">match</span> <span class="n">config</span>
+                <span class="py">.keysets</span>
+                <span class="nf">.iter</span><span class="p">()</span>
+                <span class="nf">.find</span><span class="p">(|</span><span class="n">k</span><span class="p">|</span> <span class="n">k</span><span class="py">.id</span><span class="nf">.eq_ignore_ascii_case</span><span class="p">(</span><span class="n">requested_id</span><span class="p">))</span>
+            <span class="p">{</span>
+                <span class="nf">Some</span><span class="p">(</span><span class="n">ks</span><span class="p">)</span> <span class="k">=&gt;</span> <span class="nn">HttpResponse</span><span class="p">::</span><span class="nf">ok_json</span><span class="p">(</span><span class="nd">format!</span><span class="p">(</span>
+                    <span class="s">r#"{{"keysets":[{}]}}"#</span><span class="p">,</span>
+                    <span class="n">ks</span><span class="nf">.to_keys_json</span><span class="p">()</span>
+                <span class="p">)),</span>
+                <span class="nb">None</span> <span class="k">=&gt;</span> <span class="nn">HttpResponse</span><span class="p">::</span><span class="nf">nut00_error</span><span class="p">(</span>
+                    <span class="mi">400</span><span class="p">,</span>
+                    <span class="s">"Bad Request"</span><span class="p">,</span>
+                    <span class="mi">12001</span><span class="p">,</span>
+                    <span class="s">"keyset not found"</span><span class="p">,</span>
+                <span class="p">),</span>
+            <span class="p">}</span>
+        <span class="p">}</span>
+        <span class="n">_</span> <span class="k">=&gt;</span> <span class="nn">HttpResponse</span><span class="p">::</span><span class="nf">nut00_error</span><span class="p">(</span><span class="mi">404</span><span class="p">,</span> <span class="s">"Not Found"</span><span class="p">,</span> <span class="mi">10000</span><span class="p">,</span> <span class="s">"route not found"</span><span class="p">),</span>
+    <span class="p">}</span>
+<span class="p">}</span></code></pre>
+</div>
+</div>
+</div>
+<div class="sect3">
+<h4 id="_typescript_wallet_srckeyset_ts_srcmint_ts_and_srcindex_ts">TypeScript Wallet: <code>src/keyset.ts</code>, <code>src/mint.ts</code>, and <code>src/index.ts</code></h4>
+<div class="paragraph">
+<p>On the wallet side, <code>src/keyset.ts</code> stays 100% zero-dependency and browser-compatible by reusing <code>sha256</code>, <code>bytesToHex</code>, and <code>decompressPoint</code> directly from Chapter 03&#8217;s <code>src/curve.ts</code> (note that our Rust Mint also emits <code>Access-Control-Allow-Origin: *</code> so browser clients can query it across origins).
+We build <code>src/keyset.ts</code> in three parts: wire types and strict SEC1 validation, ID derivation and exact integer fees, and the atomic <code>KeyChain</code> cache.</p>
+</div>
+<div class="paragraph">
+<p>First, we define the <code>NUT-01</code>, <code>NUT-02</code>, and <code>NUT-06</code> wire types and validate every denomination key as a strict 33-byte compressed <code>secp256k1</code> point (<code>02</code>/<code>03</code> prefix, 66 hex characters, on-curve), parsing denominations with <code>BigInt</code> so <code>2^63</code> sorts accurately:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="typescript"><span class="k">import</span> <span class="p">{</span> <span class="nx">bytesToHex</span><span class="p">,</span> <span class="nx">decompressPoint</span><span class="p">,</span> <span class="nx">sha256</span> <span class="p">}</span> <span class="k">from</span> <span class="dl">"</span><span class="s2">./curve.js</span><span class="dl">"</span><span class="p">;</span>
+
+<span class="k">export</span> <span class="kd">type</span> <span class="nx">KeysetKeys</span> <span class="o">=</span> <span class="nb">Record</span><span class="o">&lt;</span><span class="kr">string</span><span class="p">,</span> <span class="kr">string</span><span class="o">&gt;</span><span class="p">;</span>
+
+<span class="k">export</span> <span class="kr">interface</span> <span class="nx">MintKeysetInfo</span> <span class="p">{</span>
+  <span class="nl">id</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">unit</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">active</span><span class="p">:</span> <span class="nx">boolean</span><span class="p">;</span>
+  <span class="nl">input_fee_ppk</span><span class="p">?:</span> <span class="kr">number</span> <span class="o">|</span> <span class="kc">null</span><span class="p">;</span>
+  <span class="nl">final_expiry</span><span class="p">?:</span> <span class="kr">number</span> <span class="o">|</span> <span class="kc">null</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kr">interface</span> <span class="nx">MintKeysetResponse</span> <span class="kd">extends</span> <span class="nx">MintKeysetInfo</span> <span class="p">{</span>
+  <span class="nl">keys</span><span class="p">:</span> <span class="nx">KeysetKeys</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kr">interface</span> <span class="nx">GetKeysResponse</span> <span class="p">{</span>
+  <span class="nl">keysets</span><span class="p">:</span> <span class="nx">MintKeysetResponse</span><span class="p">[];</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kr">interface</span> <span class="nx">GetKeysetsResponse</span> <span class="p">{</span>
+  <span class="nl">keysets</span><span class="p">:</span> <span class="nx">MintKeysetInfo</span><span class="p">[];</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kr">interface</span> <span class="nx">MintInfo</span> <span class="p">{</span>
+  <span class="nl">name</span><span class="p">?:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">pubkey</span><span class="p">?:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">version</span><span class="p">?:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">description</span><span class="p">?:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">description_long</span><span class="p">?:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">contact</span><span class="p">?:</span> <span class="nb">Array</span><span class="o">&lt;</span><span class="p">{</span> <span class="na">method</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span> <span class="nl">info</span><span class="p">:</span> <span class="kr">string</span> <span class="p">}</span><span class="o">&gt;</span><span class="p">;</span>
+  <span class="nl">motd</span><span class="p">?:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">icon_url</span><span class="p">?:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">urls</span><span class="p">?:</span> <span class="kr">string</span><span class="p">[];</span>
+  <span class="nl">time</span><span class="p">?:</span> <span class="kr">number</span><span class="p">;</span>
+  <span class="nl">tos_url</span><span class="p">?:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">max_array_length</span><span class="p">?:</span> <span class="kr">number</span><span class="p">;</span>
+  <span class="nl">nuts</span><span class="p">?:</span> <span class="nb">Record</span><span class="o">&lt;</span><span class="kr">string</span><span class="p">,</span> <span class="nx">unknown</span><span class="o">&gt;</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kr">interface</span> <span class="nx">KeysetClientLike</span> <span class="p">{</span>
+  <span class="k">readonly</span> <span class="nx">mintUrl</span><span class="p">?:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nf">getKeysets</span><span class="p">():</span> <span class="nb">Promise</span><span class="o">&lt;</span><span class="nx">GetKeysetsResponse</span><span class="o">&gt;</span><span class="p">;</span>
+  <span class="nf">getKeysById</span><span class="p">(</span><span class="nx">keysetId</span><span class="p">:</span> <span class="kr">string</span><span class="p">):</span> <span class="nb">Promise</span><span class="o">&lt;</span><span class="nx">GetKeysResponse</span><span class="o">&gt;</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="kd">const</span> <span class="nx">TEXT_ENCODER</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">TextEncoder</span><span class="p">();</span>
+
+<span class="kd">function</span> <span class="nf">hexToBytes</span><span class="p">(</span><span class="nx">hex</span><span class="p">:</span> <span class="kr">string</span><span class="p">):</span> <span class="nb">Uint8Array</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">hex</span><span class="p">.</span><span class="nx">length</span> <span class="o">%</span> <span class="mi">2</span> <span class="o">!==</span> <span class="mi">0</span> <span class="o">||</span> <span class="o">!</span><span class="sr">/^</span><span class="se">[</span><span class="sr">0-9a-fA-F</span><span class="se">]</span><span class="sr">+$/</span><span class="p">.</span><span class="nf">test</span><span class="p">(</span><span class="nx">hex</span><span class="p">))</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Invalid hex string: </span><span class="p">${</span><span class="nx">hex</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="kd">const</span> <span class="nx">out</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">Uint8Array</span><span class="p">(</span><span class="nx">hex</span><span class="p">.</span><span class="nx">length</span> <span class="o">/</span> <span class="mi">2</span><span class="p">);</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">let</span> <span class="nx">i</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span> <span class="nx">i</span> <span class="o">&lt;</span> <span class="nx">out</span><span class="p">.</span><span class="nx">length</span><span class="p">;</span> <span class="nx">i</span><span class="o">++</span><span class="p">)</span> <span class="p">{</span>
+    <span class="nx">out</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span> <span class="o">=</span> <span class="nf">parseInt</span><span class="p">(</span><span class="nx">hex</span><span class="p">.</span><span class="nf">slice</span><span class="p">(</span><span class="nx">i</span> <span class="o">*</span> <span class="mi">2</span><span class="p">,</span> <span class="nx">i</span> <span class="o">*</span> <span class="mi">2</span> <span class="o">+</span> <span class="mi">2</span><span class="p">),</span> <span class="mi">16</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="k">return</span> <span class="nx">out</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="kd">function</span> <span class="nf">validateCompressedPubkeyHex</span><span class="p">(</span><span class="nx">hex</span><span class="p">:</span> <span class="kr">string</span><span class="p">):</span> <span class="nb">Uint8Array</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="sr">/^</span><span class="se">(</span><span class="sr">02|03</span><span class="se">)[</span><span class="sr">0-9a-fA-F</span><span class="se">]{64}</span><span class="sr">$/</span><span class="p">.</span><span class="nf">test</span><span class="p">(</span><span class="nx">hex</span><span class="p">))</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Expected 33-byte compressed SEC1 pubkey hex, got: </span><span class="p">${</span><span class="nx">hex</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="c1">// Verify the point actually lies on secp256k1 (rejects invalid x &gt;= p or off-curve x).</span>
+  <span class="nf">decompressPoint</span><span class="p">(</span><span class="nx">hex</span><span class="p">.</span><span class="nf">toLowerCase</span><span class="p">());</span>
+  <span class="k">return</span> <span class="nf">hexToBytes</span><span class="p">(</span><span class="nx">hex</span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="kd">function</span> <span class="nf">sortedValidatedEntries</span><span class="p">(</span>
+  <span class="nx">keys</span><span class="p">:</span> <span class="nx">KeysetKeys</span>
+<span class="p">):</span> <span class="nb">Array</span><span class="o">&lt;</span><span class="p">[</span><span class="nx">bigint</span><span class="p">,</span> <span class="kr">string</span><span class="p">,</span> <span class="nb">Uint8Array</span><span class="p">]</span><span class="o">&gt;</span> <span class="p">{</span>
+  <span class="kd">const</span> <span class="nx">entries</span> <span class="o">=</span> <span class="nb">Object</span><span class="p">.</span><span class="nf">entries</span><span class="p">(</span><span class="nx">keys</span><span class="p">);</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">entries</span><span class="p">.</span><span class="nx">length</span> <span class="o">===</span> <span class="mi">0</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Keyset must contain at least one denomination key</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="kd">const</span> <span class="nx">seenAmounts</span> <span class="o">=</span> <span class="k">new</span> <span class="nb">Set</span><span class="o">&lt;</span><span class="nx">bigint</span><span class="o">&gt;</span><span class="p">();</span>
+  <span class="kd">const</span> <span class="na">parsed</span><span class="p">:</span> <span class="nb">Array</span><span class="o">&lt;</span><span class="p">[</span><span class="nx">bigint</span><span class="p">,</span> <span class="kr">string</span><span class="p">,</span> <span class="nb">Uint8Array</span><span class="p">]</span><span class="o">&gt;</span> <span class="o">=</span> <span class="p">[];</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">const</span> <span class="p">[</span><span class="nx">amountStr</span><span class="p">,</span> <span class="nx">pubkeyHex</span><span class="p">]</span> <span class="k">of</span> <span class="nx">entries</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="sr">/^</span><span class="se">[</span><span class="sr">1-9</span><span class="se">][</span><span class="sr">0-9</span><span class="se">]</span><span class="sr">*$/</span><span class="p">.</span><span class="nf">test</span><span class="p">(</span><span class="nx">amountStr</span><span class="p">))</span> <span class="p">{</span>
+      <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Invalid denomination amount string: </span><span class="p">${</span><span class="nx">amountStr</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="kd">const</span> <span class="nx">amount</span> <span class="o">=</span> <span class="nc">BigInt</span><span class="p">(</span><span class="nx">amountStr</span><span class="p">);</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">seenAmounts</span><span class="p">.</span><span class="nf">has</span><span class="p">(</span><span class="nx">amount</span><span class="p">))</span> <span class="p">{</span>
+      <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Duplicate denomination amount: </span><span class="p">${</span><span class="nx">amountStr</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="nx">seenAmounts</span><span class="p">.</span><span class="nf">add</span><span class="p">(</span><span class="nx">amount</span><span class="p">);</span>
+    <span class="kd">const</span> <span class="nx">rawBytes</span> <span class="o">=</span> <span class="nf">validateCompressedPubkeyHex</span><span class="p">(</span><span class="nx">pubkeyHex</span><span class="p">);</span>
+    <span class="nx">parsed</span><span class="p">.</span><span class="nf">push</span><span class="p">([</span><span class="nx">amount</span><span class="p">,</span> <span class="nx">pubkeyHex</span><span class="p">.</span><span class="nf">toLowerCase</span><span class="p">(),</span> <span class="nx">rawBytes</span><span class="p">]);</span>
+  <span class="p">}</span>
+  <span class="nx">parsed</span><span class="p">.</span><span class="nf">sort</span><span class="p">((</span><span class="nx">a</span><span class="p">,</span> <span class="nx">b</span><span class="p">)</span> <span class="o">=&gt;</span> <span class="p">(</span><span class="nx">a</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">&lt;</span> <span class="nx">b</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="p">?</span> <span class="o">-</span><span class="mi">1</span> <span class="p">:</span> <span class="nx">a</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">&gt;</span> <span class="nx">b</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="p">?</span> <span class="mi">1</span> <span class="p">:</span> <span class="mi">0</span><span class="p">));</span>
+  <span class="k">return</span> <span class="nx">parsed</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="kd">function</span> <span class="nf">normalizeFee</span><span class="p">(</span><span class="nx">fee</span><span class="p">?:</span> <span class="kr">number</span> <span class="o">|</span> <span class="kc">null</span><span class="p">):</span> <span class="kr">number</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">fee</span> <span class="o">===</span> <span class="kc">undefined</span> <span class="o">||</span> <span class="nx">fee</span> <span class="o">===</span> <span class="kc">null</span><span class="p">)</span> <span class="k">return</span> <span class="mi">0</span><span class="p">;</span>
+  <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nb">Number</span><span class="p">.</span><span class="nf">isSafeInteger</span><span class="p">(</span><span class="nx">fee</span><span class="p">)</span> <span class="o">||</span> <span class="nx">fee</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Invalid input_fee_ppk: </span><span class="p">${</span><span class="nx">fee</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="k">return</span> <span class="nx">fee</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="kd">function</span> <span class="nf">normalizeExpiry</span><span class="p">(</span><span class="nx">expiry</span><span class="p">?:</span> <span class="kr">number</span> <span class="o">|</span> <span class="kc">null</span><span class="p">):</span> <span class="kr">number</span> <span class="o">|</span> <span class="kc">null</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">expiry</span> <span class="o">===</span> <span class="kc">undefined</span> <span class="o">||</span> <span class="nx">expiry</span> <span class="o">===</span> <span class="kc">null</span> <span class="o">||</span> <span class="nx">expiry</span> <span class="o">===</span> <span class="mi">0</span><span class="p">)</span> <span class="k">return</span> <span class="kc">null</span><span class="p">;</span>
+  <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nb">Number</span><span class="p">.</span><span class="nf">isSafeInteger</span><span class="p">(</span><span class="nx">expiry</span><span class="p">)</span> <span class="o">||</span> <span class="nx">expiry</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Invalid final_expiry: </span><span class="p">${</span><span class="nx">expiry</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="k">return</span> <span class="nx">expiry</span><span class="p">;</span>
+<span class="p">}</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Next, we append V1 (<code>00</code>) and V2 (<code>01</code>) keyset ID derivation, local verification, unambiguous short-ID (<code>s_id</code>) resolution, and exact <code>BigInt</code> ceiling fee arithmetic:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="typescript"><span class="cm">/** Derive a deprecated NUT-02 V1 keyset ID (`00` + first 7 bytes of SHA-256). */</span>
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">deriveKeysetIdV1</span><span class="p">(</span><span class="nx">keys</span><span class="p">:</span> <span class="nx">KeysetKeys</span><span class="p">):</span> <span class="kr">string</span> <span class="p">{</span>
+  <span class="kd">const</span> <span class="nx">sorted</span> <span class="o">=</span> <span class="nf">sortedValidatedEntries</span><span class="p">(</span><span class="nx">keys</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">preimage</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">Uint8Array</span><span class="p">(</span><span class="nx">sorted</span><span class="p">.</span><span class="nx">length</span> <span class="o">*</span> <span class="mi">33</span><span class="p">);</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">let</span> <span class="nx">i</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span> <span class="nx">i</span> <span class="o">&lt;</span> <span class="nx">sorted</span><span class="p">.</span><span class="nx">length</span><span class="p">;</span> <span class="nx">i</span><span class="o">++</span><span class="p">)</span> <span class="p">{</span>
+    <span class="kd">const</span> <span class="nx">entry</span> <span class="o">=</span> <span class="nx">sorted</span><span class="p">[</span><span class="nx">i</span><span class="p">];</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">entry</span> <span class="o">!==</span> <span class="kc">undefined</span><span class="p">)</span> <span class="p">{</span>
+      <span class="nx">preimage</span><span class="p">.</span><span class="nf">set</span><span class="p">(</span><span class="nx">entry</span><span class="p">[</span><span class="mi">2</span><span class="p">],</span> <span class="nx">i</span> <span class="o">*</span> <span class="mi">33</span><span class="p">);</span>
+    <span class="p">}</span>
+  <span class="p">}</span>
+  <span class="kd">const</span> <span class="nx">digest</span> <span class="o">=</span> <span class="nf">sha256</span><span class="p">(</span><span class="nx">preimage</span><span class="p">);</span>
+  <span class="k">return</span> <span class="dl">"</span><span class="s2">00</span><span class="dl">"</span> <span class="o">+</span> <span class="nf">bytesToHex</span><span class="p">(</span><span class="nx">digest</span><span class="p">.</span><span class="nf">slice</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">7</span><span class="p">));</span>
+<span class="p">}</span>
+
+<span class="cm">/** Derive a NUT-02 V2 keyset ID (`01` + full 32-byte SHA-256 over UTF-8 metadata). */</span>
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">deriveKeysetIdV2</span><span class="p">(</span>
+  <span class="nx">keys</span><span class="p">:</span> <span class="nx">KeysetKeys</span><span class="p">,</span>
+  <span class="nx">unit</span><span class="p">:</span> <span class="kr">string</span><span class="p">,</span>
+  <span class="nx">inputFeePpk</span><span class="p">?:</span> <span class="kr">number</span> <span class="o">|</span> <span class="kc">null</span><span class="p">,</span>
+  <span class="nx">finalExpiry</span><span class="p">?:</span> <span class="kr">number</span> <span class="o">|</span> <span class="kc">null</span>
+<span class="p">):</span> <span class="kr">string</span> <span class="p">{</span>
+  <span class="kd">const</span> <span class="nx">sorted</span> <span class="o">=</span> <span class="nf">sortedValidatedEntries</span><span class="p">(</span><span class="nx">keys</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">fee</span> <span class="o">=</span> <span class="nf">normalizeFee</span><span class="p">(</span><span class="nx">inputFeePpk</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">expiry</span> <span class="o">=</span> <span class="nf">normalizeExpiry</span><span class="p">(</span><span class="nx">finalExpiry</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">parts</span> <span class="o">=</span> <span class="nx">sorted</span><span class="p">.</span><span class="nf">map</span><span class="p">(([</span><span class="nx">amount</span><span class="p">,</span> <span class="nx">hex</span><span class="p">])</span> <span class="o">=&gt;</span> <span class="s2">`</span><span class="p">${</span><span class="nx">amount</span><span class="p">.</span><span class="nf">toString</span><span class="p">()}</span><span class="s2">:</span><span class="p">${</span><span class="nx">hex</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+  <span class="kd">let</span> <span class="nx">preimage</span> <span class="o">=</span> <span class="s2">`</span><span class="p">${</span><span class="nx">parts</span><span class="p">.</span><span class="nf">join</span><span class="p">(</span><span class="dl">"</span><span class="s2">,</span><span class="dl">"</span><span class="p">)}</span><span class="s2">|unit:</span><span class="p">${</span><span class="nx">unit</span><span class="p">.</span><span class="nf">toLowerCase</span><span class="p">()}</span><span class="s2">`</span><span class="p">;</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">fee</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span> <span class="p">{</span>
+    <span class="nx">preimage</span> <span class="o">+=</span> <span class="s2">`|input_fee_ppk:</span><span class="p">${</span><span class="nx">fee</span><span class="p">}</span><span class="s2">`</span><span class="p">;</span>
+  <span class="p">}</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">expiry</span> <span class="o">!==</span> <span class="kc">null</span><span class="p">)</span> <span class="p">{</span>
+    <span class="nx">preimage</span> <span class="o">+=</span> <span class="s2">`|final_expiry:</span><span class="p">${</span><span class="nx">expiry</span><span class="p">}</span><span class="s2">`</span><span class="p">;</span>
+  <span class="p">}</span>
+  <span class="kd">const</span> <span class="nx">digest</span> <span class="o">=</span> <span class="nf">sha256</span><span class="p">(</span><span class="nx">TEXT_ENCODER</span><span class="p">.</span><span class="nf">encode</span><span class="p">(</span><span class="nx">preimage</span><span class="p">));</span>
+  <span class="k">return</span> <span class="dl">"</span><span class="s2">01</span><span class="dl">"</span> <span class="o">+</span> <span class="nf">bytesToHex</span><span class="p">(</span><span class="nx">digest</span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="cm">/** Validate all pubkeys and verify that `keyset.id` matches V1 (`00`) or V2 (`01`). */</span>
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">verifyKeysetId</span><span class="p">(</span><span class="nx">keyset</span><span class="p">:</span> <span class="nx">MintKeysetResponse</span><span class="p">):</span> <span class="nx">boolean</span> <span class="p">{</span>
+  <span class="kd">const</span> <span class="nx">id</span> <span class="o">=</span> <span class="nx">keyset</span><span class="p">.</span><span class="nx">id</span><span class="p">.</span><span class="nf">toLowerCase</span><span class="p">();</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">id</span><span class="p">.</span><span class="nf">startsWith</span><span class="p">(</span><span class="dl">"</span><span class="s2">00</span><span class="dl">"</span><span class="p">)</span> <span class="o">&amp;&amp;</span> <span class="nx">id</span><span class="p">.</span><span class="nx">length</span> <span class="o">===</span> <span class="mi">16</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">return</span> <span class="nf">deriveKeysetIdV1</span><span class="p">(</span><span class="nx">keyset</span><span class="p">.</span><span class="nx">keys</span><span class="p">)</span> <span class="o">===</span> <span class="nx">id</span><span class="p">;</span>
+  <span class="p">}</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">id</span><span class="p">.</span><span class="nf">startsWith</span><span class="p">(</span><span class="dl">"</span><span class="s2">01</span><span class="dl">"</span><span class="p">)</span> <span class="o">&amp;&amp;</span> <span class="nx">id</span><span class="p">.</span><span class="nx">length</span> <span class="o">===</span> <span class="mi">66</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">return </span><span class="p">(</span>
+      <span class="nf">deriveKeysetIdV2</span><span class="p">(</span>
+        <span class="nx">keyset</span><span class="p">.</span><span class="nx">keys</span><span class="p">,</span>
+        <span class="nx">keyset</span><span class="p">.</span><span class="nx">unit</span><span class="p">,</span>
+        <span class="nx">keyset</span><span class="p">.</span><span class="nx">input_fee_ppk</span><span class="p">,</span>
+        <span class="nx">keyset</span><span class="p">.</span><span class="nx">final_expiry</span>
+      <span class="p">)</span> <span class="o">===</span> <span class="nx">id</span>
+    <span class="p">);</span>
+  <span class="p">}</span>
+  <span class="k">return</span> <span class="kc">false</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="cm">/**
+ * Resolve a full keyset ID or 16-hex short keyset ID (`s_id`) against known IDs.
+ * Throws if zero or more than one known keyset matches.
+ */</span>
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">resolveShortKeysetId</span><span class="p">(</span>
+  <span class="nx">idOrShort</span><span class="p">:</span> <span class="kr">string</span><span class="p">,</span>
+  <span class="nx">knownIds</span><span class="p">:</span> <span class="k">readonly</span> <span class="kr">string</span><span class="p">[]</span>
+<span class="p">):</span> <span class="kr">string</span> <span class="p">{</span>
+  <span class="kd">const</span> <span class="nx">target</span> <span class="o">=</span> <span class="nx">idOrShort</span><span class="p">.</span><span class="nf">toLowerCase</span><span class="p">();</span>
+  <span class="kd">const</span> <span class="nx">normalized</span> <span class="o">=</span> <span class="nx">knownIds</span><span class="p">.</span><span class="nf">map</span><span class="p">((</span><span class="nx">k</span><span class="p">)</span> <span class="o">=&gt;</span> <span class="nx">k</span><span class="p">.</span><span class="nf">toLowerCase</span><span class="p">());</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">normalized</span><span class="p">.</span><span class="nf">includes</span><span class="p">(</span><span class="nx">target</span><span class="p">))</span> <span class="p">{</span>
+    <span class="k">return</span> <span class="nx">target</span><span class="p">;</span>
+  <span class="p">}</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">target</span><span class="p">.</span><span class="nx">length</span> <span class="o">===</span> <span class="mi">16</span> <span class="o">&amp;&amp;</span> <span class="sr">/^</span><span class="se">[</span><span class="sr">0-9a-f</span><span class="se">]{16}</span><span class="sr">$/</span><span class="p">.</span><span class="nf">test</span><span class="p">(</span><span class="nx">target</span><span class="p">))</span> <span class="p">{</span>
+    <span class="kd">const</span> <span class="nx">matches</span> <span class="o">=</span> <span class="nx">normalized</span><span class="p">.</span><span class="nf">filter</span><span class="p">((</span><span class="nx">full</span><span class="p">)</span> <span class="o">=&gt;</span> <span class="nx">full</span><span class="p">.</span><span class="nf">startsWith</span><span class="p">(</span><span class="nx">target</span><span class="p">));</span>
+    <span class="kd">const</span> <span class="nx">first</span> <span class="o">=</span> <span class="nx">matches</span><span class="p">[</span><span class="mi">0</span><span class="p">];</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">matches</span><span class="p">.</span><span class="nx">length</span> <span class="o">===</span> <span class="mi">1</span> <span class="o">&amp;&amp;</span> <span class="nx">first</span> <span class="o">!==</span> <span class="kc">undefined</span><span class="p">)</span> <span class="p">{</span>
+      <span class="k">return</span> <span class="nx">first</span><span class="p">;</span>
+    <span class="p">}</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">matches</span><span class="p">.</span><span class="nx">length</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">)</span> <span class="p">{</span>
+      <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Ambiguous short keyset ID: </span><span class="p">${</span><span class="nx">idOrShort</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+    <span class="p">}</span>
+  <span class="p">}</span>
+  <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Unknown keyset ID: </span><span class="p">${</span><span class="nx">idOrShort</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="cm">/**
+ * Exact integer input fee formula from NUT-02: `(sum(input_fee_ppk) + 999) / 1000`.
+ * Enforces JavaScript safe-integer bounds (`&lt;= Number.MAX_SAFE_INTEGER`) on inputs and result.
+ */</span>
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">calculateInputFee</span><span class="p">(</span>
+  <span class="nx">proofKeysetIds</span><span class="p">:</span> <span class="k">readonly</span> <span class="kr">string</span><span class="p">[],</span>
+  <span class="nx">feeLookup</span><span class="p">:</span> <span class="nx">ReadonlyMap</span><span class="o">&lt;</span><span class="kr">string</span><span class="p">,</span> <span class="kr">number</span><span class="o">&gt;</span>
+<span class="p">):</span> <span class="kr">number</span> <span class="p">{</span>
+  <span class="kd">let</span> <span class="nx">sumPpk</span> <span class="o">=</span> <span class="mi">0</span><span class="nx">n</span><span class="p">;</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">const</span> <span class="nx">rawId</span> <span class="k">of</span> <span class="nx">proofKeysetIds</span><span class="p">)</span> <span class="p">{</span>
+    <span class="kd">const</span> <span class="nx">id</span> <span class="o">=</span> <span class="nx">rawId</span><span class="p">.</span><span class="nf">toLowerCase</span><span class="p">();</span>
+    <span class="kd">const</span> <span class="nx">ppk</span> <span class="o">=</span> <span class="nx">feeLookup</span><span class="p">.</span><span class="nf">get</span><span class="p">(</span><span class="nx">id</span><span class="p">);</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">ppk</span> <span class="o">===</span> <span class="kc">undefined</span><span class="p">)</span> <span class="p">{</span>
+      <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Unknown keyset for fee calculation: </span><span class="p">${</span><span class="nx">rawId</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nb">Number</span><span class="p">.</span><span class="nf">isSafeInteger</span><span class="p">(</span><span class="nx">ppk</span><span class="p">)</span> <span class="o">||</span> <span class="nx">ppk</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">)</span> <span class="p">{</span>
+      <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Unsafe or invalid input_fee_ppk for </span><span class="p">${</span><span class="nx">rawId</span><span class="p">}</span><span class="s2">: </span><span class="p">${</span><span class="nx">ppk</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="nx">sumPpk</span> <span class="o">+=</span> <span class="nc">BigInt</span><span class="p">(</span><span class="nx">ppk</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">sumPpk</span> <span class="o">===</span> <span class="mi">0</span><span class="nx">n</span><span class="p">)</span> <span class="k">return</span> <span class="mi">0</span><span class="p">;</span>
+  <span class="kd">const</span> <span class="nx">fee</span> <span class="o">=</span> <span class="p">(</span><span class="nx">sumPpk</span> <span class="o">+</span> <span class="mi">999</span><span class="nx">n</span><span class="p">)</span> <span class="o">/</span> <span class="mi">1000</span><span class="nx">n</span><span class="p">;</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">fee</span> <span class="o">&gt;</span> <span class="nc">BigInt</span><span class="p">(</span><span class="nb">Number</span><span class="p">.</span><span class="nx">MAX_SAFE_INTEGER</span><span class="p">))</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Computed input fee exceeds safe integer range: </span><span class="p">${</span><span class="nx">fee</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="k">return</span> <span class="nc">Number</span><span class="p">(</span><span class="nx">fee</span><span class="p">);</span>
+<span class="p">}</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Finally, we append <code>KeyChain</code>, which synchronizes keysets atomically, enforces strict boolean typing on <code>active</code> (preventing malformed <code>"active": "false"</code> from activating a retired keyset), guards against out-of-order concurrent <code>sync()</code> calls with a monotonic generation counter, and returns defensive copies so callers cannot mutate the verified cache:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="typescript"><span class="k">export</span> <span class="kr">interface</span> <span class="nx">VerifiedKeyset</span> <span class="p">{</span>
+  <span class="nl">id</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">unit</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">active</span><span class="p">:</span> <span class="nx">boolean</span><span class="p">;</span>
+  <span class="nl">input_fee_ppk</span><span class="p">:</span> <span class="kr">number</span><span class="p">;</span>
+  <span class="nl">final_expiry</span><span class="p">:</span> <span class="kr">number</span> <span class="o">|</span> <span class="kc">null</span><span class="p">;</span>
+  <span class="nl">keys</span><span class="p">:</span> <span class="nx">KeysetKeys</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="kd">function</span> <span class="nf">cloneKeyset</span><span class="p">(</span><span class="nx">ks</span><span class="p">:</span> <span class="nx">VerifiedKeyset</span><span class="p">):</span> <span class="nx">VerifiedKeyset</span> <span class="p">{</span>
+  <span class="k">return</span> <span class="p">{</span> <span class="p">...</span><span class="nx">ks</span><span class="p">,</span> <span class="na">keys</span><span class="p">:</span> <span class="p">{</span> <span class="p">...</span><span class="nx">ks</span><span class="p">.</span><span class="nx">keys</span> <span class="p">}</span> <span class="p">};</span>
+<span class="p">}</span>
+
+<span class="cm">/** Local verified cache of one Mint's active and inactive keysets. */</span>
+<span class="k">export</span> <span class="kd">class</span> <span class="nc">KeyChain</span> <span class="p">{</span>
+  <span class="k">private</span> <span class="nx">boundMintUrl</span><span class="p">:</span> <span class="kr">string</span> <span class="o">|</span> <span class="kc">undefined</span><span class="p">;</span>
+  <span class="k">private</span> <span class="nx">keysets</span> <span class="o">=</span> <span class="k">new</span> <span class="nb">Map</span><span class="o">&lt;</span><span class="kr">string</span><span class="p">,</span> <span class="nx">VerifiedKeyset</span><span class="o">&gt;</span><span class="p">();</span>
+  <span class="k">private</span> <span class="nx">syncGeneration</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span>
+
+  <span class="nf">constructor</span><span class="p">(</span><span class="nx">mintUrl</span><span class="p">?:</span> <span class="kr">string</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">this</span><span class="p">.</span><span class="nx">boundMintUrl</span> <span class="o">=</span> <span class="nx">mintUrl</span><span class="p">?.</span><span class="nf">replace</span><span class="p">(</span><span class="sr">/</span><span class="se">\/</span><span class="sr">+$/</span><span class="p">,</span> <span class="dl">""</span><span class="p">);</span>
+  <span class="p">}</span>
+
+  <span class="cm">/**
+   * Atomically synchronize keysets from one Mint (a single invalid row aborts the sync):
+   * 1. Verify the client matches this KeyChain's bound Mint URL.
+   * 2. Fetch `/v1/keysets`, reject duplicate IDs, non-boolean `active`, and V2 tampering.
+   * 3. Fetch `/v1/keys/{id}` for unknown IDs and cryptographically verify each ID.
+   * 4. Stage updates and publish only if no newer `sync()` superseded this call.
+   */</span>
+  <span class="k">async</span> <span class="nf">sync</span><span class="p">(</span><span class="nx">client</span><span class="p">:</span> <span class="nx">KeysetClientLike</span><span class="p">):</span> <span class="nb">Promise</span><span class="o">&lt;</span><span class="k">void</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="kd">const</span> <span class="nx">clientUrl</span> <span class="o">=</span> <span class="nx">client</span><span class="p">.</span><span class="nx">mintUrl</span><span class="p">?.</span><span class="nf">replace</span><span class="p">(</span><span class="sr">/</span><span class="se">\/</span><span class="sr">+$/</span><span class="p">,</span> <span class="dl">""</span><span class="p">);</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">clientUrl</span> <span class="o">!==</span> <span class="kc">undefined</span><span class="p">)</span> <span class="p">{</span>
+      <span class="k">if </span><span class="p">(</span><span class="k">this</span><span class="p">.</span><span class="nx">boundMintUrl</span> <span class="o">!==</span> <span class="kc">undefined</span> <span class="o">&amp;&amp;</span> <span class="k">this</span><span class="p">.</span><span class="nx">boundMintUrl</span> <span class="o">!==</span> <span class="nx">clientUrl</span><span class="p">)</span> <span class="p">{</span>
+        <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span>
+          <span class="s2">`KeyChain bound to </span><span class="p">${</span><span class="k">this</span><span class="p">.</span><span class="nx">boundMintUrl</span><span class="p">}</span><span class="s2">; cannot sync </span><span class="p">${</span><span class="nx">clientUrl</span><span class="p">}</span><span class="s2">`</span>
+        <span class="p">);</span>
+      <span class="p">}</span>
+      <span class="k">this</span><span class="p">.</span><span class="nx">boundMintUrl</span> <span class="o">=</span> <span class="nx">clientUrl</span><span class="p">;</span>
+    <span class="p">}</span>
+    <span class="kd">const</span> <span class="nx">gen</span> <span class="o">=</span> <span class="o">++</span><span class="k">this</span><span class="p">.</span><span class="nx">syncGeneration</span><span class="p">;</span>
+    <span class="kd">const</span> <span class="p">{</span> <span class="na">keysets</span><span class="p">:</span> <span class="nx">remoteList</span> <span class="p">}</span> <span class="o">=</span> <span class="k">await</span> <span class="nx">client</span><span class="p">.</span><span class="nf">getKeysets</span><span class="p">();</span>
+    <span class="kd">const</span> <span class="nx">seen</span> <span class="o">=</span> <span class="k">new</span> <span class="nb">Set</span><span class="o">&lt;</span><span class="kr">string</span><span class="o">&gt;</span><span class="p">();</span>
+    <span class="kd">const</span> <span class="nx">staged</span> <span class="o">=</span> <span class="k">new</span> <span class="nb">Map</span><span class="o">&lt;</span><span class="kr">string</span><span class="p">,</span> <span class="nx">VerifiedKeyset</span><span class="o">&gt;</span><span class="p">();</span>
+
+    <span class="k">for </span><span class="p">(</span><span class="kd">const</span> <span class="p">[</span><span class="nx">id</span><span class="p">,</span> <span class="nx">existing</span><span class="p">]</span> <span class="k">of</span> <span class="k">this</span><span class="p">.</span><span class="nx">keysets</span><span class="p">)</span> <span class="p">{</span>
+      <span class="nx">staged</span><span class="p">.</span><span class="nf">set</span><span class="p">(</span><span class="nx">id</span><span class="p">,</span> <span class="p">{</span> <span class="p">...</span><span class="nf">cloneKeyset</span><span class="p">(</span><span class="nx">existing</span><span class="p">),</span> <span class="na">active</span><span class="p">:</span> <span class="kc">false</span> <span class="p">});</span>
+    <span class="p">}</span>
+
+    <span class="k">for </span><span class="p">(</span><span class="kd">const</span> <span class="nx">info</span> <span class="k">of</span> <span class="nx">remoteList</span><span class="p">)</span> <span class="p">{</span>
+      <span class="k">if </span><span class="p">(</span><span class="k">typeof</span> <span class="nx">info</span><span class="p">.</span><span class="nx">active</span> <span class="o">!==</span> <span class="dl">"</span><span class="s2">boolean</span><span class="dl">"</span><span class="p">)</span> <span class="p">{</span>
+        <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Invalid non-boolean active flag for </span><span class="p">${</span><span class="nx">info</span><span class="p">.</span><span class="nx">id</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+      <span class="p">}</span>
+      <span class="kd">const</span> <span class="nx">id</span> <span class="o">=</span> <span class="nx">info</span><span class="p">.</span><span class="nx">id</span><span class="p">.</span><span class="nf">toLowerCase</span><span class="p">();</span>
+      <span class="k">if </span><span class="p">(</span><span class="nx">seen</span><span class="p">.</span><span class="nf">has</span><span class="p">(</span><span class="nx">id</span><span class="p">))</span> <span class="p">{</span>
+        <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Duplicate keyset ID in /v1/keysets: </span><span class="p">${</span><span class="nx">info</span><span class="p">.</span><span class="nx">id</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+      <span class="p">}</span>
+      <span class="nx">seen</span><span class="p">.</span><span class="nf">add</span><span class="p">(</span><span class="nx">id</span><span class="p">);</span>
+
+      <span class="kd">const</span> <span class="nx">unit</span> <span class="o">=</span> <span class="nx">info</span><span class="p">.</span><span class="nx">unit</span><span class="p">.</span><span class="nf">toLowerCase</span><span class="p">();</span>
+      <span class="kd">const</span> <span class="nx">fee</span> <span class="o">=</span> <span class="nf">normalizeFee</span><span class="p">(</span><span class="nx">info</span><span class="p">.</span><span class="nx">input_fee_ppk</span><span class="p">);</span>
+      <span class="kd">const</span> <span class="nx">expiry</span> <span class="o">=</span> <span class="nf">normalizeExpiry</span><span class="p">(</span><span class="nx">info</span><span class="p">.</span><span class="nx">final_expiry</span><span class="p">);</span>
+      <span class="kd">const</span> <span class="nx">existing</span> <span class="o">=</span> <span class="k">this</span><span class="p">.</span><span class="nx">keysets</span><span class="p">.</span><span class="nf">get</span><span class="p">(</span><span class="nx">id</span><span class="p">);</span>
+
+      <span class="k">if </span><span class="p">(</span><span class="nx">existing</span><span class="p">)</span> <span class="p">{</span>
+        <span class="k">if </span><span class="p">(</span><span class="nx">id</span><span class="p">.</span><span class="nf">startsWith</span><span class="p">(</span><span class="dl">"</span><span class="s2">01</span><span class="dl">"</span><span class="p">))</span> <span class="p">{</span>
+          <span class="k">if </span><span class="p">(</span>
+            <span class="nx">existing</span><span class="p">.</span><span class="nx">unit</span> <span class="o">!==</span> <span class="nx">unit</span> <span class="o">||</span>
+            <span class="nx">existing</span><span class="p">.</span><span class="nx">input_fee_ppk</span> <span class="o">!==</span> <span class="nx">fee</span> <span class="o">||</span>
+            <span class="nx">existing</span><span class="p">.</span><span class="nx">final_expiry</span> <span class="o">!==</span> <span class="nx">expiry</span>
+          <span class="p">)</span> <span class="p">{</span>
+            <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`V2 keyset metadata tampered for </span><span class="p">${</span><span class="nx">id</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+          <span class="p">}</span>
+        <span class="p">}</span>
+        <span class="c1">// For deprecated V1 keysets, metadata is uncommitted; production wallets</span>
+        <span class="c1">// should warn users before accepting an unexpected fee increase.</span>
+        <span class="nx">staged</span><span class="p">.</span><span class="nf">set</span><span class="p">(</span><span class="nx">id</span><span class="p">,</span> <span class="p">{</span>
+          <span class="p">...</span><span class="nf">cloneKeyset</span><span class="p">(</span><span class="nx">existing</span><span class="p">),</span>
+          <span class="na">active</span><span class="p">:</span> <span class="nx">info</span><span class="p">.</span><span class="nx">active</span><span class="p">,</span>
+          <span class="na">input_fee_ppk</span><span class="p">:</span> <span class="nx">fee</span><span class="p">,</span>
+          <span class="na">final_expiry</span><span class="p">:</span> <span class="nx">expiry</span><span class="p">,</span>
+        <span class="p">});</span>
+        <span class="k">continue</span><span class="p">;</span>
+      <span class="p">}</span>
+
+      <span class="kd">const</span> <span class="nx">resp</span> <span class="o">=</span> <span class="k">await</span> <span class="nx">client</span><span class="p">.</span><span class="nf">getKeysById</span><span class="p">(</span><span class="nx">info</span><span class="p">.</span><span class="nx">id</span><span class="p">);</span>
+      <span class="kd">const</span> <span class="nx">entry</span> <span class="o">=</span> <span class="nx">resp</span><span class="p">.</span><span class="nx">keysets</span><span class="p">.</span><span class="nf">find</span><span class="p">((</span><span class="nx">k</span><span class="p">)</span> <span class="o">=&gt;</span> <span class="nx">k</span><span class="p">.</span><span class="nx">id</span><span class="p">.</span><span class="nf">toLowerCase</span><span class="p">()</span> <span class="o">===</span> <span class="nx">id</span><span class="p">);</span>
+      <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nx">entry</span><span class="p">)</span> <span class="p">{</span>
+        <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Mint did not return requested keyset </span><span class="p">${</span><span class="nx">info</span><span class="p">.</span><span class="nx">id</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+      <span class="p">}</span>
+      <span class="kd">const</span> <span class="na">candidate</span><span class="p">:</span> <span class="nx">MintKeysetResponse</span> <span class="o">=</span> <span class="p">{</span>
+        <span class="p">...</span><span class="nx">entry</span><span class="p">,</span>
+        <span class="nx">id</span><span class="p">,</span>
+        <span class="nx">unit</span><span class="p">,</span>
+        <span class="na">active</span><span class="p">:</span> <span class="nx">info</span><span class="p">.</span><span class="nx">active</span><span class="p">,</span>
+        <span class="na">input_fee_ppk</span><span class="p">:</span> <span class="nx">fee</span><span class="p">,</span>
+        <span class="na">final_expiry</span><span class="p">:</span> <span class="nx">expiry</span><span class="p">,</span>
+      <span class="p">};</span>
+      <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nf">verifyKeysetId</span><span class="p">(</span><span class="nx">candidate</span><span class="p">))</span> <span class="p">{</span>
+        <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Keyset ID verification failed for </span><span class="p">${</span><span class="nx">info</span><span class="p">.</span><span class="nx">id</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+      <span class="p">}</span>
+      <span class="nx">staged</span><span class="p">.</span><span class="nf">set</span><span class="p">(</span><span class="nx">id</span><span class="p">,</span> <span class="p">{</span>
+        <span class="nx">id</span><span class="p">,</span>
+        <span class="nx">unit</span><span class="p">,</span>
+        <span class="na">active</span><span class="p">:</span> <span class="nx">info</span><span class="p">.</span><span class="nx">active</span><span class="p">,</span>
+        <span class="na">input_fee_ppk</span><span class="p">:</span> <span class="nx">fee</span><span class="p">,</span>
+        <span class="na">final_expiry</span><span class="p">:</span> <span class="nx">expiry</span><span class="p">,</span>
+        <span class="na">keys</span><span class="p">:</span> <span class="p">{</span> <span class="p">...</span><span class="nx">entry</span><span class="p">.</span><span class="nx">keys</span> <span class="p">},</span>
+      <span class="p">});</span>
+    <span class="p">}</span>
+
+    <span class="k">if </span><span class="p">(</span><span class="nx">gen</span> <span class="o">===</span> <span class="k">this</span><span class="p">.</span><span class="nx">syncGeneration</span><span class="p">)</span> <span class="p">{</span>
+      <span class="k">this</span><span class="p">.</span><span class="nx">keysets</span> <span class="o">=</span> <span class="nx">staged</span><span class="p">;</span>
+    <span class="p">}</span>
+  <span class="p">}</span>
+
+  <span class="nf">allKeysets</span><span class="p">():</span> <span class="nx">VerifiedKeyset</span><span class="p">[]</span> <span class="p">{</span>
+    <span class="k">return</span> <span class="nb">Array</span><span class="p">.</span><span class="k">from</span><span class="p">(</span><span class="k">this</span><span class="p">.</span><span class="nx">keysets</span><span class="p">.</span><span class="nf">values</span><span class="p">(),</span> <span class="nx">cloneKeyset</span><span class="p">);</span>
+  <span class="p">}</span>
+
+  <span class="nf">resolveKeyset</span><span class="p">(</span><span class="nx">idOrShort</span><span class="p">:</span> <span class="kr">string</span><span class="p">):</span> <span class="nx">VerifiedKeyset</span> <span class="p">{</span>
+    <span class="kd">const</span> <span class="nx">fullId</span> <span class="o">=</span> <span class="nf">resolveShortKeysetId</span><span class="p">(</span>
+      <span class="nx">idOrShort</span><span class="p">,</span>
+      <span class="nb">Array</span><span class="p">.</span><span class="k">from</span><span class="p">(</span><span class="k">this</span><span class="p">.</span><span class="nx">keysets</span><span class="p">.</span><span class="nf">keys</span><span class="p">())</span>
+    <span class="p">);</span>
+    <span class="kd">const</span> <span class="nx">ks</span> <span class="o">=</span> <span class="k">this</span><span class="p">.</span><span class="nx">keysets</span><span class="p">.</span><span class="nf">get</span><span class="p">(</span><span class="nx">fullId</span><span class="p">);</span>
+    <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nx">ks</span><span class="p">)</span> <span class="p">{</span>
+      <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Unknown keyset ID: </span><span class="p">${</span><span class="nx">idOrShort</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="k">return</span> <span class="nf">cloneKeyset</span><span class="p">(</span><span class="nx">ks</span><span class="p">);</span>
+  <span class="p">}</span>
+
+  <span class="cm">/**
+   * Select the cheapest active, unexpired keyset for `unit`.
+   * Tie-breaks by latest `final_expiry` (no expiry preferred over finite expiry).
+   */</span>
+  <span class="nf">getActiveKeyset</span><span class="p">(</span>
+    <span class="nx">unit</span><span class="p">:</span> <span class="kr">string</span><span class="p">,</span>
+    <span class="nx">nowUnix</span><span class="p">:</span> <span class="kr">number</span> <span class="o">=</span> <span class="nb">Math</span><span class="p">.</span><span class="nf">floor</span><span class="p">(</span><span class="nb">Date</span><span class="p">.</span><span class="nf">now</span><span class="p">()</span> <span class="o">/</span> <span class="mi">1000</span><span class="p">)</span>
+  <span class="p">):</span> <span class="nx">VerifiedKeyset</span> <span class="o">|</span> <span class="kc">undefined</span> <span class="p">{</span>
+    <span class="kd">const</span> <span class="nx">targetUnit</span> <span class="o">=</span> <span class="nx">unit</span><span class="p">.</span><span class="nf">toLowerCase</span><span class="p">();</span>
+    <span class="kd">const</span> <span class="nx">candidates</span> <span class="o">=</span> <span class="nb">Array</span><span class="p">.</span><span class="k">from</span><span class="p">(</span><span class="k">this</span><span class="p">.</span><span class="nx">keysets</span><span class="p">.</span><span class="nf">values</span><span class="p">()).</span><span class="nf">filter</span><span class="p">(</span>
+      <span class="p">(</span><span class="nx">k</span><span class="p">)</span> <span class="o">=&gt;</span>
+        <span class="nx">k</span><span class="p">.</span><span class="nx">active</span> <span class="o">&amp;&amp;</span>
+        <span class="nx">k</span><span class="p">.</span><span class="nx">unit</span> <span class="o">===</span> <span class="nx">targetUnit</span> <span class="o">&amp;&amp;</span>
+        <span class="p">(</span><span class="nx">k</span><span class="p">.</span><span class="nx">final_expiry</span> <span class="o">===</span> <span class="kc">null</span> <span class="o">||</span> <span class="nx">k</span><span class="p">.</span><span class="nx">final_expiry</span> <span class="o">&gt;</span> <span class="nx">nowUnix</span><span class="p">)</span>
+    <span class="p">);</span>
+    <span class="nx">candidates</span><span class="p">.</span><span class="nf">sort</span><span class="p">((</span><span class="nx">a</span><span class="p">,</span> <span class="nx">b</span><span class="p">)</span> <span class="o">=&gt;</span> <span class="p">{</span>
+      <span class="k">if </span><span class="p">(</span><span class="nx">a</span><span class="p">.</span><span class="nx">input_fee_ppk</span> <span class="o">!==</span> <span class="nx">b</span><span class="p">.</span><span class="nx">input_fee_ppk</span><span class="p">)</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nx">a</span><span class="p">.</span><span class="nx">input_fee_ppk</span> <span class="o">-</span> <span class="nx">b</span><span class="p">.</span><span class="nx">input_fee_ppk</span><span class="p">;</span>
+      <span class="p">}</span>
+      <span class="kd">const</span> <span class="nx">expA</span> <span class="o">=</span> <span class="nx">a</span><span class="p">.</span><span class="nx">final_expiry</span> <span class="o">??</span> <span class="nb">Number</span><span class="p">.</span><span class="nx">MAX_SAFE_INTEGER</span><span class="p">;</span>
+      <span class="kd">const</span> <span class="nx">expB</span> <span class="o">=</span> <span class="nx">b</span><span class="p">.</span><span class="nx">final_expiry</span> <span class="o">??</span> <span class="nb">Number</span><span class="p">.</span><span class="nx">MAX_SAFE_INTEGER</span><span class="p">;</span>
+      <span class="k">return</span> <span class="nx">expB</span> <span class="o">-</span> <span class="nx">expA</span><span class="p">;</span>
+    <span class="p">});</span>
+    <span class="kd">const</span> <span class="nx">best</span> <span class="o">=</span> <span class="nx">candidates</span><span class="p">[</span><span class="mi">0</span><span class="p">];</span>
+    <span class="k">return</span> <span class="nx">best</span> <span class="p">?</span> <span class="nf">cloneKeyset</span><span class="p">(</span><span class="nx">best</span><span class="p">)</span> <span class="p">:</span> <span class="kc">undefined</span><span class="p">;</span>
+  <span class="p">}</span>
+
+  <span class="nf">feeForProofIds</span><span class="p">(</span><span class="nx">proofKeysetIds</span><span class="p">:</span> <span class="k">readonly</span> <span class="kr">string</span><span class="p">[]):</span> <span class="kr">number</span> <span class="p">{</span>
+    <span class="kd">const</span> <span class="nx">lookup</span> <span class="o">=</span> <span class="k">new</span> <span class="nb">Map</span><span class="o">&lt;</span><span class="kr">string</span><span class="p">,</span> <span class="kr">number</span><span class="o">&gt;</span><span class="p">();</span>
+    <span class="k">for </span><span class="p">(</span><span class="kd">const</span> <span class="p">[</span><span class="nx">id</span><span class="p">,</span> <span class="nx">ks</span><span class="p">]</span> <span class="k">of</span> <span class="k">this</span><span class="p">.</span><span class="nx">keysets</span><span class="p">)</span> <span class="p">{</span>
+      <span class="nx">lookup</span><span class="p">.</span><span class="nf">set</span><span class="p">(</span><span class="nx">id</span><span class="p">,</span> <span class="nx">ks</span><span class="p">.</span><span class="nx">input_fee_ppk</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="kd">const</span> <span class="nx">resolved</span> <span class="o">=</span> <span class="nx">proofKeysetIds</span><span class="p">.</span><span class="nf">map</span><span class="p">((</span><span class="nx">id</span><span class="p">)</span> <span class="o">=&gt;</span> <span class="k">this</span><span class="p">.</span><span class="nf">resolveKeyset</span><span class="p">(</span><span class="nx">id</span><span class="p">).</span><span class="nx">id</span><span class="p">);</span>
+    <span class="k">return</span> <span class="nf">calculateInputFee</span><span class="p">(</span><span class="nx">resolved</span><span class="p">,</span> <span class="nx">lookup</span><span class="p">);</span>
+  <span class="p">}</span>
+<span class="p">}</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Next we update <code>src/mint.ts</code> to expose <code>getKeys()</code>, <code>getKeysById(id)</code>, and <code>getKeysets()</code> alongside <code>checkHealth()</code> and the full <code>NUT-06</code> <code>getInfo()</code>, and re-export the new module from <code>src/index.ts</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="typescript"><span class="k">import</span> <span class="kd">type</span> <span class="p">{</span>
+  <span class="nx">GetKeysResponse</span><span class="p">,</span>
+  <span class="nx">GetKeysetsResponse</span><span class="p">,</span>
+  <span class="nx">MintInfo</span><span class="p">,</span>
+<span class="p">}</span> <span class="k">from</span> <span class="dl">"</span><span class="s2">./keyset.js</span><span class="dl">"</span><span class="p">;</span>
+
+<span class="k">export</span> <span class="kd">type</span> <span class="nx">FetchFn</span> <span class="o">=</span> <span class="k">typeof</span> <span class="nx">fetch</span><span class="p">;</span>
+
+<span class="k">export</span> <span class="kr">interface</span> <span class="nx">HealthResponse</span> <span class="p">{</span>
+  <span class="nl">status</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">name</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">version</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">type</span> <span class="nx">MintInfoStub</span> <span class="o">=</span> <span class="nx">MintInfo</span><span class="p">;</span>
+
+<span class="k">export</span> <span class="kd">class</span> <span class="nc">MintClient</span> <span class="p">{</span>
+  <span class="k">readonly</span> <span class="nx">mintUrl</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="k">private</span> <span class="k">readonly</span> <span class="nx">fetchFn</span><span class="p">:</span> <span class="nx">FetchFn</span><span class="p">;</span>
+
+  <span class="nf">constructor</span><span class="p">(</span><span class="nx">mintUrl</span><span class="p">:</span> <span class="kr">string</span><span class="p">,</span> <span class="nx">fetchFn</span><span class="p">:</span> <span class="nx">FetchFn</span> <span class="o">=</span> <span class="nx">fetch</span><span class="p">)</span> <span class="p">{</span>
+    <span class="c1">// Strip trailing slashes (matching NUT-00's token Mint URL rule).</span>
+    <span class="k">this</span><span class="p">.</span><span class="nx">mintUrl</span> <span class="o">=</span> <span class="nx">mintUrl</span><span class="p">.</span><span class="nf">replace</span><span class="p">(</span><span class="sr">/</span><span class="se">\/</span><span class="sr">+$/</span><span class="p">,</span> <span class="dl">""</span><span class="p">);</span>
+    <span class="k">this</span><span class="p">.</span><span class="nx">fetchFn</span> <span class="o">=</span> <span class="nx">fetchFn</span><span class="p">;</span>
+  <span class="p">}</span>
+
+  <span class="k">private</span> <span class="k">async</span> <span class="nx">getJson</span><span class="o">&lt;</span><span class="nx">T</span><span class="o">&gt;</span><span class="p">(</span><span class="nx">path</span><span class="p">:</span> <span class="kr">string</span><span class="p">):</span> <span class="nb">Promise</span><span class="o">&lt;</span><span class="nx">T</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="kd">const</span> <span class="nx">res</span> <span class="o">=</span> <span class="k">await</span> <span class="k">this</span><span class="p">.</span><span class="nf">fetchFn</span><span class="p">(</span><span class="s2">`</span><span class="p">${</span><span class="k">this</span><span class="p">.</span><span class="nx">mintUrl</span><span class="p">}${</span><span class="nx">path</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+    <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nx">res</span><span class="p">.</span><span class="nx">ok</span><span class="p">)</span> <span class="p">{</span>
+      <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Mint HTTP </span><span class="p">${</span><span class="nx">res</span><span class="p">.</span><span class="nx">status</span><span class="p">}</span><span class="s2"> on GET </span><span class="p">${</span><span class="nx">path</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="k">return </span><span class="p">(</span><span class="k">await</span> <span class="nx">res</span><span class="p">.</span><span class="nf">json</span><span class="p">())</span> <span class="kd">as </span><span class="nx">T</span><span class="p">;</span>
+  <span class="p">}</span>
+
+  <span class="k">async</span> <span class="nf">checkHealth</span><span class="p">():</span> <span class="nb">Promise</span><span class="o">&lt;</span><span class="nx">HealthResponse</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">return</span> <span class="k">this</span><span class="p">.</span><span class="nx">getJson</span><span class="o">&lt;</span><span class="nx">HealthResponse</span><span class="o">&gt;</span><span class="p">(</span><span class="dl">"</span><span class="s2">/health</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+
+  <span class="k">async</span> <span class="nf">getInfo</span><span class="p">():</span> <span class="nb">Promise</span><span class="o">&lt;</span><span class="nx">MintInfo</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">return</span> <span class="k">this</span><span class="p">.</span><span class="nx">getJson</span><span class="o">&lt;</span><span class="nx">MintInfo</span><span class="o">&gt;</span><span class="p">(</span><span class="dl">"</span><span class="s2">/v1/info</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+
+  <span class="k">async</span> <span class="nf">getKeys</span><span class="p">():</span> <span class="nb">Promise</span><span class="o">&lt;</span><span class="nx">GetKeysResponse</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">return</span> <span class="k">this</span><span class="p">.</span><span class="nx">getJson</span><span class="o">&lt;</span><span class="nx">GetKeysResponse</span><span class="o">&gt;</span><span class="p">(</span><span class="dl">"</span><span class="s2">/v1/keys</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+
+  <span class="k">async</span> <span class="nf">getKeysById</span><span class="p">(</span><span class="nx">keysetId</span><span class="p">:</span> <span class="kr">string</span><span class="p">):</span> <span class="nb">Promise</span><span class="o">&lt;</span><span class="nx">GetKeysResponse</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">return</span> <span class="k">this</span><span class="p">.</span><span class="nx">getJson</span><span class="o">&lt;</span><span class="nx">GetKeysResponse</span><span class="o">&gt;</span><span class="p">(</span>
+      <span class="s2">`/v1/keys/</span><span class="p">${</span><span class="nf">encodeURIComponent</span><span class="p">(</span><span class="nx">keysetId</span><span class="p">)}</span><span class="s2">`</span>
+    <span class="p">);</span>
+  <span class="p">}</span>
+
+  <span class="k">async</span> <span class="nf">getKeysets</span><span class="p">():</span> <span class="nb">Promise</span><span class="o">&lt;</span><span class="nx">GetKeysetsResponse</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">return</span> <span class="k">this</span><span class="p">.</span><span class="nx">getJson</span><span class="o">&lt;</span><span class="nx">GetKeysetsResponse</span><span class="o">&gt;</span><span class="p">(</span><span class="dl">"</span><span class="s2">/v1/keysets</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+<span class="p">}</span></code></pre>
+</div>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="typescript"><span class="k">export</span> <span class="p">{</span>
+  <span class="kd">type</span> <span class="nx">KeysetKeys</span><span class="p">,</span>
+  <span class="kd">type</span> <span class="nx">MintKeysetInfo</span><span class="p">,</span>
+  <span class="kd">type</span> <span class="nx">MintKeysetResponse</span><span class="p">,</span>
+  <span class="kd">type</span> <span class="nx">GetKeysResponse</span><span class="p">,</span>
+  <span class="kd">type</span> <span class="nx">GetKeysetsResponse</span><span class="p">,</span>
+  <span class="kd">type</span> <span class="nx">MintInfo</span><span class="p">,</span>
+  <span class="kd">type</span> <span class="nx">KeysetClientLike</span><span class="p">,</span>
+  <span class="kd">type</span> <span class="nx">VerifiedKeyset</span><span class="p">,</span>
+  <span class="nx">deriveKeysetIdV1</span><span class="p">,</span>
+  <span class="nx">deriveKeysetIdV2</span><span class="p">,</span>
+  <span class="nx">verifyKeysetId</span><span class="p">,</span>
+  <span class="nx">resolveShortKeysetId</span><span class="p">,</span>
+  <span class="nx">calculateInputFee</span><span class="p">,</span>
+  <span class="nx">KeyChain</span><span class="p">,</span>
+<span class="p">}</span> <span class="k">from</span> <span class="dl">"</span><span class="s2">./keyset.js</span><span class="dl">"</span><span class="p">;</span></code></pre>
+</div>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_hands_on_exercises">Hands-On Exercises</h3>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p><strong>V2 preimage construction:</strong> Suppose a Mint publishes two keys (<code>1</code> and <code>2</code>) for <code>unit = "SAT"</code> with <code>input_fee_ppk = 0</code> and <code>final_expiry = null</code>. Write down the exact UTF-8 preimage string (using placeholders <code>&lt;k1&gt;</code> and <code>&lt;k2&gt;</code> for the lowercase compressed pubkey hex) before <code>SHA-256</code>. Which fields are omitted, and why?</p>
+</li>
+<li>
+<p><strong>Crossing a 1,000-ppk fee boundary:</strong> Alice wants to swap proofs from a keyset charging <code>250 ppk</code> per input. She initially selects 4 proofs totaling <code>16</code> sats. What is the input fee, and what maximum output amount can she request? If she adds a 5th proof of <code>1</code> sat so her inputs total <code>17</code> sats, does her spendable output amount increase? Explain why.</p>
+</li>
+<li>
+<p><strong>Short-ID ambiguity:</strong> A Mint has two cached V2 keysets whose IDs both start with <code>015ba18a8adcd02e</code>. Alice receives a compact token carrying that 16-character <code>s_id</code>. What must her wallet do, and how can the sender resolve the ambiguity?</p>
+</li>
+<li>
+<p><strong>Keyset rotation and tamper detection (coding):</strong> Using our <code>KeyChain</code> class in <code>ts-wallet-poc/src/keyset.ts</code>, write a test simulating a Mint rotating from an initial <code>sat</code> keyset to a second active <code>sat</code> keyset (flipping the first keyset&#8217;s <code>active</code> flag to <code>false</code> while leaving its fee and expiry intact). Verify that <code>KeyChain.sync()</code> succeeds, <code>getActiveKeyset("sat")</code> selects the new keyset, <code>feeForProofIds</code> still computes fees for proofs from the inactive keyset, and mutating <code>input_fee_ppk</code> on a cached V2 keyset causes <code>sync()</code> to throw and roll back cleanly.</p>
+</li>
+</ol>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_review_questions">Review Questions</h3>
+<div class="paragraph">
+<p>Check your intuition before moving on (answers appear in <a href="/book/appd#appd_answer_key" data-book-nav="appd">Appendix D</a>).</p>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p><strong>1. When deriving a NUT-02 Keyset ID V2 (prefix 01) for a sat keyset with input_fee_ppk = 0 and final_expiry = null, which segments appear in the UTF-8 preimage hashed by SHA-256?</strong></p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><a href="/book/appd#ans-ch05-q1-A" data-book-nav="appd">A. Raw 33-byte binary pubkeys concatenated in ascending amount order, with no unit or metadata.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch05-q1-B">B. Amount-labelled lowercase pubkeys sorted numerically, followed by |unit:sat, |input_fee_ppk:0, and |final_expiry:0.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch05-q1-C">C. Amount-labelled lowercase pubkeys sorted numerically, followed by |unit:sat only (omitting both zero fee and null expiry).</a></p>
+</li>
+<li>
+<p><a href="#ans-ch05-q1-D">D. Amount-labelled lowercase pubkeys sorted lexicographically by amount string, followed by |unit:sat and |active:true.</a></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p><strong>2. A wallet spends 4 proofs from a sat keyset with input_fee_ppk = 250. What is the exact NUT-02 input fee, and what happens to the fee if the wallet adds a 5th proof from that same keyset?</strong></p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><a href="/book/appd#ans-ch05-q2-A" data-book-nav="appd">A. 1 sat for 4 proofs, and 2 sats for 5 proofs.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch05-q2-B">B. 1 sat for 4 proofs, and still 1 sat for 5 proofs because fees round down.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch05-q2-C">C. 4 sats for 4 proofs, and 5 sats for 5 proofs because each proof rounds up individually.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch05-q2-D">D. 0 sats for 4 proofs, and 1 sat for 5 proofs because fees only apply strictly above 1000 ppk.</a></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p><strong>3. A Mint operator rotates keyset K-old by setting active = false while a wallet&#8217;s NUT-08 melt request referencing K-old for change outputs has already been accepted (inputs marked PENDING). Under NUT-02, what must the Mint do when the melt settles with positive change?</strong></p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><a href="/book/appd#ans-ch05-q3-A" data-book-nav="appd">A. Reject the in-flight change outputs with error 12002 because K-old is now inactive.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch05-q3-B">B. Still sign the accepted request&#8217;s change outputs with K-old, while refusing any new output requests targeting K-old.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch05-q3-C">C. Immediately purge K-old&#8217;s spent-proof table so holders can no longer redeem K-old proofs.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch05-q3-D">D. Re-sign the outputs silently using K-new&#8217;s private keys without changing the BlindedMessage keyset ID.</a></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p><strong>4. A wallet receives a compact token carrying a 16-character short keyset ID (s_id) that matches two different cached V2 keysets from the same Mint. What must the wallet do?</strong></p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><a href="/book/appd#ans-ch05-q4-A" data-book-nav="appd">A. Pick the newer active keyset automatically and proceed with the swap.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch05-q4-B">B. Send the 16-character short ID directly to GET /v1/keys/{id} and let the Mint disambiguate it.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch05-q4-C">C. Fail parsing with an error because ambiguous short keyset IDs cannot be resolved safely.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch05-q4-D">D. Try unblinding or verifying against both keysets in turn until one succeeds.</a></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_what_comes_next">What Comes Next</h3>
+<div class="paragraph">
+<p>Our wallet can now discover a Mint&#8217;s capabilities (<code>GET /v1/info</code>), synchronize and cryptographically verify its active and inactive keysets (<code>GET /v1/keysets</code>, <code>GET /v1/keys/{keyset_id}</code>), and compute exact per-input fees.
+In <a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">[ch06_tokens_and_swaps]</a>, we put those pieces into motion: executing blind swaps (<code>POST /v1/swap</code>), checking spent states (<code>POST /v1/checkstate</code>), selecting coins accurately under fees, and serializing compact binary V4 (<code>cashuB</code>) tokens.</p>
+</div>
+</div>
+</div>
+</div>
+<div id="footnotes">
+<hr>
+<div class="footnote" id="_footnotedef_1">
+<a href="#_footnoteref_1">1</a>. <code>cashubtc/nuts#182</code> (Keyset ID V2 and <code>final_expiry</code>, covering the expiry design proposed in <code>cashubtc/nuts#229</code>).
+</div>
+<div class="footnote" id="_footnotedef_2">
+<a href="#_footnoteref_2">2</a>. <code>cashubtc/cashu-ts#1134</code> (<code>getDecodedTokenBinary</code> leaving 16-character short keyset IDs unresolved).
+</div>
+<div class="footnote" id="_footnotedef_3">
+<a href="#_footnoteref_3">3</a>. <code>cashubtc/nuts#126</code> (introducing <code>input_fee_ppk</code> and rejecting percentage-only melt fees that could be bypassed with many 1-sat proofs).
+</div>
+<div class="footnote" id="_footnotedef_4">
+<a href="#_footnoteref_4">4</a>. <code>cashubtc/cashu-ts#310</code> (under-selecting proofs when fees cross a threshold) and <code>cashubtc/cdk#2772</code> (melt swap underestimating its own input fee).
+</div>
+<div class="footnote" id="_footnotedef_5">
+<a href="#_footnoteref_5">5</a>. <code>cashubtc/cdk#2447</code> (change outputs rejected when a keyset rotates mid-melt).
+</div>
+<div class="footnote" id="_footnotedef_6">
+<a href="#_footnoteref_6">6</a>. <code>cashubtc/cdk#1945</code> (past <code>final_expiry</code> accepted on rotation) and <code>cashubtc/cdk#2755</code> (proof selection picking expired keysets).
+</div>
+<div class="footnote" id="_footnotedef_7">
+<a href="#_footnoteref_7">7</a>. <code>cashubtc/cdk#2702</code> (ghost keyset staying cached as active and failing with error <code>12001</code>).
+</div>
+<div class="footnote" id="_footnotedef_8">
+<a href="#_footnoteref_8">8</a>. <code>cashubtc/nuts#238</code> (Mint identification via <code>NUT-06</code> <code>pubkey</code>) and <code>cashubtc/nuts#414</code> (open proposal to sign <code>MintInfo</code>).
+</div>
+<div class="footnote" id="_footnotedef_9">
+<a href="#_footnoteref_9">9</a>. <code>cashubtc/nuts#297</code> (handling skewed Mint clocks in <code>MintInfo.time</code>).
+</div>
+</div>

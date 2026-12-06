@@ -1,0 +1,130 @@
+{
+  "chapter": 12,
+  "title": "Chapter 12: Keysets v3: BLS12-381 Pairings and Whole-Transaction Transcripts",
+  "questions": [
+    {
+      "id": "ch12-q1",
+      "prompt": "Why does Keysets v3 (BLS12-381) eliminate NUT-12 DLEQ proofs, and which Mint responsibility still cannot be delegated to public verification?",
+      "options": {
+        "A": "BLS12-381 uses symmetric MACs verified with a shared secret, so the Mint must still keep all keyset public keys private.",
+        "B": "Checking e(C, g2) == e(Y, K) verifies signatures publicly with K, while the Mint must still track spent Y values.",
+        "C": "Multiplicative blinding embeds private key a inside C, while the Mint must still store every wallet's blinding factor r.",
+        "D": "G2 points are 48 bytes and compress DLEQ proofs inside C, while the Mint must still verify NUT-12 proofs on BATs."
+      },
+      "correct": "B",
+      "onWrong": {
+        "A": "BLS12-381 uses asymmetric bilinear pairings (not symmetric MACs), and Mint public keys K in G2 are published openly.",
+        "C": "Multiplicative blinding cancels r without exposing private key a, and the Mint never learns or stores a wallet's blinding factor r.",
+        "D": "G1 points are 48 bytes (G2 is 96 bytes), and v3 proofs carry no DLEQ at all — public pairing checks replace DLEQ completely."
+      },
+      "onWrongPair": {
+        "A,C": "Bilinear pairings let anyone verify e(C, g2) == e(Y, K) using public K (eliminating DLEQ), while the Mint still tracks spent Y values.",
+        "A,D": "Public pairing verification e(C, g2) == e(Y, K) removes DLEQ (and G2 is 96 bytes), while double-spend checks still require a spent-Y store.",
+        "C,D": "The Mint never sees r and v3 omits DLEQ entirely: e(C, g2) == e(Y, K) verifies signatures publicly, while the Mint still tracks spent Y values."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — bilinear pairing e(C, g2) == e(Y, K) makes Mint signatures publicly verifiable without DLEQ, while the Mint still tracks spent Y values.",
+        "A": "Right! BLS12-381 pairings verify signatures publicly with K (no DLEQ), while double-spend prevention still needs the spent-Y database.",
+        "C": "Right! The Mint never learns r; e(C, g2) == e(Y, K) verifies signatures publicly without DLEQ, and the Mint still tracks spent Y values.",
+        "D": "Right! G1 is 48 B / G2 is 96 B, v3 drops DLEQ thanks to e(C, g2) == e(Y, K), and the Mint still tracks spent Y values.",
+        "A,C": "Exactly — e(C, g2) == e(Y, K) replaces DLEQ with public verification, while the Mint still needs its spent-Y store.",
+        "A,D": "Exactly — bilinear pairing checks replace DLEQ publicly using K, and the Mint still tracks spent Y values for double-spends.",
+        "C,D": "Exactly — public pairing verification eliminates DLEQ, while double-spend prevention still requires tracking spent Y values.",
+        "A,C,D": "Quick reset: e(C, g2) == e(Y, K) lets anyone verify a v3 signature using public K (eliminating DLEQ), while the Mint still tracks spent Y values."
+      }
+    },
+    {
+      "id": "ch12-q2",
+      "prompt": "For proofs sharing one denomination key K, why does batch verification multiply each proof by a Fiat-Shamir weight instead of checking e(sum C, g2) == e(sum Y, K)?",
+      "options": {
+        "A": "Without weights, summing two G1 points leaves the prime-order subgroup and fails canonical coordinate validation on verification.",
+        "B": "Without weights, pairing verification cannot group multiple proofs under one shared G2 key K inside a single multi-pairing.",
+        "C": "Without weights, an attacker can craft invalid signatures C1 + Delta and C2 - Delta whose errors cancel in the sum.",
+        "D": "Without weights, rejection sampling against the scalar field order fails on even indices and leaks the blinding factor r."
+      },
+      "correct": "C",
+      "onWrong": {
+        "A": "The prime-order G1 subgroup is closed under point addition; Fiat-Shamir weights are a cryptographic defense against cancelling errors.",
+        "B": "Unweighted grouping by key K already works algebraically — weights are needed to prevent cancelling errors like C1 + Delta and C2 - Delta.",
+        "D": "Weights are public values derived from the batch transcript — they protect against forged cancelling signatures, not r leakage."
+      },
+      "onWrongPair": {
+        "A,B": "Fiat-Shamir weights stop an attacker from crafting invalid signatures C1 + Delta and C2 - Delta whose errors cancel in an unweighted sum.",
+        "A,D": "G1 is closed under addition and weights do not hide r — they stop cancelling errors like C1 + Delta and C2 - Delta.",
+        "B,D": "Shared K grouping is actually how batch verification saves pairings; weights make cancelling errors (C1 + Delta, C2 - Delta) infeasible."
+      },
+      "onCorrectByHistory": {
+        "": "Nailed it — Fiat-Shamir weights derived from the whole batch make cancelling errors (C1 + Delta, C2 - Delta) overwhelmingly unlikely.",
+        "A": "Right! G1 is closed under addition; weights prevent invalid signatures whose +Delta and -Delta errors cancel out.",
+        "B": "Right! Grouping by K saves pairings, and Fiat-Shamir weights prevent cancelling errors (+Delta / -Delta).",
+        "D": "Right! Unpredictable batch-derived weights stop an attacker from cancelling errors across two forged signatures.",
+        "A,B": "Exactly — Fiat-Shamir weights stop cancelling errors like C1 + Delta and C2 - Delta.",
+        "A,D": "Exactly — batch-committed weights prevent cancelling forged signatures (+Delta and -Delta).",
+        "B,D": "Exactly — Fiat-Shamir weights make +Delta and -Delta cancellation infeasible in batch verification.",
+        "A,B,D": "Quick reset: Unweighted batch sums allow cancelling errors (C1 + Delta, C2 - Delta), so v3 derives public Fiat-Shamir weights."
+      }
+    },
+    {
+      "id": "ch12-q3",
+      "prompt": "Why does Keysets v3 derive a per-input digest from both tx digest and input id instead of signing tx digest directly?",
+      "options": {
+        "A": "Mixing input id stops replaying Input 0's signature onto Input 1 when both share a key, while tx digest locks outputs.",
+        "B": "Mixing input id hides output amounts from the Mint so blind signatures cannot be linked to input denominations.",
+        "C": "Mixing input id removes the need for an offline co-signer to inspect the full TLV transcript before signing.",
+        "D": "Mixing input id lets a single BIP-340 witness authorize both a proof input and a 0xF1 HTTP request simultaneously."
+      },
+      "correct": "A",
+      "onWrong": {
+        "B": "The Mint still sees every input and output amount in the transaction to verify balance; input id prevents cross-input signature replay.",
+        "C": "Offline signers MUST still receive and validate the full transcript before signing — a hash alone never proves what outputs were committed.",
+        "D": "0xF1 containers are forbidden inside transactions and use a separate domain tag (Cashu_AuthorizedRequest)."
+      },
+      "onWrongPair": {
+        "B,C": "input id ties a signature to one specific input container (stopping replay onto another input with the same key), while tx digest locks all outputs.",
+        "B,D": "tx digest locks every output and quote, and mixing input id stops a signature for Input 0 from being replayed onto Input 1.",
+        "C,D": "Offline signers must still verify the full transcript; mixing input id prevents cross-input replay while tx digest commits all outputs."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — input id prevents cross-input signature replay when inputs share a signer key, while tx digest commits every output and quote.",
+        "B": "Right! Mixing input id prevents replaying Input 0's signature onto Input 1, while tx digest binds all outputs.",
+        "C": "Right! Signers still verify the full transcript, and mixing input id prevents signature replay across inputs sharing a key.",
+        "D": "Right! 0xF1 is separate; mixing input id ties each BIP-340 witness to one specific input while tx digest commits the whole transaction.",
+        "B,C": "Exactly — input id stops cross-input replay, and tx digest binds every output and quote.",
+        "B,D": "Exactly — mixing input id prevents cross-input replay while tx digest locks the transaction's outputs.",
+        "C,D": "Exactly — input id ties the witness to one specific input container while tx digest commits the entire transaction.",
+        "B,C,D": "Quick reset: Mixing input id stops signature replay across inputs sharing a key, while tx digest commits every output and quote."
+      }
+    },
+    {
+      "id": "ch12-q4",
+      "prompt": "A melt quote offers two fee options with the same 3-sat reserve (index 0 and index 1). How do their 0x22 TLV containers differ?",
+      "options": {
+        "A": "Both containers are identical because tag 03 is omitted whenever two fee options share the same reserve amount.",
+        "B": "Index 0 omits tag 03 while index 1 appends ASCII '1' (03 00 01 31), changing the transaction digest.",
+        "C": "Index 0 appends tag 03 as four zero bytes (03 00 04 00000000) while index 1 appends 03 00 04 00000001.",
+        "D": "Index 0 appends empty minimal-BE tag 03 (03 00 00) while index 1 appends 03 00 01 01, giving distinct digests."
+      },
+      "correct": "D",
+      "onWrong": {
+        "A": "Omitting tag 03 would let two distinct fee options collide on the same digest; 0x22 includes tag 03 whenever fee options exist.",
+        "B": "Tag 03 is present even for index 0 (03 00 00) and encodes the index as minimal big-endian bytes, not ASCII characters.",
+        "C": "Integer values in TLV records use minimal big-endian encoding (0 encodes as empty bytes, 1 as 0x01), not fixed 4-byte integers."
+      },
+      "onWrongPair": {
+        "A,B": "Whenever fee options exist, 0x22 encodes tag 03 with minimal big-endian bytes: 03 00 00 for index 0 and 03 00 01 01 for index 1.",
+        "A,C": "0x22 includes tag 03 using minimal big-endian encoding (03 00 00 for 0, 03 00 01 01 for 1) so equal-reserve options get distinct digests.",
+        "B,C": "TLV integers use minimal big-endian bytes (0 -> empty, 1 -> 0x01), so index 0 is 03 00 00 and index 1 is 03 00 01 01."
+      },
+      "onCorrectByHistory": {
+        "": "Nailed it — minimal big-endian encodes 0 as empty bytes (03 00 00) and 1 as 0x01 (03 00 01 01), keeping equal-reserve options distinct.",
+        "A": "Right! Tag 03 is always present when fee options exist: 03 00 00 for index 0 and 03 00 01 01 for index 1.",
+        "B": "Right! Index 0 is encoded as empty minimal-BE (03 00 00) and index 1 as raw byte 0x01 (03 00 01 01), not ASCII.",
+        "C": "Right! Minimal big-endian uses 0 bytes for 0 (03 00 00) and 1 byte for 1 (03 00 01 01), not fixed 4-byte widths.",
+        "A,B": "Exactly — 03 00 00 for index 0 and 03 00 01 01 for index 1 ensure distinct transaction digests.",
+        "A,C": "Exactly — minimal-BE tag 03 encodes index 0 as 03 00 00 and index 1 as 03 00 01 01.",
+        "B,C": "Exactly — minimal big-endian gives 03 00 00 for index 0 and 03 00 01 01 for index 1.",
+        "A,B,C": "Quick reset: 0x22 encodes fee index with minimal big-endian bytes whenever fee options exist: 03 00 00 for 0 and 03 00 01 01 for 1."
+      }
+    }
+  ]
+}

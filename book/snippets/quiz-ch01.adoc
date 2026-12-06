@@ -1,0 +1,43 @@
+=== Review Questions
+
+Check your intuition before moving on (answers appear in <<appd_answer_key,Appendix D>>).
+
+[%unbreakable]
+--
+*1. In the carbon-lined envelope analogy, why can't Bob (the Mint) link Alice's withdrawal to Carol's redemption from the cryptographic transcript alone?*
+
+* <<ans-ch01-q1-A,A. Alice encrypts the serial number with Carol's public key before handing the sealed envelope to Bob.>>
+* <<ans-ch01-q1-B,B. Bob deletes his database of issued blind signatures as soon as Alice disconnects from the Mint.>>
+* <<ans-ch01-q1-C,C. Bob stamps the sealed envelope without seeing the serial, and Alice unseals it before paying Carol.>>
+* <<ans-ch01-q1-D,D. Bob compares his mint stamp C_ with Carol's C, but Lightning routing scrambles C in transit.>>
+--
+
+[%unbreakable]
+--
+*2. Even when the cryptographic transcript keeps Alice unlinkable from Carol, what can Bob still prevent — and how?*
+
+* <<ans-ch01-q2-A,A. Double-spending, by recording every redeemed serial in a spent list and rejecting repeats.>>
+* <<ans-ch01-q2-B,B. Double-spending, because a valid blind signature mathematically proves the coin is fresh.>>
+* <<ans-ch01-q2-C,C. Custodial loss, by letting Carol reclaim her sats on-chain even if Bob shuts down.>>
+* <<ans-ch01-q2-D,D. Fractional-reserve issuance, because blind signatures publish every satoshi to a public ledger.>>
+--
+
+[%unbreakable]
+--
+*3. In the toy example (G = 10, k = 7, K = 70, Y = 6, r = 3), Bob returns C_ = 252. Why does Alice subtract r × K (210) instead of subtracting the r × G (30) she originally added?*
+
+* <<ans-ch01-q3-A,A. Alice actually divides C_ by her blinding factor r = 3 rather than subtracting either value.>>
+* <<ans-ch01-q3-B,B. Multiplying (Y + r × G) by k scaled the mask into r × (k × G) = r × K, which public K cancels.>>
+* <<ans-ch01-q3-C,C. Subtracting r × G (30) is enough because Alice added 30 before Bob signed the blinded message.>>
+* <<ans-ch01-q3-D,D. Subtracting 210 only works because Alice applies SHA-256 to C_ to remove both r and G.>>
+--
+
+[%unbreakable]
+--
+*4. What does an optional NUT-12 DLEQ proof let a wallet detect — and why should the wallet strip the entire dleq field before sending the coin back to Bob?*
+
+* <<ans-ch01-q4-A,A. It proves the coin is still unspent so Carol never swaps it; stripping it keeps tokens compact.>>
+* <<ans-ch01-q4-B,B. It detects a key mismatch against public key K; stripping it removes r, e, and s that link issuance.>>
+* <<ans-ch01-q4-C,C. It proves Bob holds matching Bitcoin reserves on Lightning; stripping it hides Alice's balance.>>
+* <<ans-ch01-q4-D,D. It is mandatory under NUT-00 for every proof, and wallets only strip it when melting to Lightning.>>
+--

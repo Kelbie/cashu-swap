@@ -1,0 +1,237 @@
+[glossary]
+== Glossary of Symbols & Terms
+
+[glossary]
+Alice / Bob / Carol::
+  The standard `NUT-00` protocol actors: **Alice** is the sending user, **Bob** is the Mint, and **Carol** is the receiving user.
+
+BDHKE (Blind Diffie-Hellman Key Exchange)::
+  The blind-signature protocol used by Cashu on `secp256k1` (`NUT-00`): Alice sends `+B_ = Y + r · G+`, Bob signs `+C_ = k · B_+`, and Alice unblinds `+C = C_ - r · K = k · Y+`.
+
+DLEQ (Discrete Log Equality Proof)::
+  An optional `NUT-12` feature providing a zero-knowledge proof that a Mint signed `+B_+` using the same private scalar `k` as its advertised public key `K = k · G`. When a wallet verifies a supplied DLEQ proof against the expected Mint key `K`, it detects per-token key tagging; wallets should strip `dleq` before submitting the proof back to the Mint.
+
+ECDLP (Elliptic Curve Discrete Logarithm Problem)::
+  The classical computational hardness assumption behind `secp256k1`: given `G` and `K = k · G`, computing `K` from `k` is fast (double-and-add), while recovering `k` from `K` is infeasible.
+
+Finite Field (`+F_p+`)::
+  The integers `{0, 1, …, p - 1}` with addition, subtraction, multiplication, and modular inversion performed modulo a prime `p`. Every non-zero element `a` has a unique inverse `a⁻¹ mod p`.
+
+p (Field Prime) / n (Group Order)::
+  The two primes defining `secp256k1`: point coordinates `(x, y)` wrap modulo the field modulus `+p = 2^256 - 2^32 - 977+`, while scalars (`k`, `r`) wrap modulo the prime group order `n` (total number of curve points including `O`).
+
+Point at Infinity (`O`)::
+  The identity (zero) element of an elliptic curve group: `P + O = P` and `P + (-P) = O`. Must be rejected wherever a real public key, blinded point, or signature is expected.
+
+SEC1 Compressed Point::
+  For `secp256k1`, a 33-byte (66-hex-character) elliptic-curve point encoding (`0x02 || x` when `y` is even; `0x03 || x` when `y` is odd). Used as the default `+hex_str+` point format in `NUT-00`.
+
+hash_to_curve(x)::
+  Cashu's deterministic `NUT-00` mapping from arbitrary secret bytes `x` to a `secp256k1` point `Y` with unknown discrete logarithm: `+msg_hash = SHA256("Secp256k1_HashToCurve_Cashu_" || x)+`, then try-and-increment `+0x02 || SHA256(msg_hash || LE32(counter))+` from `counter = 0`.
+
+G (Generator Point)::
+  An agreed base point on an elliptic curve (`secp256k1` for Cashu v1/v2 BDHKE and padlocks; BLS12-381 G1/G2 for draft v3 Mint signatures). Scalar multiplication `k · G` adds `k` copies of `G`, starting from the group identity.
+
+k (Private Key / Mint Denomination Scalar)::
+  A secret 32-byte scalar. For a deployed `secp256k1` Mint (`NUT-00`/`01`), `k` is the private key for one denomination amount, with public key `K = k · G`. For a spending-condition padlock, `k` is a user's private key.
+
+K (Mint Public Key / Padlock Internal Key)::
+  A public curve point: `K = k · G` for a deployed `secp256k1` Mint key, `K = a · g2` for a draft v3 BLS12-381 Mint key, or the `secp256k1` internal key in a draft Nutroot lock.
+
+x (Secret)::
+  In deployed `secp256k1` BDHKE (`NUT-00`), a UTF-8 string chosen by a wallet for each coin (recommended: 64-character hex derived from 32 random bytes for plain secrets; spending conditions in `NUT-10` use structured strings). In draft v3, `+hash_to_curve_G1+` takes the compressed `secp256k1` public key bytes, serialized as lowercase hex in `Proof.secret`.
+
+Y (Hash-to-Curve Point)::
+  The curve point derived deterministically from a coin's secret (`+Y = hash_to_curve(x)+` on `secp256k1` in `NUT-00`, or `+hash_to_curve_G1(secret_bytes)+` on BLS12-381 G1 in draft v3).
+
+r / r⁻¹ (Blinding Factor & Inverse)::
+  Alice’s temporary random secret scalar. In `secp256k1` BDHKE, Alice blinds with `+B_ = Y + r · G+` and unblinds with `+C = C_ - r · K+`. In draft v3 BLS12-381, Alice blinds multiplicatively (`+B_ = r · Y+`) and unblinds with the modular inverse `r⁻¹` (`+C = r⁻¹ · C_+`).
+
+B_ (Blinded Message)::
+  The disguised curve point sent by a wallet to the Mint during `/v1/mint/{method}` or `/v1/swap`. Cryptographically unlinkable to the final `secret` under protocol assumptions (external metadata such as amounts and timing is outside blinding).
+
+C_ / C (Blind Signature & Unblinded Signature)::
+  `+C_+` is the Mint’s signature on `+B_+`; `C` is the unblinded signature Alice keeps inside her `Proof` (33-byte compressed `secp256k1` point in v1/v2; 48-byte BLS12-381 G1 point in draft v3).
+
+NUT (Notation, Usage, and Terminology)::
+  A numbered Cashu protocol specification document in `cashubtc/nuts` (`NUT-00` itself expands the U as "Utilization"). `NUT-00` through `NUT-06` are mandatory; `NUT-07` onward are optional.
+
+Proof (Input)::
+  An unblinded bearer ecash coin (`{amount, id, secret, C}` in `NUT-00`, plus optional `dleq`, `witness`, or `+p2pk_e+` from later NUTs). Submitted as an `input` to `/v1/swap` or `/v1/melt/{method}`.
+
+Proof State (`NUT-07` / `checkstate`)::
+  The three-state lifecycle tracked per `+Y = hash_to_curve(x)+` on a Mint: `UNSPENT` (no spent or pending record), `PENDING` (locked in an in-flight swap or melt), and `SPENT` (permanently invalidated). Queried via `POST /v1/checkstate`.
+
+CBOR (Concise Binary Object Representation)::
+  A compact binary serialization format (RFC 8949) used by `NUT-00` Token V4 (`cashuB` and `crawB`) to store raw byte arrays (signatures and keyset IDs) without hex inflation.
+
+Swap (`NUT-03`)::
+  Exchanging existing `Proof` inputs at a Mint (`POST /v1/swap`) for freshly blind-signed outputs worth `sum(inputs) - fees`. Used to split denominations and required when receiving ecash to invalidate the sender's copies and settle the transfer.
+
+Blank Output (`NUT-08`)::
+  A blinded message with `amount: 0` attached to a melt request (`POST /v1/melt/{method}`) so the Mint can imprint and blind-sign overpaid Lightning `+fee_reserve+` (or excess input) change after payment settles. `NUT-08` specifies `+max(ceil(log2(fee_reserve)), 1)+` blanks for `+fee_reserve > 0+`; wallets may size from the full overage `sum(inputs) - quote.amount` to cover extra input overpayment too.
+
+BOLT11 / BOLT12::
+  Lightning Network payment request formats: **BOLT11** (`NUT-23`) is Lightning's standard single-use invoice (`+lnbc...+`), while **BOLT12** (`NUT-25`) is a newer reusable payment offer (`+lno...+`) that can be paid multiple times.
+
+`+fee_reserve+`::
+  The Mint's upper-bound routing-fee buffer on a melt quote (`NUT-05`), held in case a Lightning payment costs more to route than expected. Unused reserve is returned via `NUT-08` blank outputs.
+
+`+payment_preimage+`::
+  The 32-byte cryptographic secret revealed by a Lightning recipient when an invoice is paid, serving as proof of payment on a settled melt quote (`NUT-05`).
+
+Mint Quote (`NUT-04`)::
+  A Mint-issued payment request (such as a BOLT11 invoice or BOLT12 offer) identified by an unguessable `quote` ID. Once paid, the holder may mint blind-signed proofs up to `+amount_paid - amount_issued+`.
+
+Melt Quote (`NUT-05`)::
+  A Mint-issued estimate (`amount` + `+fee_reserve+`) for paying an external Lightning invoice or offer in exchange for burned ecash proofs (`UNPAID` -> `PENDING` -> `PAID`).
+
+`+amount_paid+` / `+amount_issued+`::
+  The monotonic integer accounting fields on a `NUT-04` mint quote (paired with `+updated_at+`), replacing the deprecated `UNPAID`/`PAID`/`ISSUED` enum so reusable offers like BOLT12 can be paid and minted incrementally.
+
+`+prefer_async+`::
+  An optional boolean JSON field on `POST /v1/melt/{method}` (`NUT-05`) asking the Mint to commit `PENDING` and return immediately rather than blocking the HTTP connection until the Lightning payment settles.
+
+Quote Lock (`NUT-20`)::
+  A 33-byte compressed `secp256k1` `pubkey` attached to a mint quote (`POST /v1/mint/quote/{method}`) requiring a BIP-340 Schnorr signature over the domain-separated `+Cashu_MintQuoteSig_v1+` transcript when calling `POST /v1/mint/{method}`, preventing anyone who learns the quote ID from stealing the minted ecash.
+
+Token (`cashuA` / `cashuB` / `crawB`)::
+  A serialized bearer container carrying `Proof`s for peer-to-peer transfer (`NUT-00`). V4 (`cashuB`, CBOR) holds a single Mint with a required `u` (unit) and is roughly 40% smaller than deprecated V3 (`cashuA`, JSON, which allowed multiple mints and an optional `unit`); `crawB` is the raw binary V4 representation for transports like NFC.
+
+Keyset::
+  A Mint's edition of denomination signing keys for one currency `unit` (`NUT-01`/`NUT-02`), bundling a compressed `secp256k1` public key per denomination together with `id`, `unit`, `active`, optional `+input_fee_ppk+`, and optional `+final_expiry+`.
+
+Keyset ID (`id`)::
+  A fingerprint identifying a specific Mint’s set of denomination keys: V1 uses 8 bytes encoded as 16 hex characters (`00` prefix); V2 (`NUT-02`) uses 33 bytes (`0x01 || SHA256(preimage)` over sorted amount/key pairs, unit, and applicable fee and expiry fields); draft v3 uses `0x02 || SHA256(preimage)` over its length-framed encoding of sorted amount/key pairs, unit, and input fee.
+
+Short Keyset ID (`+s_id+`)::
+  The first 8 bytes (16 hex characters) of a V2 Keyset ID (`NUT-00`), used in compact tokens to save space. The Mint itself is unaware of `+s_id+` on standard endpoints; wallets must resolve `+s_id+` against known keysets and fail parsing if two keysets share the same prefix.
+
+`+input_fee_ppk+`::
+  A keyset's per-input fee rate in *parts per thousand* (`ppk`) of the minor unit (`NUT-02`). Total fee for a set of inputs is computed with exact integer ceiling `+(sum(input_fee_ppk) + 999) // 1000+`, rounded up once over all inputs.
+
+`+final_expiry+`::
+  An optional Unix timestamp (seconds) on a keyset (`NUT-02`) after which the Mint is no longer obliged to redeem proofs from that keyset and may discard its spent-point records. Committed in V2 Keyset IDs when non-zero.
+
+BIP-39 / BIP-32::
+  Bitcoin Improvement Proposals used by `NUT-13`: **BIP-39** converts a 12-word or 24-word mnemonic phrase into a 64-byte binary seed via `PBKDF2-HMAC-SHA512` (2,048 rounds), and **BIP-32** defines hierarchical deterministic key derivation along paths such as `+m/129372'/0'/{keyset_id_int}'/{counter}'/{0|1}+`.
+
+Deterministic Secrets (`NUT-13`)::
+  The protocol for deriving ecash `(secret, r)` pairs deterministically from a 64-byte BIP-39 seed, a keyset ID, and a monotonic per-keyset `counter`—using `HMAC-SHA256` over the full 33-byte keyset ID for V2 (`01…`) keysets, and BIP-32 for legacy V1 (`00…`) keysets.
+
+Signature Restore (`NUT-09`)::
+  The Mint endpoint `POST /v1/restore` that looks up previously issued blind signatures by `+B_+` point alone (across active and inactive keysets) and returns an order-preserving filtered subset `{outputs, signatures}` so a deterministic wallet can recover lost proofs from its seed.
+
+Counter (Per-Keyset)::
+  A monotonically increasing integer (`+0, 1, 2, ...+`) maintained per keyset ID by a `NUT-13` wallet. Counters should be reserved atomically before sending requests and never rolled back on uncertain failure, preventing `11003` ("Outputs already signed") and `11004` ("Outputs are pending") collisions.
+
+Gap Limit::
+  The stopping threshold for a `NUT-13` recovery scan: by default, `3` consecutive empty batches of `100` counters, guaranteeing recovery across any gap of up to `299` consecutive unsigned counters (`3B - 1` for batch size `B`) regardless of batch alignment. Larger gaps can cause the scan to stop early.
+
+Well-Known Secret (`NUT-10`)::
+  A structured UTF-8 JSON tuple `+["<kind>", {"nonce", "data", "tags"}]+` stored in `Proof.secret` so a Mint can enforce spending conditions (`P2PK` or `HTLC`) at spend time despite signing the blinded message `+B_+` blind at issuance.
+
+P2PK (`NUT-11`)::
+  Pay-to-Public-Key spending conditions locking a proof to one or more 33-byte compressed `secp256k1` public keys verified via BIP-340 x-only Schnorr signatures over `SHA256(message)`, with optional `+n_sigs+` multisig, `locktime`, and `refund` / `+n_sigs_refund+` pathways.
+
+`+SIG_INPUTS+` / `+SIG_ALL+`::
+  The two `NUT-11` `sigflag` modes: `+SIG_INPUTS+` (default) signs `SHA256(UTF-8(proof.secret))` per input without binding outputs, whereas `+SIG_ALL+` signs `SHA256` over the concatenated inputs, outputs, and (for melts) `+quote_id+`, requiring identical locks across all inputs and placing the witness on `+inputs[0]+` only.
+
+HTLC (`NUT-14`)::
+  Hashed Timelock Contract (`kind = "HTLC"`): locks a proof to a 32-byte SHA-256 hashlock (`+SHA256(hex_decode(preimage))+`), optionally combined with `pubkeys` signatures on the receiver pathway and a `locktime` + `refund` pathway for the sender.
+
+Witness (`Proof.witness`)::
+  A JSON-encoded string attached to a spent `Proof` carrying the unlocking data for a `NUT-10` spending condition—`+{"signatures": [...]}+` for `NUT-11` P2PK, or `+{"preimage": "<64-hex>", "signatures": [...]}+` for `NUT-14` HTLC. Stored by the Mint when the proof is spent and returned via `POST /v1/checkstate` (`NUT-07`).
+
+Preimage / Hashlock::
+  In `NUT-14` HTLCs, a **preimage** is a 32-byte random secret (64 lowercase hex characters) whose SHA-256 digest of its decoded raw bytes equals the public **hashlock** stored in `secret.data`.
+
+Locktime / Refund Pathway::
+  An optional Unix timestamp (`locktime`) on a `NUT-11`/`NUT-14` secret: while `+now <= locktime+`, only the primary pathway is open; once `now > locktime`, the `refund` pathway opens alongside the primary pathway (or the proof becomes anyone-can-spend if no `refund` tag is present).
+
+X-Only Public Key::
+  A 32-byte `secp256k1` public key represented solely by its x-coordinate (dropping the `02`/`03` even/odd `y`-parity prefix), as used by BIP-340 Schnorr signature verification and `NUT-11` signer deduplication.
+
+Payment Request (`creqA` / `creqB`)::
+  A structured invoice telling a payer what amount (net of input fees), unit, accepted Mints (`m` + optional `mp`), delivery transport (`post`, `nostr`, or in-band), and optional `NUT-10` lock a payee expects. Encoded as base64url CBOR in `NUT-18` (`creqA`) or QR-friendly uppercase Bech32m TLV in `NUT-26` (`+CREQB1...+`).
+
+Bech32m::
+  An error-detecting human-readable encoding (used by modern Bitcoin addresses and `NUT-26` `+CREQB1...+` payment requests) with a human-readable prefix, separator `"1"`, case-insensitive alphanumeric payload ideal for QR codes, and a 6-character checksum.
+
+TLV (Type-Length-Value)::
+  A compact binary framing format used inside `NUT-26` (`creqB`) and draft v3 transaction transcripts (`cashubtc/nuts#443`) where each field is encoded as a tag number, byte length, and value bytes.
+
+WebSocket Subscriptions (`NUT-17`)::
+  Real-time JSON-RPC 2.0 state updates over `/v1/ws` for `+proof_state+` and mint/melt quote kinds. Mints push initial state upon `subscribe` followed by live transitions; wallets should always pair subscriptions with an HTTP polling fallback.
+
+Cached Responses (`NUT-19`)::
+  An optional Mint idempotency cache storing HTTP `200 OK` responses for advertised endpoints keyed by `+(method, path, exact_request_body)+` for `ttl` seconds, enabling safe replay on ambiguous network drops without a separate idempotency header.
+
+MPP (Partial Multi-Path Payments, `NUT-15`)::
+  Paying a single Lightning invoice by requesting partial melt quotes (`options.mpp.amount` in **millisatoshis**, even for `sat` keysets) across multiple Mints and melting them concurrently so Lightning settles all shards atomically.
+
+Clear Authentication Token (CAT / `NUT-21`)::
+  An OAuth 2.0 `+access_token+` (typically an `RS256` or `ES256` signed JWT) issued by an external OpenID Connect (OIDC) provider and sent in the `Clear-auth: <CAT>` HTTP header. Because a CAT carries a user identifier (`sub`), Mints should restrict it to minting blind auth tokens (`POST /v1/auth/blind/mint`).
+
+Blind Authentication Token (BAT / `NUT-22`)::
+  A single-use, unlinkable BDHKE ecash proof on a dedicated `unit: "auth"` keyset with denomination `1`, minted via `POST /v1/auth/blind/mint` (with mandatory `NUT-12` DLEQ) and sent in `Blind-auth: authA<base64url(JSON)>` with `dleq` stripped.
+
+Signatory (`cdk-signatory`)::
+  An isolated signing component (in-process actor or remote mTLS gRPC service) that holds a Mint's `xpriv` and denomination private keys (`k`), exposing only `+blind_sign+`, `+verify_proofs+`, keyset rotation, and public keysets—never returning secret keys to the public-facing HTTP Mint.
+
+`xpriv` (Extended Private Key)::
+  A BIP-32 master private key derived from a seed, from which a Mint or wallet deterministically derives child signing keys for every keyset and denomination.
+
+BLS12-381::
+  A pairing-friendly elliptic curve proposed for Cashu draft Keysets v3 (`cashubtc/nuts#443`), using 48-byte compressed **G1** points for `Y`, `+B_+`, `+C_+`, and `C` and 96-byte compressed **G2** points for Mint public keys `K = a · g2`.
+
+Bilinear Pairing (`e(P, Q)`)::
+  A cryptographic map `+e: G1 × G2 → G_T+` satisfying `e(a · P, Q) == e(P, a · Q)`, allowing anyone with a Mint's public key `K` to verify a v3 signature via `e(C, g2) == e(Y, K)` without `NUT-12` DLEQ proofs.
+
+Transaction Transcript (Draft v3)::
+  A canonical binary TLV stream (`type(1B) || length(2B BE) || value`) committing every input container (`0x11` proof, `0x12` mint quote) and output container (`0x21` blinded output `+SHA256(B_)+`, `0x22` melt quote) in a v3 transaction, hashed with `+Cashu_TransactionInput+` per input.
+
+`Fr` (BLS12-381 Scalar Order)::
+  The prime scalar limit of BLS12-381 (`+≈ 0.4528 × 2^256+`, its counterpart to `secp256k1`'s `n`). Valid BLS12-381 blinding factors and private keys lie strictly in `+[1, Fr)+`.
+
+Rejection Sampling::
+  Drawing candidate random scalars or hashes and discarding any value outside `+[1, Fr)+` (rather than reducing modulo `Fr`) so every valid scalar is equally likely with zero modulo bias.
+
+Fiat-Shamir Weights::
+  Deterministic, public random weights derived by hashing a complete ordered batch of proofs (`+Cashu_BLS_Batch_v1+`) so batch pairing verification cannot be fooled by canceling errors (`+C_1 + Δ+`, `+C_2 - Δ+`).
+
+ECDH (Elliptic Curve Diffie–Hellman)::
+  A key-agreement protocol where two parties holding `(e, E = e · G)` and `(p, P = p · G)` independently compute the same shared point `e · P = p · E` without revealing their private scalars. Used by `NUT-28` (P2BK) to derive one-time blinding offsets.
+
+Merkle Tree / Merkle Root::
+  A binary tree of cryptographic hashes ("tournament bracket") committing up to 8 Nutroot spending leaves into a single 32-byte root, allowing a spender to prove one leaf's membership with at most 3 sibling hashes while keeping unused leaves private.
+
+P2BK (Pay-to-Blinded-Key, `NUT-28`)::
+  Stealth-address key blinding using ECDH (`+Cashu_P2BK_v1+`) so each locked coin uses a fresh one-time public key `+P' = P + r_i · G+` that the Mint cannot link back to the recipient's static key. Merged for `NUT-11` (`+p2pk_e+`); extended with slot mapping (`+spend_info+`) in draft v3.
+
+`+spend_info+` (Draft v3)::
+  A private side-note passed directly from sender to receiver alongside a draft v3 token (never sent to the Mint) carrying the hidden Nutroot tree leaves, any P2BK ephemeral helper key `E`, and any NUMS offset `u` needed to reconstruct and spend the coin.
+
+Saga (Swap / Melt Recovery)::
+  A persisted state machine (`SetupComplete`, `PaymentAttempted`, `PaymentPending`, `PaymentFailed`, `Finalizing`) recorded in the Mint's database before external side effects so startup recovery can safely finalize or compensate in-flight swaps and Lightning melts after a crash without double-refunding or freezing funds.
+
+Nutroot::
+  Cashu’s Taproot-inspired draft v3 locking system (`NUT-10` draft). Commits spending conditions (timelocks, multisig, hashlocks, context commitments) to a proof secret as a single 33-byte `secp256k1` public key `P = K + t · G`, where `t` is the tagged hash of the compressed internal key `K` and Merkle root, reduced modulo the curve order.
+
+Key Path vs. Script Path::
+  In draft Nutroot, spending via the **Key Path** signs the input digest with the secret's key, verifies against the x-coordinate of `P`, and never reveals any hidden rules. Spending via the **Script Path** reveals one leaf, internal key `K`, and its Merkle proof.
+
+E (Ephemeral Blinding Point)::
+  A public helper point (`E = e · G`) in `NUT-28` (P2BK) so the sender (computing `e · P`) and the intended recipient (computing `p · E`) derive the same ECDH shared secret and one-time padlock key. Carried as `+p2pk_e+` in proof metadata in merged `NUT-28`, and inside `+spend_info+` in the draft v3 variant.
+
+NUMS (Nothing Up My Sleeve)::
+  A curve point with no known discrete logarithm (`K = H + u · G` with a fresh offset in the draft `NUT-10` spec), used as internal key `K` so the resulting lock is unspendable through the Key Path and can only be spent via a Script Path.
+
+nutspA (Signing Package)::
+  A proposed multi-party signing package format (`cashubtc/nuts#464`) carrying a transaction transcript and script-path spend requests so co-signers can add Schnorr signatures asynchronously before merging and submitting to the Mint.
+
+Proof of Liabilities (PoL)::
+  A cryptographic audit mechanism (still an open research topic in `cashubtc/nuts#388` and `cashubtc/nuts#451`, not a merged NUT) attempting to let a Mint prove the total value of all unspent ecash it has issued without breaking user unlinkability.
+
+HTTP 402 / `X-Cashu` (`NUT-24`)::
+  A stateless pay-per-request HTTP protocol where a server responds `402 Payment Required` with an `X-Cashu: <creqA or creqB>` header (omitting transports) and the client retries with `X-Cashu: <cashuB token>`, returning `400 Bad Request` on mint, unit, amount, `nut10` lock, or token-format mismatch.

@@ -1,0 +1,251 @@
+/* Typography & AsciiDoc HTML styles for the Mastering Cashu reader tab,
+   using cashu.kelbie.dev's warm paper & ink CSS tokens. */
+
+.book-prose {
+  font-size: 15.5px;
+  line-height: 1.72;
+  color: var(--text-2);
+}
+
+.book-prose h1,
+.book-prose h2,
+.book-prose h3,
+.book-prose h4,
+.book-prose h5 {
+  color: var(--foreground);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.28;
+  scroll-margin-top: 24px;
+}
+
+.book-prose > h1:first-child,
+.book-prose > h2:first-child,
+.book-prose .sect1:first-child > h2 {
+  font-size: 1.75rem;
+  margin-top: 0;
+  margin-bottom: 1.25rem;
+}
+
+.book-prose h2 {
+  font-size: 1.35rem;
+  margin-top: 2.5rem;
+  margin-bottom: 0.85rem;
+  padding-bottom: 0.4rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.book-prose h3 {
+  font-size: 1.12rem;
+  margin-top: 2rem;
+  margin-bottom: 0.65rem;
+}
+
+.book-prose h4 {
+  font-size: 1rem;
+  margin-top: 1.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.book-prose p {
+  margin: 0.85rem 0;
+}
+
+.book-prose strong {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.book-prose a {
+  color: var(--foreground);
+  text-decoration: underline;
+  text-decoration-color: var(--line);
+  text-underline-offset: 3px;
+}
+
+.book-prose a:hover {
+  text-decoration-color: var(--foreground);
+}
+
+.book-prose ul,
+.book-prose ol {
+  margin: 0.85rem 0;
+  padding-left: 1.4rem;
+}
+
+.book-prose ul {
+  list-style: disc;
+}
+
+.book-prose ol {
+  list-style: decimal;
+}
+
+.book-prose li {
+  margin: 0.35rem 0;
+}
+
+.book-prose li > p {
+  margin: 0.25rem 0;
+}
+
+.book-prose code {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.86em;
+  background: var(--muted);
+  color: var(--foreground);
+  padding: 0.12em 0.36em;
+  border-radius: 5px;
+}
+
+.book-prose pre {
+  margin: 1.1rem 0;
+  padding: 0.95rem 1.1rem;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  overflow-x: auto;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.book-prose pre code {
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+  font-size: inherit;
+}
+
+.book-prose .listingblock > .title,
+.book-prose .imageblock > .title,
+.book-prose table > caption.title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  margin-bottom: 0.45rem;
+  text-align: left;
+}
+
+.book-prose .imageblock {
+  margin: 1.6rem 0;
+}
+
+.book-prose .imageblock .content {
+  background: #fffefb;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 1rem;
+  overflow-x: auto;
+}
+
+.book-prose .imageblock img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
+
+.book-prose .admonitionblock {
+  margin: 1.35rem 0;
+  padding: 0.95rem 1.15rem;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--card);
+}
+
+.book-prose .admonitionblock table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0;
+}
+
+.book-prose .admonitionblock td.icon {
+  width: 1%;
+  white-space: nowrap;
+  vertical-align: top;
+  padding-right: 0.85rem;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+
+.book-prose .admonitionblock.warning td.icon,
+.book-prose .admonitionblock.caution td.icon {
+  color: var(--warn);
+}
+
+.book-prose .admonitionblock.important td.icon {
+  color: var(--foreground);
+}
+
+.book-prose .admonitionblock .title {
+  font-weight: 600;
+  color: var(--foreground);
+  margin-bottom: 0.35rem;
+}
+
+.book-prose .admonitionblock td.content > :first-child {
+  margin-top: 0;
+}
+
+.book-prose .admonitionblock td.content > :last-child {
+  margin-bottom: 0;
+}
+
+.book-prose table.tableblock {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1.35rem 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  display: block;
+  overflow-x: auto;
+}
+
+.book-prose table.tableblock th,
+.book-prose table.tableblock td {
+  padding: 0.6rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.book-prose table.tableblock thead th {
+  color: var(--muted-foreground);
+  font-weight: 600;
+  font-size: 12px;
+  border-bottom-width: 1.5px;
+}
+
+.book-prose table.tableblock p {
+  margin: 0;
+}
+
+.book-prose .dlist dt {
+  font-weight: 600;
+  color: var(--foreground);
+  margin-top: 0.9rem;
+}
+
+.book-prose .dlist dd {
+  margin-left: 1rem;
+  margin-top: 0.2rem;
+}
+
+.book-prose #footnotes {
+  margin-top: 2.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+
+.book-prose #footnotes hr {
+  display: none;
+}
+
+.book-prose #footnotes .footnote {
+  margin: 0.35rem 0;
+}

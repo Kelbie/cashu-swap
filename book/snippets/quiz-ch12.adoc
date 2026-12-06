@@ -1,0 +1,43 @@
+=== Review Questions
+
+Check your intuition before moving on (answers appear in <<appd_answer_key,Appendix D>>).
+
+[%unbreakable]
+--
+*1. Why does Keysets v3 (BLS12-381) eliminate NUT-12 DLEQ proofs, and which Mint responsibility still cannot be delegated to public verification?*
+
+* <<ans-ch12-q1-A,A. BLS12-381 uses symmetric MACs verified with a shared secret, so the Mint must still keep all keyset public keys private.>>
+* <<ans-ch12-q1-B,B. Checking e(C, g2) == e(Y, K) verifies signatures publicly with K, while the Mint must still track spent Y values.>>
+* <<ans-ch12-q1-C,C. Multiplicative blinding embeds private key a inside C, while the Mint must still store every wallet's blinding factor r.>>
+* <<ans-ch12-q1-D,D. G2 points are 48 bytes and compress DLEQ proofs inside C, while the Mint must still verify NUT-12 proofs on BATs.>>
+--
+
+[%unbreakable]
+--
+*2. For proofs sharing one denomination key K, why does batch verification multiply each proof by a Fiat-Shamir weight instead of checking e(sum C, g2) == e(sum Y, K)?*
+
+* <<ans-ch12-q2-A,A. Without weights, summing two G1 points leaves the prime-order subgroup and fails canonical coordinate validation on verification.>>
+* <<ans-ch12-q2-B,B. Without weights, pairing verification cannot group multiple proofs under one shared G2 key K inside a single multi-pairing.>>
+* <<ans-ch12-q2-C,C. Without weights, an attacker can craft invalid signatures C1 + Delta and C2 - Delta whose errors cancel in the sum.>>
+* <<ans-ch12-q2-D,D. Without weights, rejection sampling against the scalar field order fails on even indices and leaks the blinding factor r.>>
+--
+
+[%unbreakable]
+--
+*3. Why does Keysets v3 derive a per-input digest from both tx digest and input id instead of signing tx digest directly?*
+
+* <<ans-ch12-q3-A,A. Mixing input id stops replaying Input 0's signature onto Input 1 when both share a key, while tx digest locks outputs.>>
+* <<ans-ch12-q3-B,B. Mixing input id hides output amounts from the Mint so blind signatures cannot be linked to input denominations.>>
+* <<ans-ch12-q3-C,C. Mixing input id removes the need for an offline co-signer to inspect the full TLV transcript before signing.>>
+* <<ans-ch12-q3-D,D. Mixing input id lets a single BIP-340 witness authorize both a proof input and a 0xF1 HTTP request simultaneously.>>
+--
+
+[%unbreakable]
+--
+*4. A melt quote offers two fee options with the same 3-sat reserve (index 0 and index 1). How do their 0x22 TLV containers differ?*
+
+* <<ans-ch12-q4-A,A. Both containers are identical because tag 03 is omitted whenever two fee options share the same reserve amount.>>
+* <<ans-ch12-q4-B,B. Index 0 omits tag 03 while index 1 appends ASCII '1' (03 00 01 31), changing the transaction digest.>>
+* <<ans-ch12-q4-C,C. Index 0 appends tag 03 as four zero bytes (03 00 04 00000000) while index 1 appends 03 00 04 00000001.>>
+* <<ans-ch12-q4-D,D. Index 0 appends empty minimal-BE tag 03 (03 00 00) while index 1 appends 03 00 01 01, giving distinct digests.>>
+--

@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 292" width="640" height="292">
+  <defs>
+    <marker id="arr-k" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#1A1A1A"/>
+    </marker>
+  </defs>
+  <text x="16" y="22" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="13" font-weight="bold" fill="#111111">NUT-10 Blind Envelope: Blind Issuance, Spend-Time Enforcement</text>
+  <text x="16" y="38" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" fill="#4A4A4A">The Mint signs the lock blind at issuance; it can enforce the rules only when the proof is spent.</text>
+  <rect x="16" y="52" width="296" height="224" rx="5" fill="#F5F5F5" stroke="#CCCCCC" stroke-width="1"/>
+  <rect x="328" y="52" width="296" height="224" rx="5" fill="#F5F5F5" stroke="#CCCCCC" stroke-width="1"/>
+  <circle cx="34" cy="70" r="10" fill="#111111"/>
+  <text x="34" y="74" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#FFFFFF" text-anchor="middle">1</text>
+  <text x="50" y="74" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#111111">Issuance / Swap (Mint is BLIND)</text>
+  <rect x="28" y="88" width="272" height="42" rx="3" fill="#FFFFFF" stroke="#1A1A1A" stroke-width="1.5"/>
+  <text x="164" y="105" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" font-weight="bold" fill="#1A1A1A" text-anchor="middle">secret = ["P2PK", {"nonce":"...",</text>
+  <text x="164" y="120" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#1A1A1A" text-anchor="middle">"data":"02ab...","tags":[...]}]</text>
+  <line x1="164" y1="131" x2="164" y2="147" stroke="#1A1A1A" stroke-width="1.5" marker-end="url(#arr-k)"/>
+  <rect x="28" y="148" width="272" height="32" rx="3" fill="#E5E5E5" stroke="#1A1A1A" stroke-width="1.5"/>
+  <rect x="32" y="152" width="264" height="24" rx="2" fill="#E5E5E5" stroke="#4A4A4A" stroke-width="1" stroke-dasharray="3,2"/>
+  <text x="164" y="168" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" font-weight="bold" fill="#1A1A1A" text-anchor="middle">Y = H2C(secret) -&gt; B_ = Y + r*G</text>
+  <line x1="164" y1="181" x2="164" y2="197" stroke="#1A1A1A" stroke-width="1.5" marker-end="url(#arr-k)"/>
+  <rect x="28" y="198" width="272" height="28" rx="4" fill="#FEF3C7" stroke="#B45309" stroke-width="1.5"/>
+  <text x="82.2" y="216" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#111111">Mint signs</text>
+  <text x="140.7" y="216" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10.0" font-weight="bold" fill="#111111">C_ = k * B_</text>
+  <text x="209.9" y="216" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#111111">blindly</text>
+  <text x="164" y="246" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#991B1B" text-anchor="middle">Cannot catch malformed locks here!</text>
+  <text x="58.8" y="262" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">Check</text>
+  <text x="89.7" y="262" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#333333">GET /v1/info</text>
+  <text x="164.5" y="262" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">(NUT-7/10/11/14) first.</text>
+  <circle cx="346" cy="70" r="10" fill="#111111"/>
+  <text x="346" y="74" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#FFFFFF" text-anchor="middle">2</text>
+  <text x="362" y="74" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#111111">Spend Time (Mint Verifies Witness)</text>
+  <rect x="340" y="88" width="272" height="32" rx="3" fill="#FFFFFF" stroke="#B45309" stroke-width="1.5"/>
+  <text x="476" y="108" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" font-weight="bold" fill="#1A1A1A" text-anchor="middle">Proof {secret, C, witness: "{...}"}</text>
+  <line x1="476" y1="121" x2="476" y2="137" stroke="#1A1A1A" stroke-width="1.5" marker-end="url(#arr-k)"/>
+  <rect x="340" y="138" width="272" height="124" rx="3" fill="#FFFFFF" stroke="#1A1A1A" stroke-width="1.5"/>
+  <text x="352.0" y="164" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#111111">1. Verify BDHKE:</text>
+  <text x="437.8" y="164" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#111111">C == k * H2C(secret)</text>
+  <text x="352" y="192" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#111111">2. Parse NUT-10 (never re-serialize!)</text>
+  <text x="352" y="220" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#111111">3. Verify BIP-340 / HTLC / locktime</text>
+  <text x="352" y="248" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="#111111">4. Atomically save SPENT + witness</text>
+  <line x1="352" y1="174" x2="600" y2="174" stroke="#CCCCCC" stroke-width="0.75"/>
+  <line x1="352" y1="202" x2="600" y2="202" stroke="#CCCCCC" stroke-width="0.75"/>
+  <line x1="352" y1="230" x2="600" y2="230" stroke="#CCCCCC" stroke-width="0.75"/>
+</svg>

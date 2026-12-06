@@ -5,3 +5,10 @@ playwright-report
 design
 .git
 *.log
+book/private
+book/UPSTREAM_AUDIT.md
+book/appc_upstream_findings.adoc
+book/research
+book/code/rust-mint-poc/target
+book/code/ts-wallet-poc/dist
+book/code/ts-wallet-poc/node_modules

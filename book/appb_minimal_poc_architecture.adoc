@@ -1,0 +1,192 @@
+[appendix]
+[[appb_minimal_poc_architecture]]
+== Minimal Proof-of-Concept Architecture
+
+Throughout this book we built two deliberately minimal, readable implementations side by side so every cryptographic formula, database lock, and wire format could be verified against real code and official NUT test vectors. Rather than maintaining separate out-of-band source repositories that can drift from the prose, **this book is the single source of truth**: every source file is extracted directly from the tagged chapter code listings (`+[source,...,file="..."]+`) into `generated/ch14/` by `./tools/verify-book-code.sh` (83 cumulative extracted blocks across Chapters 1–14):
+
+* `generated/ch14/rust-mint-poc/` — A minimal Rust Mint (19 source files under `src/`) modeled after `cashubtc/cdk`, forbidding `unsafe` Rust via `+[lints.rust] unsafe_code = "forbid"+` in `Cargo.toml` and verified by 34 automated tests across 14 chapter test suites (`code/book-tests/ch01..ch14/rust/`).
+* `generated/ch14/ts-wallet-poc/` — A minimal TypeScript Wallet (17 source files under `src/`) modeled after `cashubtc/cashu-ts`, built to be **100% browser-native with zero third-party runtime npm dependencies** (zero `+node:*+` imports, zero `Buffer`, zero `require`) and verified by 37 TypeScript unit tests plus 14 Rust-to-TypeScript harmony tests (8 against a live Mint over HTTP, 6 against shared test vectors; `code/book-tests/ch01..ch14/{ts,harmony}/`).
+
+[WARNING]
+====
+Both proof-of-concept implementations are educational codebases built for clarity and spec-vector verification. They use a simulated Lightning backend, non-constant-time `BigInt` elliptic-curve arithmetic in TypeScript, and simplified HTTP/storage layers—do **not** run them with real bitcoin.
+====
+
+=== System Overview
+
+The diagram below maps the live HTTP request path between the extracted TypeScript Wallet and Rust Mint alongside the standalone protocol modules exercised in-process by the test suites (`ws.rs`, `cache.rs`, `auth.rs`, `signatory.rs`, `+v3_transcript.rs+`, and `nutroot.rs` are not wired into `http.rs` TCP routes):
+
+[[fig_appb_poc_architecture]]
+.Book-as-Source-of-Truth architecture connecting ts-wallet-poc and rust-mint-poc
+image::images/appb-poc-architecture.svg[Book-as-Source-of-Truth PoC architecture diagram,width=98%,align=center]
+
+=== Rust Mint (`generated/ch14/rust-mint-poc/`)
+
+==== Dependencies
+
+`Cargo.toml` keeps the dependency tree small and auditable: `secp256k1` (real elliptic-curve arithmetic and BIP-340 Schnorr), `sha2` and `hmac` (hashing and domain separation), `hex` (encoding), `serde` and `+serde_json+` (wire JSON), and `rusqlite` with `bundled` SQLite for ACID `PENDING`/`SPENT` state transitions (using WAL mode for file-backed databases and defaulting to an in-memory store when `+MINT_DB+` is unset).
+
+==== Module Map
+
+[cols="2,2,4",options="header"]
+|===
+| File | Chapter(s) | Responsibility
+
+| `src/lib.rs`, `src/main.rs`
+| <<ch01_intro,Ch. 1>>, <<ch05_keysets_and_mints,Ch. 5>>–<<ch13_v3_nutroot_and_blinding,Ch. 13>>
+| `MintConfig` metadata, keyset rotation (`+rotate_keyset+`), module exports, and TCP server entry point.
+
+| `src/model.rs`
+| <<ch02_how_cashu_works,Ch. 2>>
+| Core data structures (`BlindedMessage`, `BlindSignature`, `Proof`, `Token`) and power-of-two splitting.
+
+| `src/curve.rs`
+| <<ch03_cryptographic_foundations,Ch. 3>>
+| Real `secp256k1` `+hash_to_curve+` (`+Secp256k1_HashToCurve_Cashu_+`) and strict 33-byte compressed SEC1 point parsing.
+
+| `src/dhke.rs`
+| <<ch04_blind_signatures,Ch. 4>>
+| Real `secp256k1` BDHKE (`+blind_message+`, `+sign_blinded_message+`, `+unblind_signature+`, `+verify_proof+`) and `NUT-12` DLEQ.
+
+| `src/keyset.rs`
+| <<ch05_keysets_and_mints,Ch. 5>>
+| Deterministic keyset derivation, `NUT-02` V1 (`00`) and V2 (`01`) keyset IDs, and exact integer `+input_fee_ppk+` rounding.
+
+| `src/store.rs`
+| <<ch06_tokens_and_swaps,Ch. 6>>, <<ch07_minting_and_melting,Ch. 7>>, <<ch08_wallets_and_recovery,Ch. 8>>
+| SQLite `MintStore` (`Mutex<Connection>`), atomic `PENDING` to `SPENT` swap reservations, quote state, and blind-signature persistence.
+
+| `src/swap.rs`
+| <<ch06_tokens_and_swaps,Ch. 6>>
+| `NUT-03` `+process_swap+` (input/output validation, fee balance, spending conditions, DLEQ signing) and `NUT-07` `+process_checkstate+`.
+
+| `src/http.rs`
+| <<ch01_intro,Ch. 1>>, <<ch05_keysets_and_mints,Ch. 5>>–<<ch09_spending_conditions,Ch. 9>>
+| Minimal synchronous HTTP/1.1 router for `/health`, `/v1/info`, `/v1/keys`, `/v1/keysets`, `/v1/swap`, `/v1/checkstate`, `/v1/restore`, and BOLT11 mint/melt quote routes.
+
+| `src/quotes.rs`
+| <<ch07_minting_and_melting,Ch. 7>>, <<ch09_spending_conditions,Ch. 9>>
+| Simulated-backend `NUT-04`/`05`/`23` BOLT11 mint/melt quotes, `NUT-08` blank change outputs, `NUT-20` quote locks, and spending-condition checks on melts.
+
+| `src/restore.rs`
+| <<ch08_wallets_and_recovery,Ch. 8>>
+| `NUT-09` `/v1/restore` endpoint returning previously signed blind signatures across active and rotated keysets.
+
+| `src/conditions.rs`
+| <<ch09_spending_conditions,Ch. 9>>
+| `NUT-10`/`11`/`14` P2PK multisig, `+SIG_INPUTS+` / `+SIG_ALL+`, locktimes, refund keys, and HTLC preimage verification.
+
+| `src/ws.rs`, `src/cache.rs`, `src/mpp.rs`
+| <<ch10_payment_requests_and_transport,Ch. 10>>
+| Standalone `NUT-17` WebSocket subscription state machine, `NUT-19` `200 OK`-only TTL response cache, and `NUT-15` MPP option parsing.
+
+| `src/signatory.rs`, `src/auth.rs`
+| <<ch11_authentication_and_ops,Ch. 11>>
+| Standalone `Signatory` key-isolation trait (`InMemorySignatory`), `NUT-21`/`22` non-regex path matcher, `BlindAuthGate`, and `authA` verification.
+
+| `+src/v3_transcript.rs+`
+| <<ch12_v3_bls_and_transcripts,Ch. 12>>
+| Draft `NUT-02` v3 Keyset ID (`02` prefix) and canonical TLV transaction transcripts (`0x11`/`0x12`/`0x21`/`0x22`/`0xF1`).
+
+| `src/nutroot.rs`
+| <<ch13_v3_nutroot_and_blinding,Ch. 13>>
+| Draft `NUT-10` Nutroot Merkle fold, `+nutroot_tweak+`, NUMS internal key, `NUT-28` P2BK slot blinding, and `+Cashu_NutrootScript+` digest.
+|===
+
+=== TypeScript Wallet (`generated/ch14/ts-wallet-poc/`)
+
+==== Dependency Philosophy
+
+`package.json` has **zero third-party runtime dependencies**, and every file under `src/` is strictly **browser-native** (zero `+node:*+` imports, zero `Buffer`, zero `require`). Real `secp256k1` elliptic-curve arithmetic, SHA-256 / HMAC-SHA256, BIP-340 Schnorr signing and verification, CBOR encoding/decoding (`cashuB`), Bech32m (`creqB`), canonical TLV transcripts, and Nutroot/P2BK helpers are all implemented directly in readable TypeScript using `BigInt` and standard Web APIs (`Uint8Array`, `TextEncoder`, `TextDecoder`, `fetch`).
+
+==== Module Map
+
+[cols="2,2,4",options="header"]
+|===
+| File | Chapter(s) | Responsibility
+
+| `src/index.ts`
+| <<ch01_intro,Ch. 1>>–<<ch14_security_and_applications,Ch. 14>>
+| Barrel export of the public wallet library surface.
+
+| `src/mint.ts`, `src/wallet.ts`
+| <<ch01_intro,Ch. 1>>, <<ch05_keysets_and_mints,Ch. 5>>, <<ch07_minting_and_melting,Ch. 7>>
+| `MintClient` (trailing-slash normalization, HTTP/BOLT11 wrappers) and `Wallet` connection/info cache.
+
+| `src/model.ts`
+| <<ch02_how_cashu_works,Ch. 2>>
+| Core proof/token interfaces, `splitAmount`, `totalProofAmount`, and `cashuA` (`TokenV3`) codec.
+
+| `src/curve.ts`
+| <<ch03_cryptographic_foundations,Ch. 3>>
+| Pure-TS `BigInt` `secp256k1` curve arithmetic, SHA-256, strict SEC1 compression, and `NUT-00` `hashToCurve`.
+
+| `src/dhke.ts`
+| <<ch04_blind_signatures,Ch. 4>>
+| Real `secp256k1` BDHKE (`blindMessage`, `signBlindedMessage`, `unblindSignature`) and `NUT-12` DLEQ creation/verification.
+
+| `src/keyset.ts`
+| <<ch05_keysets_and_mints,Ch. 5>>
+| `NUT-02` V1/V2 keyset ID derivation and verification, short-ID resolution, exact integer fee math, and `KeyChain` cache.
+
+| `src/cbor.ts`, `src/swap.ts`
+| <<ch06_tokens_and_swaps,Ch. 6>>
+| Pure-TS CBOR codec (`cashuB` / `crawB`), fee-aware coin selection, `swapProofs`, `sendTokens`, and `receiveToken` (with `dleq` strip).
+
+| `src/quotes.ts`
+| <<ch07_minting_and_melting,Ch. 7>>
+| `NUT-08` blank output counts and change unblinding, plus `NUT-20` mint-quote transcript builder and signer.
+
+| `src/nut13.ts`
+| <<ch08_wallets_and_recovery,Ch. 8>>
+| BIP-32/HMAC-SHA256 `NUT-13` V1/V2 secret and blinding derivation, `CounterStore`, and `NUT-09` `restoreKeyset`.
+
+| `src/conditions.ts`
+| <<ch09_spending_conditions,Ch. 9>>
+| Pure-TS BIP-340 Schnorr, `NUT-10`/`11`/`14` P2PK and HTLC secret builders, `+SIG_INPUTS+`, and `+SIG_ALL+` signing.
+
+| `+src/payment_request.ts+`
+| <<ch10_payment_requests_and_transport,Ch. 10>>
+| `NUT-18` `creqA` (base64url CBOR), `NUT-26` `creqB` (Bech32m + TLV), payload validation, UUIDv7, `NUT-17` JSON-RPC, and `NUT-15` MPP builders.
+
+| `src/auth.ts`
+| <<ch11_authentication_and_ops,Ch. 11>>
+| `NUT-21`/`22` endpoint matcher, `authA` codec (stripping `dleq`, fatal UTF-8), and `BatPool` token pool.
+
+| `+src/v3_transcript.ts+`
+| <<ch12_v3_bls_and_transcripts,Ch. 12>>
+| Draft `NUT-02` v3 Keyset ID derivation and canonical TLV transaction transcript builder.
+
+| `src/nutroot.ts`
+| <<ch13_v3_nutroot_and_blinding,Ch. 13>>
+| Draft Nutroot leaf codecs, Merkle root, `nutrootTweak`, `NUT-28` P2BK slot blinding, and `nutspA` signing package codec.
+
+| `src/http402.ts`
+| <<ch14_security_and_applications,Ch. 14>>
+| `NUT-24` HTTP 402 `X-Cashu` challenge encoder/parser, `stripProofMetadata` (`dleq` + `+p2pk_e+`), and stateless preflight validator.
+|===
+
+=== Building and Verifying the Book Code, Quizzes, and PDF
+
+Every chapter stage (1 through 14) can be extracted, compiled, and tested end-to-end without any external Lightning node or remote Mint. Offline execution requires a cached Cargo registry + Rust/C toolchain for Rust, and `tsc` + Node 22+ for TypeScript.
+
+==== Extract and Verify All 14 Stages (34 Rust + 37 TS + 14 Harmony Tests)
+
+[source,bash]
+----
+./tools/verify-book-code.sh --all --require-blocks --export
+----
+
+==== Verify Chapter Quizzes (56 Questions, 100% Branch Coverage)
+
+[source,bash]
+----
+python3 tools/verify-quizzes.py --up-to 14
+----
+
+==== Rebuild the Book PDF
+
+[source,bash]
+----
+./tools/build-pdf.sh
+----

@@ -1,0 +1,43 @@
+=== Review Questions
+
+Check your intuition before moving on (answers appear in <<appd_answer_key,Appendix D>>).
+
+[%unbreakable]
+--
+*1. Why can a Mint enforce a NUT-10 spending condition without breaking blind signatures at minting time, and why can't the Mint catch a malformed lock at issuance?*
+
+* <<ans-ch09-q1-A,A. The Mint parses the JSON secret during POST /v1/mint before signing B', rejecting malformed tags immediately before any ecash proof is issued.>>
+* <<ans-ch09-q1-B,B. The Mint encrypts the spending rules inside the DLEQ proof during issuance, then decrypts and enforces those rules when the proof is later spent.>>
+* <<ans-ch09-q1-C,C. The wallet sends the spending conditions in a separate HTTP header at minting time so the Mint can cache and check them alongside the keyset ID.>>
+* <<ans-ch09-q1-D,D. The Mint only sees blinded point B' at issuance and reads the JSON secret at spend time, so the Mint cannot catch malformed locks before spend.>>
+--
+
+[%unbreakable]
+--
+*2. In a NUT-11 2-of-3 multisig lock, why must the Mint count distinct authorized x-only public keys with valid signatures rather than deduplicating witness.signatures?*
+
+* <<ans-ch09-q2-A,A. Because NUT-11 lets one key appear with both 02 and 03 prefixes, so counting distinct compressed encodings would satisfy a 2-of-3 threshold.>>
+* <<ans-ch09-q2-B,B. Because BIP-340 auxiliary randomness lets one signer produce two different valid signatures on the same message, bypassing a 2-of-3 check.>>
+* <<ans-ch09-q2-C,C. Because witness.signatures holds one signature per input proof rather than per signer, so multi-input swaps inflate the unique signature count.>>
+* <<ans-ch09-q2-D,D. Because BIP-340 signatures are malleable in their s-value, so a verifier can flip s to n-s and double-count the same signer's single signature.>>
+--
+
+[%unbreakable]
+--
+*3. A P2PK proof has locktime = 1750000000, data = K_carol, and refund = K_alice. Which statement is true at the exact boundary now = 1750000000 and one second later at now = 1750000001?*
+
+* <<ans-ch09-q3-A,A. At 1750000000 only Carol can spend (active lock); at 1750000001 both Carol's primary pathway and Alice's refund pathway are independently valid.>>
+* <<ans-ch09-q3-B,B. At 1750000000 Alice's refund pathway is already open because expiry checks now >= locktime, while Carol's primary pathway remains open as well.>>
+* <<ans-ch09-q3-C,C. At 1750000000 only Carol can spend (active lock); at 1750000001 Carol's primary pathway closes permanently and only Alice's refund key works.>>
+* <<ans-ch09-q3-D,D. At 1750000000 only Carol can spend (active lock); at 1750000001 the proof becomes anyone-can-spend without a witness even with refund present.>>
+--
+
+[%unbreakable]
+--
+*4. Why is it safer operationally to swap an HTLC proof into plain proofs before melting it to Lightning, and how does the Mint hash witness.preimage?*
+
+* <<ans-ch09-q4-A,A. Because melting exposes preimage while the Lightning route is still pending, and the Mint hashes the 64-character ASCII hex string directly.>>
+* <<ans-ch09-q4-B,B. Because melting an HTLC requires SIG_ALL over the melt quote ID before routing, and the Mint hashes the UTF-8 JSON of the full witness object.>>
+* <<ans-ch09-q4-C,C. Because melting reveals preimage before Lightning settles (risking a leak if routing fails), and the Mint hashes the 32 decoded raw bytes.>>
+* <<ans-ch09-q4-D,D. Because NUT-08 blank change outputs cannot be signed by an HTLC witness during melt, and the Mint hashes the 32 decoded raw bytes of preimage.>>
+--

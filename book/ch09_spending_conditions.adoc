@@ -1,0 +1,2189 @@
+[[ch09_spending_conditions]]
+== Spending Conditions: P2PK, Multisig, Timelocks, and HTLCs
+
+So far, every proof Alice minted, swapped, melted, and recovered was pure bearer cash—anyone who intercepts it can spend it immediately.
+That works for casual payments, but fails when Alice wants to send ecash over an untrusted channel, require two co-signers on a shared treasury, attach an expiration refund, or execute a trustless atomic swap.
+
+This chapter adds programmable spending rules on top of blind signatures without breaking them.
+Using **NUT-10** (structured secrets), **NUT-11** (Pay-to-Public-Key, multisig, timelocks, and whole-transaction `SIG_ALL` signatures), and **NUT-14** (Hashed Timelock Contracts), Alice replaces opaque random hex secrets with small JSON instructions that the Mint only sees—and enforces—when the proof is spent.
+
+=== How Blind Signatures Support Spending Rules (`NUT-10`)
+
+How can a Mint enforce a spending rule on a coin it signed *blind*?
+The trick is that the Mint does not need to know the rule at minting time—only at **spending** time (<<fig_ch09_blind_envelope>>).
+
+Think of a plain Cashu proof as a blank envelope sealed by the Mint's stamp.
+A `NUT-10` proof puts a locked rule sheet *inside* the envelope before sealing it.
+When Alice blinds `secret` into `B_ = hash_to_curve(secret) + r * G`, the Mint still sees only a random-looking curve point `B_` and signs it as usual.
+Later, when Carol submits `(secret, C)` along with a **witness** (the unlocking data: a signature, a hash preimage, or both) to `/v1/swap` or `/v1/melt/{method}`, the Mint opens the envelope, parses `secret`, checks the witness against the rules inside, and rejects the spend if any rule fails.
+
+[[fig_ch09_blind_envelope]]
+.NUT-10 blind envelope lifecycle: blind issuance and spend-time witness enforcement
+image::images/ch09-blind-envelope-lifecycle.svg[NUT-10 blind envelope lifecycle,width=100%]
+
+==== The `NUT-10` Well-Known Secret Format
+
+In `NUT-10`, "well-known" means the secret follows a standard JSON format the Mint recognizes—rather than opaque random hex—encoded as a 2-element UTF-8 JSON array:
+
+[source%unbreakable,text]
+----
+["<kind>", {"nonce": "<unique_hex>", "data": "<condition>", "tags": [...]}]
+----
+
+* `kind`: Identifies the spending-condition family—`"P2PK"` (`NUT-11`) or `"HTLC"` (`NUT-14`).
+* `nonce`: A fresh unique random string (typically 32 random bytes as 64 lowercase hex characters) so two proofs with identical locks still produce distinct `Y = hash_to_curve(secret)` points and the Mint does not reject the second coin as an already-spent duplicate.
+* `data`: The primary lock payload—a 33-byte compressed public key for `P2PK`, or a 32-byte SHA-256 hashlock for `HTLC`.
+* `tags` (optional): An array of tag arrays `+["key", "val1", ...]+`. Generic `NUT-10` grammar requires each tag entry to hold at least one non-empty string (`"tags":[]` is valid, while an empty tag entry `[]`, unquoted numbers like `["locktime", 1765300829]`, or empty strings like `["locktime", ""]` are invalid). In addition, `NUT-11` and `NUT-14` require every recognized tag (such as `locktime`, covered below) to carry a value and appear at most once; violating those rules makes a recognized lock malformed and **unspendable**.
+
+[WARNING%unbreakable]
+.Two Failure Modes at Spend Time
+====
+Because the Mint never sees `secret` at minting time, it *cannot* reject a broken lock when issuing the coin. Two opposite failures can happen later:
+
+* **Burned funds:** If a Mint recognizes a `P2PK` or `HTLC` tuple whose tags, keys, or thresholds are malformed (such as `n_sigs = 3` with only 2 keys), it rejects every spend attempt, permanently locking the funds.
+* **Accidental bearer cash:** If a secret uses a `kind` the Mint does not support, the Mint may treat it as an ordinary anyone-can-spend string. Always check `GET /v1/info` for `"10"`, `"11"`, and/or `"14"` for the exact lock kind you intend to use—and confirm `"7"` (`NUT-07`) when relying on spent-proof witness extraction for HTLCs.
+====
+
+[IMPORTANT%unbreakable]
+.Never Re-Serialize `Proof.secret`
+====
+Both `Y = hash_to_curve(secret)` and `NUT-11` signatures operate over the *exact* unescaped UTF-8 string value of `Proof.secret` extracted from the outer request JSON.
+Parsing `secret` into a JSON object and calling `JSON.stringify` again—changing whitespace or key order—produces a different `Y` and invalidates every signature.
+====
+
+=== Pay-to-Public-Key, Multisig, and Timelocks (`NUT-11`)
+
+In its simplest form, **Pay-to-Public-Key (P2PK)** locks a proof to Carol's public key so only someone holding Carol's private key can unlock and spend it.
+
+On the wire, `data` holds Carol's 33-byte compressed `secp256k1` public key (`02` or `03` prefix, 66 hex characters).
+To spend a standard single-input proof, Carol computes `SHA256(UTF-8(proof.secret))` (using the unescaped secret string), signs that 32-byte digest with a 64-byte (128-hex) **BIP-340 Schnorr signature**, and attaches a JSON-encoded `witness` string to the `Proof`:
+
+[source%unbreakable,text]
+----
+{
+  "amount": 8,
+  "id": "015ba18a...",
+  "secret": "[\"P2PK\",{\"nonce\":\"9a\",\"data\":\"02a...\",\"tags\":[]}]",
+  "C": "02c97ee3...",
+  "witness": "{\"signatures\":[\"ce017ca2...\"]}"
+}
+----
+
+Notice the `\"` backslashes: both `secret` and `witness` are JSON strings nested inside the outer `Proof` JSON object.
+Even if an attacker intercepts the `cashuB` token in transit, they cannot spend it without Carol's private key.
+(As <<ch08_wallets_and_recovery>> noted, if Carol wants her locked proof recoverable from her 12-word seed, she should swap it into her own deterministic `NUT-13` outputs as soon as she receives it.)
+
+==== X-Only Key Identity and Multisig Deduplication
+
+Because `secp256k1` is symmetric across the x-axis, every valid x-coordinate has two curve points: one with an even `y` (`02` prefix) and one with an odd `y` (`03` prefix).
+BIP-340 Schnorr drops that prefix and verifies against **x-only** 32-byte public keys.
+That creates two strict rules for `NUT-11`:
+
+1. **Keys are compared by lowercase x-coordinate:** `+02ab...+` and `+03ab...+` are the *same* signer. A key may appear at most once inside the primary key set (`data` plus any extra keys in the `pubkeys` tag, covered next) and at most once inside the optional `refund` key set; repeating the same x-only key—even with flipped `02`/`03` parity—makes the secret malformed and **unspendable**. The same key *may* appear once in the primary set and once in the refund set.
+2. **Count distinct signers, never raw signatures:** Because BIP-340 Schnorr supports auxiliary randomness, signing the same message twice with one private key *can* produce two different valid 64-byte signatures. A verifier must therefore count **unique authorized public keys** with a valid signature—never `witness.signatures.length`—otherwise one signer in a 2-of-3 multisig could satisfy the threshold alone by signing twice.
+
+==== Tags, Locktime States, and Pathways
+
+`NUT-11` supports six reserved tags (unknown custom tags are ignored):
+
+[[tbl_ch09_nut11_tags]]
+.Reserved NUT-11 spending-condition tags
+[%unbreakable,cols="2,4",options="header"]
+|===
+|Tag |Meaning
+
+|`+["pubkeys", k2, k3, ...]+` |Additional 33-byte compressed keys beyond `data` in the primary pathway (`m = 1 + len(pubkeys)` for P2PK).
+|`+["n_sigs", "N"]+` |Required unique primary signers (default `1`; must satisfy `+1 <= N <= m+`).
+|`+["locktime", "<unix_secs>"]+` |Unix timestamp (seconds) controlling when the refund pathway opens.
+|`+["refund", r1, r2, ...]+` |33-byte compressed keys authorized to spend after `locktime` expires.
+|`+["n_sigs_refund", "R"]+` |Required unique refund signers (default `1`; requires `refund` tag and `+1 <= R <= len(refund)+`).
+|`+["sigflag", "SIG_INPUTS" \| "SIG_ALL"]+` |Whether signatures cover each input alone (`SIG_INPUTS`, default) or the full aggregate message (`SIG_ALL`).
+|===
+
+For example, Alice can lock a coin to a 2-of-2 multisig between Carol (`+02ca...+`) and Dave (`+03da...+`) with a refund back to Alice (`+02a1...+`) after Unix timestamp `1800000000` (January 15, 2027):
+
+[source%unbreakable,text]
+----
+["P2PK",{
+  "nonce": "deadbeef...",
+  "data": "02ca...",
+  "tags": [
+    ["locktime", "1800000000"],
+    ["pubkeys", "03da..."],
+    ["n_sigs", "2"],
+    ["refund", "02a1..."]
+  ]
+}]
+----
+
+Locktime evaluation has three states based on the Mint's current Unix time `now` (<<fig_ch09_locktime_pathways>>):
+
+* **Permanent lock** (no `locktime` tag, or an invalid Unix timestamp—non-numeric, negative, or overflowing—per `NUT-11`/`NUT-14`): Only the **primary pathway** applies.
+* **Active lock** (`+now <= locktime+`): Only the **primary pathway** applies. At the exact boundary `now == locktime`, the lock is still *active*.
+* **Expired lock** (`now > locktime`):
+  ** If a `refund` tag is present, **both** the primary pathway *and* the refund pathway are open. The two pathways are self-contained—signatures from primary and refund keys cannot be mixed to reach a threshold.
+  ** If **no `refund` tag** is present, the proof becomes **anyone-can-spend** with no witness required (useful for expiring tips or public bounties).
+
+[[fig_ch09_locktime_pathways]]
+.Locktime evaluation and independent spending pathways for P2PK and HTLC proofs
+image::images/ch09-locktime-pathways.svg[NUT-11 and NUT-14 locktime pathways,width=100%]
+
+[NOTE%unbreakable]
+.Implementation Witness-Size Caps
+====
+Reference Cashu Mint implementations such as `nutshell` and `cdk` cap the maximum `witness` string length (commonly `1,024` characters by default) to bound memory and storage.
+Each 128-hex-character (64-byte) signature adds about `131` characters of JSON (`7` signatures fit in `933` characters, while `8` signatures reach `1,064` characters and get rejected on a 1,024-char cap).
+Wallets should avoid over-signing beyond `n_sigs`, and anyone designing an 8-of-8 or larger multisig lock should verify the target Mint's limit before minting.
+====
+
+==== `SIG_INPUTS` vs. `SIG_ALL`
+
+Why does `NUT-11` need two signature modes?
+
+* Under **`SIG_INPUTS`** (the default), each input proof signs `SHA256(UTF-8(proof.secret))` independently. That proves the spender owns the input, *but it does not bind the outputs or the Lightning invoice being paid*. Think of it like signing the back of a blank check: anyone who intercepts the signed inputs in transit—or a co-signer who collects signatures in a multisig—could attach their own blinded outputs or melt to their own invoice.
+* Under **`SIG_ALL`**, the signature commits to each input's `secret` and `C`, each output's `amount` and `B_`, and (for melts) `quote_id` in request order (input amounts and keyset `id`s are not part of the signed string).
+
+`SIG_ALL` activates whenever *any* input in a swap or melt carries `["sigflag", "SIG_ALL"]`. Three strict rules apply:
+
+1. **Identical locks across all inputs:** Every input in the request must have the exact same `kind`, `data`, and `tags` (you cannot mix a `SIG_ALL` input with a plain proof or a differently locked input).
+2. **Witness evaluated on input 0 only:** All required signatures (and, for a `SIG_ALL` HTLC, the `preimage`) live in `inputs[0].witness`; witnesses on subsequent inputs are ignored by the Mint.
+3. **Aggregate message string:** The verifier concatenates each input's unescaped `secret[i]` and hex `C[i]`, followed by each output's decimal ASCII `amount[j]` (including `"0"` for `NUT-08` blank outputs on melts) and hex `B_[j]`, with no separators, then computes `SHA256(UTF-8(msg))`:
++
+[source%unbreakable,text]
+----
+Swap:
+  msg = secret[0] || C[0] || ... || secret[n] || C[n]
+     || amount[0] || B_[0] || ... || amount[m] || B_[m]
+
+Melt (includes NUT-08 blank outputs with amount "0"):
+  msg = secret[0] || C[0] || ... || secret[n] || C[n]
+     || amount[0] || B_[0] || ... || amount[m] || B_[m]
+     || quote_id
+----
+
+On any **signature-checked pathway**, changing an output amount, swapping a `B_`, or substituting a different melt quote invalidates the signature immediately.
+Keep two exceptions in mind: a **keyless HTLC** (no `pubkeys` tag, covered next) can still spend on its preimage alone, and an **expired lock with no `refund` tag** skips witness verification altogether—so `SIG_ALL` provides no output binding in those two cases.
+
+[NOTE%unbreakable]
+====
+The unframed concatenation above (gluing strings together without separators or length prefixes) is the current merged `NUT-11` specification, and `+tests/11-test.md+` pins its SHA-256 digests (`+de7f9e3c...+` for swap and `+9efa1067...+` for melt).
+Length-framed `SIG_ALL` messages (making field boundaries unambiguous when hashing) and multi-party signing remain active protocol work (<<ch13_v3_nutroot_and_blinding>>).
+====
+
+=== Hashed Timelock Contracts (`NUT-14`)
+
+A **Hashed Timelock Contract (HTLC)** uses the same core construction that routes Lightning payments (<<ch07_minting_and_melting>>): it locks ecash to a cryptographic puzzle—a SHA-256 hash—combined with an expiration refund.
+The secret solution to that puzzle is called a **preimage**: a 32-byte random secret whose SHA-256 hash equals a public hashlock `H`.
+
+HTLCs power ecash-to-ecash atomic swaps across two Mints (say, Mint A and Mint B; <<fig_ch09_htlc_atomic_swap>>), provided both Mints stay online and Alice actively monitors and settles her refund if Carol stalls.
+Safe funding order, staggered timelocks, recipient key binding, and active refund settlement are all essential:
+
+1. Carol picks a fresh random 32-byte `preimage` and computes `H = SHA256(preimage)`.
+2. **Carol funds first (longer locktime `t_B`):** Carol locks her Mint B ecash to hashlock `H`, `pubkeys = [Alice]`, `locktime = t_B`, and `refund = [Carol]`.
+3. **Alice verifies, then funds second (shorter locktime `t_A < t_B`):** Alice verifies Carol's Mint B proofs—checking Mint B's URL/keyset, confirming `DLEQ` and `NUT-07` `UNSPENT` state, and inspecting the secret's hashlock `H`, `pubkeys = [Alice]`, `refund = [Carol]`, and `t_B`—then locks her Mint A ecash to the same `H`, `pubkeys = [Carol]`, `locktime = t_A`, and `refund = [Alice]`.
+4. **Claim and reveal:** Carol claims Alice's Mint A proof before `t_A` by supplying `preimage` and Carol's signature. Alice polls `POST /v1/checkstate` (`NUT-07`) on her spent Mint A proof, reads `preimage` from the returned `witness`, and claims Carol's Mint B proof before `t_B` with `preimage` and Alice's signature.
+
+[[fig_ch09_htlc_atomic_swap]]
+.Cross-Mint HTLC atomic swap with staggered timelocks, NUT-07 witness extraction, and refund monitoring
+image::images/ch09-htlc-atomic-swap.svg[Cross-Mint HTLC atomic swap,width=100%]
+
+When is this swap **atomic**?
+Assuming both Mints remain online and enforce the rules, if Carol claims Mint A before `t_A`, Alice has at least the safety margin between `t_A` and `t_B` (covering clock skew, `NUT-07` witness retrieval, and settlement) to claim Mint B before Carol can refund it—and binding `pubkeys` prevents Mint A's operator from stealing Mint B after seeing `preimage`.
+However, because `NUT-14` keeps the receiver pathway open even *after* `t_A`, staggered deadlines alone do not guarantee atomicity: if Carol never claims Mint A, Alice **must** actively monitor Mint A, settle her refund at `t_A + 1`, and verify confirmation.
+If Alice's refund loses a race to a late claim by Carol, Alice must immediately read `preimage` from the spent Mint A proof's `NUT-07` witness and claim Mint B before `t_B`; if Alice leaves Mint A unspent past `t_B`, Carol can refund Mint B and still sweep Mint A later.
+
+A `NUT-14` secret uses `kind = "HTLC"` and puts the 64-character lowercase hex **hashlock** in `data`:
+
+[source%unbreakable,text]
+----
+secret:  ["HTLC",{"nonce":"...","data":"ec4916dd...","tags":[...]}]
+witness: {"preimage":"0000...0001","signatures":["..."]}
+----
+
+Four rules govern HTLC verification:
+
+1. **Hash the decoded 32 raw bytes, NOT the hex text:** Clients emit lowercase 64-character hex in `witness.preimage` representing 32 raw bytes. The Mint decodes `preimage` from hex first, then checks `SHA256(hex_decode(preimage)) == hex_decode(secret.data)`. In `cashubtc/nuts`, `14.md` defines this rule and `+tests/11-test.md+` pins this pair:
++
+[source%unbreakable,text]
+----
+preimage = 0000000000000000000000000000000000000000000000000000000000000001
+SHA256(hex_decode(preimage))
+         = ec4916dd28fc4c10d78e287ca5d9cc51ee1ae73cbfde08c6b37324cbfaac8bc5
+----
+2. **Receiver pathway (always open, before and after locktime):** Requires a valid `preimage`. If a `pubkeys` tag is present, it *also* requires at least `n_sigs` unique valid signatures from `pubkeys` (remember: unlike P2PK, `data` is the hashlock, not a pubkey!). If `pubkeys` is absent, the **preimage alone** spends the proof.
+3. **Refund pathway (`now > locktime`):** Requires **no preimage**. If `refund` is present, it requires at least `n_sigs_refund` unique valid signatures from `refund`. If `refund` is absent, an expired HTLC becomes anyone-can-spend.
+4. **Extracting `preimage` via `NUT-07`:** Applications that rely on retrieving `preimage` from a spent proof's `witness` must confirm the Mint advertises `"7": {"supported": true}` in `GET /v1/info`, as `NUT-14` requires.
+
+[WARNING%unbreakable]
+.Operational Advice: Swap an HTLC Before Melting It
+====
+While `NUT-14` does not forbid melting an HTLC directly, submitting an HTLC proof to `POST /v1/melt/{method}` reveals `preimage` to the Mint (and potentially via `NUT-07` while the proof is `PENDING`) *before* the outgoing Lightning payment settles—if Lightning routing fails, you have disclosed `preimage` without completing the melt.
+Swapping an HTLC into plain proofs first separates Mint settlement from Lightning routing.
+====
+
+[TIP%unbreakable]
+.Privacy of Locking Keys (`NUT-28`)
+====
+Standard `NUT-11` and `NUT-14` place Carol's real public key directly inside `Proof.secret`, which lets the Mint see which proofs were locked to Carol when they are spent.
+**Pay-to-Blinded-Key (`NUT-28` / P2BK)** fixes this by blinding each locking key into a one-time public key using an ephemeral point `E` (`p2pk_e`).
+We cover `NUT-28` and draft v3 Nutroot in <<ch13_v3_nutroot_and_blinding>>.
+====
+
+
+=== Contributor Map: Spending Conditions in Production Codebases
+
+Use the map below to navigate `NUT-10`, `NUT-11`, and `NUT-14` across the four production repositories:
+
+[[tbl_ch09_contributor_map]]
+.Where to find NUT-10 secrets, NUT-11 P2PK/SIG_ALL, and NUT-14 HTLCs across production Cashu repositories
+[%unbreakable,cols="2,5", options="header"]
+|===
+| Concept | Production Implementations
+
+| `NUT-10` secret & tags
+| *`cdk`:* `crates/cashu/src/nuts/nut10/mod.rs`, `tag.rs` +
+*`cashu-ts`:* `src/crypto/NUT10.ts` +
+*`nutshell`:* `cashu/core/nuts/nut10.py` +
+*`coco`:* `packages/core/proofs/P2pkReceiveValidation.ts`
+
+| `NUT-11` P2PK & multisig
+| *`cdk`:* `crates/cashu/src/nuts/nut11/mod.rs` +
+*`cashu-ts`:* `src/crypto/NUT11.ts` +
+*`nutshell`:* `cashu/mint/conditions.py`, `cashu/wallet/p2pk.py` +
+*`coco`:* `packages/core/operations/send/SendMethodHandler.ts`
+
+| `SIG_ALL` transcripts
+| *`cdk`:* `crates/cashu/src/nuts/nut10/spending_conditions.rs` +
+*`cashu-ts`:* `src/model/SigAll.ts` +
+*`nutshell`:* `cashu/mint/conditions.py` +
+*`coco`:* delegates to `@cashu/cashu-ts`
+
+| `NUT-14` HTLCs
+| *`cdk`:* `crates/cashu/src/nuts/nut14/mod.rs` +
+*`cashu-ts`:* `src/crypto/NUT14.ts` +
+*`nutshell`:* `cashu/mint/conditions.py`, `cashu/wallet/htlc.py` +
+*`coco`:* delegates to `@cashu/cashu-ts`
+|===
+
+=== Minimal Proof of Concept: Rust Mint and Browser-Native TypeScript Wallet
+
+In `rust-mint-poc`, we add `NUT-10`/`11`/`14` verification in `src/conditions.rs` for both `/v1/swap` and `/v1/melt/bolt11` before any database reservation, and persist `proof.witness` in SQLite when proofs transition to `SPENT` so `/v1/checkstate` returns spent witnesses.
+In `ts-wallet-poc`, we add zero-dependency browser-native BIP-340 Schnorr signing/verification and `NUT-10`/`11`/`14` lock builders in `src/conditions.ts`.
+
+==== Rust Mint: Pathway Verification (`src/conditions.rs`) & Wiring
+
+.rust-mint-poc/src/conditions.rs
+[source,rust,file="rust-mint-poc/src/conditions.rs"]
+----
+use std::collections::HashSet;
+
+use secp256k1::schnorr::Signature as SchnorrSignature;
+use secp256k1::{Message, PublicKey, XOnlyPublicKey, SECP256K1};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+
+use crate::swap::{SwapBlindedMessage, SwapError, SwapProof};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretKind {
+    P2pk,
+    Htlc,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SigFlag {
+    SigInputs,
+    SigAll,
+}
+
+#[derive(Debug, Clone)]
+pub struct ParsedCondition {
+    pub kind: SecretKind,
+    pub data: String,
+    pub raw_tags: Vec<Vec<String>>,
+    pub sigflag: SigFlag,
+    pub primary_keys: Vec<XOnlyPublicKey>,
+    pub n_sigs: usize,
+    pub locktime: Option<u64>,
+    pub has_refund_tag: bool,
+    pub refund_keys: Vec<XOnlyPublicKey>,
+    pub n_sigs_refund: usize,
+}
+
+#[derive(Debug, Deserialize)]
+struct WitnessJson {
+    #[serde(default)]
+    preimage: Option<String>,
+    #[serde(default)]
+    signatures: Vec<String>,
+}
+
+fn parse_compressed_xonly(hex_str: &str) -> Result<XOnlyPublicKey, SwapError> {
+    let bytes = hex::decode(hex_str)
+        .map_err(|_| SwapError::new(10001, "invalid pubkey hex"))?;
+    if bytes.len() != 33 {
+        return Err(SwapError::new(10001, "pubkey must be 33-byte compressed"));
+    }
+    let pk = PublicKey::from_slice(&bytes)
+        .map_err(|_| SwapError::new(10001, "invalid secp256k1 pubkey"))?;
+    Ok(pk.x_only_public_key().0)
+}
+
+fn parse_positive_usize(s: &str, label: &str) -> Result<usize, SwapError> {
+    let v: usize = s
+        .parse()
+        .map_err(|_| SwapError::new(10001, format!("invalid {label}")))?;
+    if v == 0 {
+        return Err(SwapError::new(10001, format!("{label} must be >= 1")));
+    }
+    Ok(v)
+}
+
+/// Parse a NUT-10 secret if recognized (`P2PK` or `HTLC`); return `Ok(None)`
+/// for plain bearer secrets or unknown kinds, and `Err` for malformed locks.
+pub fn parse_nut10_secret(secret: &str) -> Result<Option<ParsedCondition>, SwapError> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(secret) else {
+        return Ok(None);
+    };
+    let Some(arr) = val.as_array() else { return Ok(None) };
+    if arr.len() != 2 {
+        return Ok(None);
+    }
+    let Some(kind_str) = arr[0].as_str() else { return Ok(None) };
+    let kind = match kind_str {
+        "P2PK" => SecretKind::P2pk,
+        "HTLC" => SecretKind::Htlc,
+        _ => return Ok(None),
+    };
+    let obj = arr[1]
+        .as_object()
+        .ok_or_else(|| SwapError::new(10001, "NUT-10 payload must be object"))?;
+    let _nonce = obj
+        .get("nonce")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| SwapError::new(10001, "NUT-10 nonce missing"))?;
+    let data = obj
+        .get("data")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| SwapError::new(10001, "NUT-10 data missing"))?
+        .to_string();
+
+    let mut raw_tags: Vec<Vec<String>> = Vec::new();
+    if let Some(tags_val) = obj.get("tags") {
+        let tags_arr = tags_val
+            .as_array()
+            .ok_or_else(|| SwapError::new(10001, "NUT-10 tags must be array"))?;
+        for entry in tags_arr {
+            let items = entry
+                .as_array()
+                .ok_or_else(|| SwapError::new(10001, "tag entry must be array"))?;
+            if items.is_empty() {
+                return Err(SwapError::new(10001, "empty tag entry"));
+            }
+            let mut row = Vec::with_capacity(items.len());
+            for item in items {
+                let s = item
+                    .as_str()
+                    .ok_or_else(|| SwapError::new(10001, "tag value must be string"))?;
+                if s.is_empty() {
+                    return Err(SwapError::new(10001, "empty string in tag"));
+                }
+                row.push(s.to_string());
+            }
+            raw_tags.push(row);
+        }
+    }
+
+    let mut seen_reserved = HashSet::new();
+    let mut sigflag = SigFlag::SigInputs;
+    let mut extra_pubkeys: Vec<String> = Vec::new();
+    let mut n_sigs_opt: Option<usize> = None;
+    let mut locktime: Option<u64> = None;
+    let mut refund_hex: Vec<String> = Vec::new();
+    let mut has_refund_tag = false;
+    let mut n_sigs_refund_opt: Option<usize> = None;
+
+    for tag in &raw_tags {
+        let key = tag[0].as_str();
+        let is_reserved = matches!(
+            key,
+            "sigflag" | "pubkeys" | "n_sigs" | "locktime" | "refund" | "n_sigs_refund"
+        );
+        if !is_reserved {
+            continue;
+        }
+        if !seen_reserved.insert(key) {
+            return Err(SwapError::new(10001, format!("duplicate {key} tag")));
+        }
+        if tag.len() < 2 {
+            return Err(SwapError::new(10001, format!("{key} tag missing value")));
+        }
+        match key {
+            "sigflag" => {
+                if tag.len() != 2 {
+                    return Err(SwapError::new(10001, "sigflag arity must be 2"));
+                }
+                sigflag = match tag[1].as_str() {
+                    "SIG_INPUTS" => SigFlag::SigInputs,
+                    "SIG_ALL" => SigFlag::SigAll,
+                    _ => return Err(SwapError::new(10001, "unknown sigflag")),
+                };
+            }
+            "pubkeys" => extra_pubkeys.extend(tag[1..].iter().cloned()),
+            "n_sigs" => {
+                if tag.len() != 2 {
+                    return Err(SwapError::new(10001, "n_sigs arity must be 2"));
+                }
+                n_sigs_opt = Some(parse_positive_usize(&tag[1], "n_sigs")?);
+            }
+            "locktime" => {
+                if tag.len() != 2 {
+                    return Err(SwapError::new(10001, "locktime arity must be 2"));
+                }
+                // NUT-11/NUT-14: an invalid Unix timestamp in a structurally valid
+                // locktime tag is treated as a permanent lock (locktime = None).
+                locktime = tag[1].parse::<u64>().ok();
+            }
+            "refund" => {
+                has_refund_tag = true;
+                refund_hex.extend(tag[1..].iter().cloned());
+            }
+            "n_sigs_refund" => {
+                if tag.len() != 2 {
+                    return Err(SwapError::new(10001, "n_sigs_refund arity must be 2"));
+                }
+                n_sigs_refund_opt =
+                    Some(parse_positive_usize(&tag[1], "n_sigs_refund")?);
+            }
+            _ => {}
+        }
+    }
+
+    let mut primary_keys = Vec::new();
+    let mut seen_primary = HashSet::new();
+    match kind {
+        SecretKind::P2pk => {
+            let main_x = parse_compressed_xonly(&data)?;
+            seen_primary.insert(main_x);
+            primary_keys.push(main_x);
+        }
+        SecretKind::Htlc => {
+            let h = hex::decode(&data)
+                .map_err(|_| SwapError::new(10001, "invalid HTLC hashlock hex"))?;
+            if h.len() != 32 {
+                return Err(SwapError::new(10001, "HTLC hashlock must be 32 bytes"));
+            }
+        }
+    }
+    for pk_hex in &extra_pubkeys {
+        let x = parse_compressed_xonly(pk_hex)?;
+        if !seen_primary.insert(x) {
+            return Err(SwapError::new(10001, "duplicate x-only pubkey in primary"));
+        }
+        primary_keys.push(x);
+    }
+
+    let n_sigs = match kind {
+        SecretKind::P2pk => {
+            let n = n_sigs_opt.unwrap_or(1);
+            if n > primary_keys.len() {
+                return Err(SwapError::new(10001, "n_sigs exceeds primary keys"));
+            }
+            n
+        }
+        SecretKind::Htlc => {
+            if primary_keys.is_empty() {
+                if n_sigs_opt.is_some() {
+                    return Err(SwapError::new(10001, "n_sigs without pubkeys"));
+                }
+                0
+            } else {
+                let n = n_sigs_opt.unwrap_or(1);
+                if n > primary_keys.len() {
+                    return Err(SwapError::new(10001, "n_sigs exceeds primary keys"));
+                }
+                n
+            }
+        }
+    };
+
+    let mut refund_keys = Vec::new();
+    let mut seen_refund = HashSet::new();
+    for pk_hex in &refund_hex {
+        let x = parse_compressed_xonly(pk_hex)?;
+        if !seen_refund.insert(x) {
+            return Err(SwapError::new(10001, "duplicate x-only pubkey in refund"));
+        }
+        refund_keys.push(x);
+    }
+    let n_sigs_refund = if has_refund_tag {
+        let n = n_sigs_refund_opt.unwrap_or(1);
+        if n > refund_keys.len() {
+            return Err(SwapError::new(10001, "n_sigs_refund exceeds refund keys"));
+        }
+        n
+    } else {
+        if n_sigs_refund_opt.is_some() {
+            return Err(SwapError::new(10001, "n_sigs_refund without refund tag"));
+        }
+        0
+    };
+
+    Ok(Some(ParsedCondition {
+        kind,
+        data,
+        raw_tags,
+        sigflag,
+        primary_keys,
+        n_sigs,
+        locktime,
+        has_refund_tag,
+        refund_keys,
+        n_sigs_refund,
+    }))
+}
+
+pub fn build_sig_all_message(
+    inputs: &[SwapProof],
+    outputs: &[SwapBlindedMessage],
+    quote_id: Option<&str>,
+) -> String {
+    let mut msg = String::new();
+    for inp in inputs {
+        msg.push_str(&inp.secret);
+        msg.push_str(&inp.c);
+    }
+    for out in outputs {
+        msg.push_str(&out.amount.to_string());
+        msg.push_str(&out.b_);
+    }
+    if let Some(q) = quote_id {
+        msg.push_str(q);
+    }
+    msg
+}
+
+pub fn verify_htlc_preimage(hashlock_hex: &str, preimage_hex: &str) -> bool {
+    let Ok(expected) = hex::decode(hashlock_hex) else { return false };
+    let Ok(raw) = hex::decode(preimage_hex) else { return false };
+    if expected.len() != 32 || raw.len() != 32 {
+        return false;
+    }
+    let digest: [u8; 32] = Sha256::digest(&raw).into();
+    digest.as_slice() == expected.as_slice()
+}
+
+pub fn count_unique_valid_signers(
+    msg_bytes: &[u8],
+    keys: &[XOnlyPublicKey],
+    signatures: &[String],
+) -> usize {
+    let digest: [u8; 32] = Sha256::digest(msg_bytes).into();
+    let msg = Message::from_digest(digest);
+    let mut matched = HashSet::new();
+    for sig_hex in signatures {
+        let Ok(sig_bytes) = hex::decode(sig_hex) else { continue };
+        let Ok(sig) = SchnorrSignature::from_slice(&sig_bytes) else { continue };
+        for pk in keys {
+            if SECP256K1.verify_schnorr(&sig, &msg, pk).is_ok() {
+                matched.insert(*pk);
+            }
+        }
+    }
+    matched.len()
+}
+
+fn verify_one_condition(
+    cond: &ParsedCondition,
+    witness_str: Option<&str>,
+    msg_bytes: &[u8],
+    now_unix: u64,
+) -> Result<(), SwapError> {
+    let expired = cond.locktime.map(|lt| now_unix > lt).unwrap_or(false);
+
+    // Anyone-can-spend if locktime expired and no refund tag is set.
+    if expired && !cond.has_refund_tag { // <1>
+        return Ok(());
+    }
+
+    let witness: WitnessJson = match witness_str {
+        Some(raw) => serde_json::from_str(raw)
+            .map_err(|_| SwapError::new(10001, "malformed witness JSON"))?,
+        None => return Err(SwapError::new(10001, "witness required")),
+    };
+
+    // 1. Primary (receiver / locktime) pathway: always open.
+    let primary_ok = match cond.kind { // <2>
+        SecretKind::P2pk => {
+            count_unique_valid_signers(
+                msg_bytes,
+                &cond.primary_keys,
+                &witness.signatures,
+            ) >= cond.n_sigs
+        }
+        SecretKind::Htlc => {
+            let preimage_ok = witness
+                .preimage
+                .as_deref()
+                .map(|p| verify_htlc_preimage(&cond.data, p))
+                .unwrap_or(false);
+            if !preimage_ok {
+                false
+            } else if cond.n_sigs == 0 { // <3>
+                true
+            } else {
+                count_unique_valid_signers(
+                    msg_bytes,
+                    &cond.primary_keys,
+                    &witness.signatures,
+                ) >= cond.n_sigs
+            }
+        }
+    };
+    if primary_ok {
+        return Ok(());
+    }
+
+    // 2. Refund pathway: open only after expiry (`now > locktime`).
+    if expired && cond.has_refund_tag { // <4>
+        let refund_ok = count_unique_valid_signers(
+            msg_bytes,
+            &cond.refund_keys,
+            &witness.signatures,
+        ) >= cond.n_sigs_refund;
+        if refund_ok {
+            return Ok(());
+        }
+    }
+
+    Err(SwapError::new(10001, "spending conditions not satisfied"))
+}
+
+/// Verify NUT-10/11/14 spending conditions across all swap or melt inputs.
+pub fn verify_spending_conditions(
+    inputs: &[SwapProof],
+    outputs: &[SwapBlindedMessage],
+    quote_id: Option<&str>,
+    now_unix: u64,
+) -> Result<(), SwapError> {
+    let mut parsed: Vec<Option<ParsedCondition>> = Vec::with_capacity(inputs.len());
+    let mut any_sig_all = false;
+    for inp in inputs {
+        let cond = parse_nut10_secret(&inp.secret)?;
+        if let Some(ref c) = cond {
+            if c.sigflag == SigFlag::SigAll {
+                any_sig_all = true;
+            }
+        }
+        parsed.push(cond);
+    }
+
+    if any_sig_all {
+        let first = parsed
+            .first()
+            .and_then(|c| c.as_ref())
+            .ok_or_else(|| {
+                SwapError::new(
+                    10001,
+                    "SIG_ALL requires identical kind, data, and tags on all inputs",
+                )
+            })?;
+        for c_opt in &parsed[1..] {
+            let c = c_opt.as_ref().ok_or_else(|| {
+                SwapError::new(
+                    10001,
+                    "SIG_ALL requires identical kind, data, and tags on all inputs",
+                )
+            })?;
+            if c.kind != first.kind
+                || c.data != first.data
+                || c.raw_tags != first.raw_tags
+            {
+                return Err(SwapError::new(
+                    10001,
+                    "SIG_ALL requires identical kind, data, and tags on all inputs",
+                ));
+            }
+        }
+        let msg = build_sig_all_message(inputs, outputs, quote_id);
+        verify_one_condition(
+            first,
+            inputs[0].witness.as_deref(),
+            msg.as_bytes(),
+            now_unix,
+        )?;
+        return Ok(());
+    }
+
+    for (inp, cond_opt) in inputs.iter().zip(parsed.iter()) {
+        if let Some(cond) = cond_opt {
+            verify_one_condition(
+                cond,
+                inp.witness.as_deref(),
+                inp.secret.as_bytes(),
+                now_unix,
+            )?;
+        }
+    }
+    Ok(())
+}
+----
+<1> Strict expiry check (`now_unix > lt`): when expired with no `refund` tag, no witness is required.
+<2> The primary pathway stays open even after `locktime` expires; `count_unique_valid_signers` deduplicates by x-only public key so repeating one signature never satisfies `n_sigs > 1`.
+<3> Keyless HTLC (`pubkeys` omitted): `cond.n_sigs` is `0`, so a valid `preimage` alone unlocks the proof.
+<4> The refund pathway is evaluated independently—never mixing primary and refund signatures—and requires no preimage for HTLC refunds.
+
+.rust-mint-poc/src/store.rs (appended atomic witness finalizers)
+[source,rust,file="rust-mint-poc/src/store.rs",mode="append"]
+----
+
+impl MintStore {
+    /// TX2 (atomic): Mark reserved swap inputs SPENT and persist witnesses in one transaction.
+    pub fn finalize_swap_with_witnesses(
+        &self,
+        pairs: &[(String, Option<String>)],
+    ) -> Result<(), StoreError> {
+        let mut conn = self.conn.lock().expect("store mutex poisoned");
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for (y, witness) in pairs {
+            let updated = tx.execute(
+                "UPDATE proofs SET state = 'SPENT', witness = ?2
+                 WHERE y = ?1 AND state = 'PENDING'",
+                params![y, witness],
+            )?;
+            if updated != 1 {
+                return Err(StoreError::Db(format!("proof {y} not PENDING")));
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// TX2 (atomic): Mark melt inputs SPENT with witnesses, quote PAID, and persist change.
+    pub fn finalize_melt_with_witnesses(
+        &self,
+        quote: &str,
+        pairs: &[(String, Option<String>)],
+        preimage: &str,
+        change_json: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let mut conn = self.conn.lock().expect("store mutex poisoned");
+        Self::ensure_quote_tables(&conn)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for (y, witness) in pairs {
+            let updated = tx.execute(
+                "UPDATE proofs SET state = 'SPENT', witness = ?2
+                 WHERE y = ?1 AND state = 'PENDING'",
+                params![y, witness],
+            )?;
+            if updated != 1 {
+                return Err(StoreError::Db(format!("proof {y} not PENDING")));
+            }
+        }
+        let quote_updated = tx.execute(
+            "UPDATE melt_quotes
+             SET state = 'PAID', payment_preimage = ?1, change_json = ?2
+             WHERE quote = ?3",
+            params![preimage, change_json, quote],
+        )?;
+        if quote_updated != 1 {
+            return Err(StoreError::Db(format!("melt quote {quote} missing")));
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
+----
+
+.rust-mint-poc/src/swap.rs
+[source,rust,file="rust-mint-poc/src/swap.rs"]
+----
+use std::collections::{BTreeMap, HashSet};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use secp256k1::PublicKey;
+use serde::{Deserialize, Serialize};
+
+use crate::conditions::verify_spending_conditions;
+use crate::curve::{hash_to_curve, parse_compressed_pubkey};
+use crate::dhke::{create_dleq, verify_proof};
+use crate::keyset::{calculate_input_fee, MintKeyset};
+use crate::store::{MintStore, StoreError};
+use crate::MintConfig;
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SwapProof {
+    pub amount: u64,
+    pub id: String,
+    pub secret: String,
+    #[serde(rename = "C")]
+    pub c: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub witness: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SwapBlindedMessage {
+    pub amount: u64,
+    pub id: String,
+    #[serde(rename = "B_")]
+    pub b_: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PostSwapRequest {
+    pub inputs: Vec<SwapProof>,
+    pub outputs: Vec<SwapBlindedMessage>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct WireDleq {
+    pub e: String,
+    pub s: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct WireBlindSignature {
+    pub amount: u64,
+    pub id: String,
+    #[serde(rename = "C_")]
+    pub c_: String,
+    pub dleq: WireDleq,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PostSwapResponse {
+    pub signatures: Vec<WireBlindSignature>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct CheckStateRequest {
+    #[serde(rename = "Ys")]
+    pub ys: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct CheckStateEntry {
+    #[serde(rename = "Y")]
+    pub y: String,
+    pub state: String,
+    pub witness: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct CheckStateResponse {
+    pub states: Vec<CheckStateEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwapError {
+    pub code: u32,
+    pub detail: String,
+}
+
+impl SwapError {
+    pub fn new(code: u32, detail: impl Into<String>) -> Self {
+        Self {
+            code,
+            detail: detail.into(),
+        }
+    }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn find_keyset<'a>(config: &'a MintConfig, id: &str) -> Option<&'a MintKeyset> {
+    config
+        .keysets
+        .iter()
+        .find(|k| k.id.eq_ignore_ascii_case(id))
+}
+
+/// Validate and execute a NUT-03 blind swap with NUT-10/11/14 checks.
+pub fn process_swap(
+    config: &MintConfig,
+    store: &MintStore,
+    req: &PostSwapRequest,
+) -> Result<PostSwapResponse, SwapError> {
+    if req.inputs.is_empty() || req.outputs.is_empty() {
+        return Err(SwapError::new(11005, "inputs and outputs must be non-empty"));
+    }
+    if req.inputs.len() > config.max_array_length {
+        return Err(SwapError::new(11014, "max inputs exceeded"));
+    }
+    if req.outputs.len() > config.max_array_length {
+        return Err(SwapError::new(11015, "max outputs exceeded"));
+    }
+
+    let now = unix_now();
+    let mut fee_lookup = BTreeMap::new();
+    for ks in &config.keysets {
+        fee_lookup.insert(ks.id.to_ascii_lowercase(), ks.input_fee_ppk);
+    }
+
+    let mut seen_ys = HashSet::new();
+    let mut ys = Vec::with_capacity(req.inputs.len());
+    let mut witness_pairs: Vec<(String, Option<String>)> =
+        Vec::with_capacity(req.inputs.len());
+    let mut input_ids = Vec::with_capacity(req.inputs.len());
+    let mut input_unit: Option<&str> = None;
+    let mut sum_inputs: u128 = 0;
+
+    for proof in &req.inputs {
+        let ks = find_keyset(config, &proof.id)
+            .ok_or_else(|| SwapError::new(12001, "keyset is not known"))?;
+        if ks.is_expired(now) {
+            return Err(SwapError::new(12003, "keyset has expired"));
+        }
+        match input_unit {
+            None => input_unit = Some(ks.unit.as_str()),
+            Some(u) if u != ks.unit => {
+                return Err(SwapError::new(11009, "inputs of multiple units"));
+            }
+            _ => {}
+        }
+        let sk = ks
+            .private_keys
+            .get(&proof.amount)
+            .ok_or_else(|| SwapError::new(12001, "unknown denomination in keyset"))?;
+        let y_pt = hash_to_curve(proof.secret.as_bytes())
+            .map_err(|_| SwapError::new(10001, "invalid proof secret"))?;
+        let y_hex = hex::encode(y_pt.serialize());
+        if !seen_ys.insert(y_hex.clone()) {
+            return Err(SwapError::new(11007, "duplicate inputs provided"));
+        }
+        let c_pt = parse_compressed_pubkey(&proof.c)
+            .map_err(|_| SwapError::new(10001, "invalid proof signature point"))?;
+        let valid = verify_proof(proof.secret.as_bytes(), &c_pt, sk)
+            .map_err(|_| SwapError::new(10001, "proof verification failed"))?;
+        if !valid {
+            return Err(SwapError::new(10001, "proof verification failed"));
+        }
+        ys.push(y_hex.clone());
+        witness_pairs.push((y_hex, proof.witness.clone()));
+        input_ids.push(ks.id.to_ascii_lowercase());
+        sum_inputs = sum_inputs
+            .checked_add(u128::from(proof.amount))
+            .ok_or_else(|| SwapError::new(11005, "input amount overflow"))?;
+    }
+
+    // Verify NUT-10/11/14 spending conditions before reserving any proofs.
+    verify_spending_conditions(&req.inputs, &req.outputs, None, now)?;
+
+    let mut seen_bs = HashSet::new();
+    let mut bs_hex = Vec::with_capacity(req.outputs.len());
+    let mut parsed_outputs: Vec<(&MintKeyset, u64, PublicKey)> =
+        Vec::with_capacity(req.outputs.len());
+    let mut output_unit: Option<&str> = None;
+    let mut sum_outputs: u128 = 0;
+
+    for out in &req.outputs {
+        let ks = find_keyset(config, &out.id)
+            .ok_or_else(|| SwapError::new(12001, "keyset is not known"))?;
+        if !ks.active {
+            return Err(SwapError::new(
+                12002,
+                "keyset is inactive, cannot sign messages",
+            ));
+        }
+        if ks.is_expired(now) {
+            return Err(SwapError::new(12003, "keyset has expired"));
+        }
+        match output_unit {
+            None => output_unit = Some(ks.unit.as_str()),
+            Some(u) if u != ks.unit => {
+                return Err(SwapError::new(11009, "outputs of multiple units"));
+            }
+            _ => {}
+        }
+        if !ks.private_keys.contains_key(&out.amount) {
+            return Err(SwapError::new(12001, "unknown denomination in keyset"));
+        }
+        let b_pt = parse_compressed_pubkey(&out.b_)
+            .map_err(|_| SwapError::new(10001, "invalid blinded message point"))?;
+        let b_norm = hex::encode(b_pt.serialize());
+        if !seen_bs.insert(b_norm.clone()) {
+            return Err(SwapError::new(11008, "duplicate outputs provided"));
+        }
+        bs_hex.push(b_norm);
+        parsed_outputs.push((ks, out.amount, b_pt));
+        sum_outputs = sum_outputs
+            .checked_add(u128::from(out.amount))
+            .ok_or_else(|| SwapError::new(11005, "output amount overflow"))?;
+    }
+
+    if input_unit != output_unit {
+        return Err(SwapError::new(
+            11010,
+            "inputs and outputs not of same unit",
+        ));
+    }
+
+    let id_refs: Vec<&str> = input_ids.iter().map(|s| s.as_str()).collect();
+    let fee = calculate_input_fee(&id_refs, &fee_lookup)
+        .map_err(|_| SwapError::new(11005, "fee calculation failed"))?;
+    let expected_inputs = sum_outputs
+        .checked_add(u128::from(fee))
+        .ok_or_else(|| SwapError::new(11005, "balance overflow"))?;
+    if sum_inputs != expected_inputs {
+        return Err(SwapError::new(
+            11005,
+            "transaction is not balanced (inputs - fees != outputs)",
+        ));
+    }
+
+    store.reserve_swap(&ys, &bs_hex).map_err(|e| match e {
+        StoreError::AlreadySpent => SwapError::new(11001, "proofs already spent"),
+        StoreError::AlreadyPending => SwapError::new(11002, "proofs are pending"),
+        StoreError::OutputAlreadySigned => {
+            SwapError::new(11003, "outputs already signed")
+        }
+        StoreError::Db(msg) => SwapError::new(10000, msg),
+    })?;
+
+    let mut signatures = Vec::with_capacity(parsed_outputs.len());
+    for (ks, amount, b_pt) in parsed_outputs {
+        let sk = match ks.private_keys.get(&amount) {
+            Some(k) => k,
+            None => {
+                let _ = store.compensate_swap(&ys, &bs_hex);
+                return Err(SwapError::new(12001, "unknown denomination in keyset"));
+            }
+        };
+        let (c_, dleq) = match create_dleq(&b_pt, sk) {
+            Ok(pair) => pair,
+            Err(_) => {
+                let _ = store.compensate_swap(&ys, &bs_hex);
+                return Err(SwapError::new(10000, "DLEQ generation failed"));
+            }
+        };
+        signatures.push(WireBlindSignature {
+            amount,
+            id: ks.id.clone(),
+            c_: hex::encode(c_.serialize()),
+            dleq: WireDleq {
+                e: hex::encode(dleq.e),
+                s: hex::encode(dleq.s),
+            },
+        });
+    }
+
+    store
+        .finalize_swap_with_witnesses(&witness_pairs)
+        .map_err(|e| SwapError::new(10000, format!("{e:?}")))?;
+
+    Ok(PostSwapResponse { signatures })
+}
+
+/// Process a NUT-07 `POST /v1/checkstate` query in exact request order.
+pub fn process_checkstate(
+    config: &MintConfig,
+    store: &MintStore,
+    req: &CheckStateRequest,
+) -> Result<CheckStateResponse, SwapError> {
+    if req.ys.len() > config.max_array_length {
+        return Err(SwapError::new(11014, "max inputs exceeded"));
+    }
+    let normalized: Vec<String> = req
+        .ys
+        .iter()
+        .map(|y| {
+            let pt = parse_compressed_pubkey(y)
+                .map_err(|_| SwapError::new(10001, "invalid Y point"))?;
+            Ok(hex::encode(pt.serialize()))
+        })
+        .collect::<Result<_, SwapError>>()?;
+
+    let rows = store
+        .check_states(&normalized)
+        .map_err(|e| SwapError::new(10000, format!("{e:?}")))?;
+    let states = rows
+        .into_iter()
+        .map(|(y, st, witness)| CheckStateEntry {
+            y,
+            state: st.as_str().to_string(),
+            witness,
+        })
+        .collect();
+    Ok(CheckStateResponse { states })
+}
+----
+
+.rust-mint-poc/src/lib.rs (appended conditions module)
+[source,rust,file="rust-mint-poc/src/lib.rs",mode="append"]
+----
+
+pub mod conditions;
+----
+
+.rust-mint-poc/src/quotes.rs (appended condition-checked atomic melt)
+[source,rust,file="rust-mint-poc/src/quotes.rs",mode="append"]
+----
+
+/// Process a BOLT11 melt with NUT-10/11/14 condition verification and atomic
+/// witness persistence inside the `PENDING -> SPENT` transaction.
+pub fn process_melt_bolt11_with_conditions(
+    config: &MintConfig,
+    store: &MintStore,
+    req: &PostMeltBolt11Request,
+) -> Result<PostMeltQuoteBolt11Response, SwapError> {
+    let blanks = req.outputs.as_deref().unwrap_or(&[]);
+    if req.inputs.is_empty() {
+        return Err(SwapError::new(11005, "melt inputs must be non-empty"));
+    }
+    if req.inputs.len() > config.max_array_length
+        || blanks.len() > config.max_array_length
+    {
+        return Err(SwapError::new(11014, "max array length exceeded"));
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    crate::conditions::verify_spending_conditions(
+        &req.inputs,
+        blanks,
+        Some(&req.quote),
+        now,
+    )?;
+
+    let rec = store
+        .get_melt_quote(&req.quote)
+        .map_err(|e| SwapError::new(10000, format!("{e:?}")))?
+        .ok_or_else(|| SwapError::new(20007, "melt quote not found"))?;
+    if rec.state == "PAID" {
+        return Err(SwapError::new(20006, "melt quote already paid"));
+    }
+    if rec.state != "UNPAID" {
+        return Err(SwapError::new(20005, "melt quote pending"));
+    }
+
+    let mut sum_inputs: u64 = 0;
+    let mut sum_fee_ppk: u64 = 0;
+    let mut ys = Vec::with_capacity(req.inputs.len());
+    let mut witness_pairs = Vec::with_capacity(req.inputs.len());
+    let mut seen_ys = HashSet::new();
+    for proof in &req.inputs {
+        if proof.amount == 0 {
+            return Err(SwapError::new(11005, "proof amount must be > 0"));
+        }
+        let ks = config
+            .keysets
+            .iter()
+            .find(|k| k.id == proof.id && k.unit == rec.unit)
+            .ok_or_else(|| SwapError::new(12001, "unknown keyset or unit mismatch"))?;
+        if let Some(exp) = ks.final_expiry {
+            if now >= exp {
+                return Err(SwapError::new(12003, "keyset expired"));
+            }
+        }
+        let sk = ks
+            .private_keys
+            .get(&proof.amount)
+            .ok_or_else(|| SwapError::new(11005, "unsupported proof amount"))?;
+        let c_pt = parse_compressed_pubkey(&proof.c)
+            .map_err(|_| SwapError::new(10001, "invalid proof C"))?;
+        let ok = verify_proof(proof.secret.as_bytes(), &c_pt, sk)
+            .map_err(|_| SwapError::new(10001, "BDHKE verification error"))?;
+        if !ok {
+            return Err(SwapError::new(10001, "invalid proof signature"));
+        }
+        let y = hash_to_curve(proof.secret.as_bytes())
+            .map_err(|_| SwapError::new(10001, "hash_to_curve failed"))?;
+        let y_hex = hex::encode(y.serialize());
+        if !seen_ys.insert(y_hex.clone()) {
+            return Err(SwapError::new(11007, "duplicate input proofs"));
+        }
+        sum_inputs = sum_inputs
+            .checked_add(proof.amount)
+            .ok_or_else(|| SwapError::new(11005, "input amount overflow"))?;
+        sum_fee_ppk = sum_fee_ppk
+            .checked_add(ks.input_fee_ppk)
+            .ok_or_else(|| SwapError::new(11005, "fee overflow"))?;
+        ys.push(y_hex.clone());
+        witness_pairs.push((y_hex, proof.witness.clone()));
+    }
+
+    let input_fee = sum_fee_ppk.div_ceil(1000);
+    let required = rec
+        .amount
+        .checked_add(rec.fee_reserve)
+        .and_then(|v| v.checked_add(input_fee))
+        .ok_or_else(|| SwapError::new(11005, "melt total overflow"))?;
+    if sum_inputs < required {
+        return Err(SwapError::new(11005, "insufficient inputs for melt"));
+    }
+
+    let mut blank_bs = Vec::with_capacity(blanks.len());
+    let mut parsed_blanks = Vec::with_capacity(blanks.len());
+    let mut seen_bs = HashSet::new();
+    for out in blanks {
+        if out.amount != 0 {
+            return Err(SwapError::new(11005, "NUT-08 blank output amount must be 0"));
+        }
+        let ks = config
+            .keysets
+            .iter()
+            .find(|k| k.id == out.id && k.active && k.unit == rec.unit)
+            .ok_or_else(|| SwapError::new(12002, "inactive or mismatched blank keyset"))?;
+        let b_pt = parse_compressed_pubkey(&out.b_)
+            .map_err(|_| SwapError::new(10001, "invalid blank B_"))?;
+        let b_norm = hex::encode(b_pt.serialize());
+        if !seen_bs.insert(b_norm.clone()) {
+            return Err(SwapError::new(11008, "duplicate blank outputs"));
+        }
+        blank_bs.push(b_norm);
+        parsed_blanks.push((ks, b_pt));
+    }
+
+    store
+        .reserve_melt(&req.quote, &ys, &blank_bs)
+        .map_err(|e| match e {
+            StoreError::AlreadySpent => SwapError::new(11001, "proofs already spent"),
+            StoreError::AlreadyPending => SwapError::new(11002, "proofs pending"),
+            StoreError::OutputAlreadySigned => {
+                SwapError::new(11003, "outputs already signed")
+            }
+            StoreError::Db(msg) => SwapError::new(20005, msg),
+        })?;
+
+    let actual_paid = rec.amount.saturating_add(1);
+    let preimage = hex::encode(Sha256::digest(
+        format!("preimage|{}|{}", rec.quote, rec.request).as_bytes(),
+    ));
+    let change_amt = sum_inputs
+        .saturating_sub(actual_paid)
+        .saturating_sub(input_fee);
+
+    let mut change_sigs = Vec::new();
+    if change_amt > 0 && !parsed_blanks.is_empty() {
+        for (amt, (ks, b_pt)) in split_powers_of_two(change_amt)
+            .into_iter()
+            .zip(parsed_blanks.into_iter())
+        {
+            let Some(sk) = ks.private_keys.get(&amt) else {
+                break;
+            };
+            let (c_, dleq) = create_dleq(&b_pt, sk)
+                .map_err(|_| SwapError::new(10000, "DLEQ generation failed"))?;
+            change_sigs.push(WireBlindSignature {
+                amount: amt,
+                id: ks.id.clone(),
+                c_: hex::encode(c_.serialize()),
+                dleq: WireDleq {
+                    e: hex::encode(dleq.e),
+                    s: hex::encode(dleq.s),
+                },
+            });
+        }
+    }
+
+    let change_json = if change_sigs.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(&change_sigs).expect("serialize change"))
+    };
+    store
+        .finalize_melt_with_witnesses(&req.quote, &witness_pairs, &preimage, change_json.as_deref())
+        .map_err(|e| SwapError::new(10000, format!("{e:?}")))?;
+
+    Ok(PostMeltQuoteBolt11Response {
+        quote: rec.quote,
+        request: rec.request,
+        amount: rec.amount,
+        unit: rec.unit,
+        method: "bolt11".to_string(),
+        fee_reserve: rec.fee_reserve,
+        state: "PAID".to_string(),
+        expiry: rec.expiry,
+        payment_preimage: Some(preimage),
+        change: if change_sigs.is_empty() {
+            None
+        } else {
+            Some(change_sigs)
+        },
+    })
+}
+----
+
+.rust-mint-poc/src/http.rs
+[source,rust,file="rust-mint-poc/src/http.rs"]
+----
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::curve::parse_compressed_pubkey;
+use crate::quotes::{
+    create_melt_quote_bolt11, create_mint_quote_bolt11, get_melt_quote_bolt11,
+    get_mint_quote_bolt11, process_melt_bolt11_with_conditions,
+    process_mint_bolt11, PostMeltBolt11Request, PostMeltQuoteBolt11Request,
+    PostMintBolt11Request, PostMintQuoteBolt11Request,
+};
+use crate::restore::{process_restore, PostRestoreRequest};
+use crate::store::StoredSignature;
+use crate::swap::{
+    process_checkstate, process_swap, CheckStateRequest, PostSwapRequest,
+    SwapBlindedMessage, WireBlindSignature,
+};
+use crate::MintConfig;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpResponse {
+    pub status_code: u16,
+    pub reason: &'static str,
+    pub body: String,
+}
+
+impl HttpResponse {
+    pub fn ok_json(body: String) -> Self {
+        Self { status_code: 200, reason: "OK", body }
+    }
+
+    pub fn nut00_error(
+        status_code: u16,
+        reason: &'static str,
+        code: u32,
+        detail: &str,
+    ) -> Self {
+        let body = format!(
+            r#"{{"detail":"{}","code":{}}}"#,
+            json_escape(detail),
+            code
+        );
+        Self { status_code, reason, body }
+    }
+
+    pub fn to_wire_bytes(&self) -> Vec<u8> {
+        format!(
+            concat!(
+                "HTTP/1.1 {} {}\r\n",
+                "Content-Type: application/json\r\n",
+                "Access-Control-Allow-Origin: *\r\n",
+                "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n",
+                "Access-Control-Allow-Headers: Content-Type\r\n",
+                "Content-Length: {}\r\n",
+                "Connection: close\r\n\r\n{}"
+            ),
+            self.status_code, self.reason, self.body.len(), self.body
+        )
+        .into_bytes()
+    }
+}
+
+pub fn json_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '"' => out.push_str(r#"\""#),
+            '\\' => out.push_str(r#"\\"#),
+            '\n' => out.push_str(r#"\n"#),
+            '\r' => out.push_str(r#"\r"#),
+            '\t' => out.push_str(r#"\t"#),
+            c if c.is_control() => {
+                out.push_str(&format!(r#"\u{:04x}"#, c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn persist_sigs(
+    config: &MintConfig,
+    outs: &[SwapBlindedMessage],
+    sigs: &[WireBlindSignature],
+) {
+    let mut rows = Vec::with_capacity(sigs.len());
+    for (o, s) in outs.iter().zip(sigs.iter()) {
+        if let Ok(pt) = parse_compressed_pubkey(&o.b_) {
+            rows.push(StoredSignature {
+                b_: hex::encode(pt.serialize()),
+                amount: s.amount,
+                id: s.id.clone(),
+                c_: s.c_.clone(),
+                dleq_e: s.dleq.e.clone(),
+                dleq_s: s.dleq.s.clone(),
+            });
+        }
+    }
+    let _ = config.store.save_blind_signatures(&rows);
+}
+
+fn render_mint_info(config: &MintConfig) -> String {
+    let motd_field = match &config.motd {
+        Some(m) => format!(r#","motd":"{}""#, json_escape(m)),
+        None => String::new(),
+    };
+    format!(
+        concat!(
+            r#"{{"name":"{}","pubkey":"{}","version":"{}","#,
+            r#""description":"{}"{},"time":{},"max_array_length":{},"#,
+            r#""nuts":{{"4":{{"methods":[{{"method":"bolt11","unit":"sat","#,
+            r#""options":{{"description":false}}}}],"disabled":false}},"#,
+            r#""5":{{"methods":[{{"method":"bolt11","unit":"sat"}}],"#,
+            r#""disabled":false}},"7":{{"supported":true}},"#,
+            r#""8":{{"supported":true}},"9":{{"supported":true}},"#,
+            r#""10":{{"supported":true}},"11":{{"supported":true}},"#,
+            r#""12":{{"supported":true}},"14":{{"supported":true}},"#,
+            r#""20":{{"supported":true}}}}}}"#
+        ),
+        json_escape(&config.name),
+        json_escape(&config.pubkey),
+        json_escape(&config.version),
+        json_escape(&config.description),
+        motd_field,
+        unix_now(),
+        config.max_array_length,
+    )
+}
+
+fn json_resp<T: serde::Serialize>(
+    res: Result<T, crate::swap::SwapError>,
+) -> HttpResponse {
+    match res {
+        Ok(v) => HttpResponse::ok_json(
+            serde_json::to_string(&v).expect("serialize JSON response"),
+        ),
+        Err(e) => HttpResponse::nut00_error(400, "Bad Request", e.code, &e.detail),
+    }
+}
+
+/// Transport-agnostic HTTP router for the minimal Mint.
+pub fn handle_request(
+    config: &MintConfig,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> HttpResponse {
+    let clean_path = path.split('?').next().unwrap_or(path);
+    match (method, clean_path) {
+        ("OPTIONS", _) => HttpResponse {
+            status_code: 204,
+            reason: "No Content",
+            body: String::new(),
+        },
+        ("GET", "/health") => HttpResponse::ok_json(format!(
+            r#"{{"status":"ok","name":"{}","version":"{}"}}"#,
+            json_escape(&config.name),
+            json_escape(&config.version),
+        )),
+        ("GET", "/v1/info") => HttpResponse::ok_json(render_mint_info(config)),
+        ("GET", "/v1/keys") => {
+            let now = unix_now();
+            let items: Vec<String> = config
+                .keysets
+                .iter()
+                .filter(|k| k.active && !k.is_expired(now))
+                .map(|k| k.to_keys_json())
+                .collect();
+            HttpResponse::ok_json(format!(r#"{{"keysets":[{}]}}"#, items.join(",")))
+        }
+        ("GET", "/v1/keysets") => {
+            let items: Vec<String> = config
+                .keysets
+                .iter()
+                .map(|k| k.to_info_json())
+                .collect();
+            HttpResponse::ok_json(format!(r#"{{"keysets":[{}]}}"#, items.join(",")))
+        }
+        ("GET", p) if p.starts_with("/v1/keys/") => {
+            let id = &p["/v1/keys/".len()..];
+            if id.is_empty() || id.contains('/') {
+                return HttpResponse::nut00_error(
+                    400, "Bad Request", 12001, "keyset not found",
+                );
+            }
+            match config.keysets.iter().find(|k| k.id.eq_ignore_ascii_case(id)) {
+                Some(ks) => HttpResponse::ok_json(format!(
+                    r#"{{"keysets":[{}]}}"#,
+                    ks.to_keys_json()
+                )),
+                None => HttpResponse::nut00_error(
+                    400, "Bad Request", 12001, "keyset not found",
+                ),
+            }
+        }
+        ("POST", "/v1/swap") => match serde_json::from_slice::<PostSwapRequest>(body) {
+            Ok(req) => {
+                let res = process_swap(config, &config.store, &req);
+                if let Ok(ref resp) = res {
+                    persist_sigs(config, &req.outputs, &resp.signatures);
+                }
+                json_resp(res)
+            }
+            Err(_) => HttpResponse::nut00_error(
+                400, "Bad Request", 10000, "invalid swap JSON",
+            ),
+        },
+        ("POST", "/v1/checkstate") => {
+            match serde_json::from_slice::<CheckStateRequest>(body) {
+                Ok(req) => json_resp(process_checkstate(config, &config.store, &req)),
+                Err(_) => HttpResponse::nut00_error(
+                    400, "Bad Request", 10000, "invalid checkstate JSON",
+                ),
+            }
+        }
+        ("POST", "/v1/restore") => {
+            match serde_json::from_slice::<PostRestoreRequest>(body) {
+                Ok(req) => json_resp(process_restore(&req, config, &config.store)),
+                Err(_) => HttpResponse::nut00_error(
+                    400, "Bad Request", 10000, "invalid restore JSON",
+                ),
+            }
+        }
+        ("POST", "/v1/mint/quote/bolt11") => {
+            match serde_json::from_slice::<PostMintQuoteBolt11Request>(body) {
+                Ok(req) => json_resp(create_mint_quote_bolt11(
+                    config, &config.store, &req,
+                )),
+                Err(_) => HttpResponse::nut00_error(
+                    400, "Bad Request", 10000, "invalid mint quote JSON",
+                ),
+            }
+        }
+        ("GET", p) if p.starts_with("/v1/mint/quote/bolt11/") => {
+            let qid = &p["/v1/mint/quote/bolt11/".len()..];
+            json_resp(get_mint_quote_bolt11(&config.store, qid))
+        }
+        ("POST", "/v1/mint/bolt11") => {
+            match serde_json::from_slice::<PostMintBolt11Request>(body) {
+                Ok(req) => {
+                    let res = process_mint_bolt11(config, &config.store, &req);
+                    if let Ok(ref resp) = res {
+                        persist_sigs(config, &req.outputs, &resp.signatures);
+                    }
+                    json_resp(res)
+                }
+                Err(_) => HttpResponse::nut00_error(
+                    400, "Bad Request", 10000, "invalid mint JSON",
+                ),
+            }
+        }
+        ("POST", "/v1/melt/quote/bolt11") => {
+            match serde_json::from_slice::<PostMeltQuoteBolt11Request>(body) {
+                Ok(req) => json_resp(create_melt_quote_bolt11(
+                    config, &config.store, &req,
+                )),
+                Err(_) => HttpResponse::nut00_error(
+                    400, "Bad Request", 10000, "invalid melt quote JSON",
+                ),
+            }
+        }
+        ("GET", p) if p.starts_with("/v1/melt/quote/bolt11/") => {
+            let qid = &p["/v1/melt/quote/bolt11/".len()..];
+            json_resp(get_melt_quote_bolt11(&config.store, qid))
+        }
+        ("POST", "/v1/melt/bolt11") => {
+            match serde_json::from_slice::<PostMeltBolt11Request>(body) {
+                Ok(req) => {
+                    let res = process_melt_bolt11_with_conditions(
+                        config,
+                        &config.store,
+                        &req,
+                    );
+                    if let Ok(ref resp) = res {
+                        if let (Some(ref bl), Some(ref ch)) =
+                            (&req.outputs, &resp.change)
+                        {
+                            persist_sigs(config, bl, ch);
+                        }
+                    }
+                    json_resp(res)
+                }
+                Err(_) => HttpResponse::nut00_error(
+                    400, "Bad Request", 10000, "invalid melt JSON",
+                ),
+            }
+        }
+        _ => HttpResponse::nut00_error(404, "Not Found", 10000, "route not found"),
+    }
+}
+----
+
+==== TypeScript Wallet: Browser-Native BIP-340 & Spending Conditions (`src/conditions.ts`)
+
+`src/conditions.ts` provides browser-native BIP-340 signing, `schnorrVerifyDigest` (so a wallet can verify a co-signer's partial multisig signatures before submitting to the Mint), strict `NUT-10/11/14` lock builders, and `swapConditionalProofs` (which preserves `witness` fields and invokes a `signInputs` hook *after* outputs are constructed and sorted, enabling end-to-end `SIG_ALL` swaps).
+
+.ts-wallet-poc/src/conditions.ts
+[source,typescript,file="ts-wallet-poc/src/conditions.ts"]
+----
+import {
+  bytesToHex,
+  compressPoint,
+  decompressPoint,
+  modP,
+  modPow,
+  pointAdd,
+  pointNegate,
+  scalarMul,
+  sha256,
+  SECP256K1_G,
+  SECP256K1_N,
+  SECP256K1_P,
+  type Point,
+} from "./curve.js";
+import {
+  blindMessage,
+  unblindSignature,
+  verifyDleq,
+} from "./dhke.js";
+import type { KeyChain } from "./keyset.js";
+import type { TokenV4Proof } from "./cbor.js";
+import type { MintClient, SwapInputProof, SwapOutputMessage } from "./mint.js";
+
+const ENC = new TextEncoder();
+
+export interface ConditionProof extends SwapInputProof {
+  witness?: string;
+}
+
+export interface P2pkLockOptions {
+  pubkeys?: readonly string[];
+  nSigs?: number;
+  locktime?: number;
+  refund?: readonly string[];
+  nSigsRefund?: number;
+  sigflag?: "SIG_INPUTS" | "SIG_ALL";
+  nonce?: string;
+}
+
+export interface HtlcLockOptions {
+  pubkeys?: readonly string[];
+  nSigs?: number;
+  locktime?: number;
+  refund?: readonly string[];
+  nSigsRefund?: number;
+  sigflag?: "SIG_INPUTS" | "SIG_ALL";
+  nonce?: string;
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  if (hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) {
+    throw new Error(`Invalid hex string: ${hex}`);
+  }
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function bytesToBigInt(bytes: Uint8Array): bigint {
+  let n = 0n;
+  for (const b of bytes) n = (n << 8n) | BigInt(b);
+  return n;
+}
+
+function bigIntToBytes32(n: bigint): Uint8Array {
+  return hexToBytes(n.toString(16).padStart(64, "0"));
+}
+
+async function bip340TaggedHash(
+  tag: string,
+  data: Uint8Array
+): Promise<Uint8Array> {
+  const th = await sha256(ENC.encode(tag));
+  const buf = new Uint8Array(64 + data.length);
+  buf.set(th, 0);
+  buf.set(th, 32);
+  buf.set(data, 64);
+  return sha256(buf);
+}
+
+function liftX(x: bigint): Point | null {
+  if (x < 0n || x >= SECP256K1_P) return null;
+  const c = modP(modPow(x, 3n, SECP256K1_P) + 7n);
+  const y = modPow(c, (SECP256K1_P + 1n) / 4n, SECP256K1_P);
+  if (modP(y * y) !== c) return null;
+  return { x, y: (y & 1n) === 0n ? y : SECP256K1_P - y };
+}
+
+/**
+ * Browser-native BIP-340 Schnorr signing over a 32-byte digest.
+ * Educational variable-time BigInt implementation (zero external deps).
+ */
+export async function schnorrSignDigest(
+  digest32: Uint8Array,
+  privkeyHex: string,
+  auxRand?: Uint8Array
+): Promise<string> {
+  if (digest32.length !== 32) {
+    throw new Error("BIP-340 digest must be 32 bytes");
+  }
+  const sk = hexToBytes(privkeyHex);
+  if (sk.length !== 32) throw new Error("Private key must be 32 bytes");
+  const d0 = bytesToBigInt(sk);
+  if (d0 <= 0n || d0 >= SECP256K1_N) throw new Error("Private key out of range");
+  const P = scalarMul(d0, SECP256K1_G);
+  if (!P) throw new Error("Invalid public key");
+  const d = (P.y & 1n) === 0n ? d0 : SECP256K1_N - d0;
+  const px = bigIntToBytes32(P.x);
+
+  const aux = auxRand ?? crypto.getRandomValues(new Uint8Array(32));
+  if (aux.length !== 32) throw new Error("auxRand must be 32 bytes");
+  const auxHash = await bip340TaggedHash("BIP0340/aux", aux);
+  const dBytes = bigIntToBytes32(d);
+  const t = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) t[i] = (dBytes[i] ?? 0) ^ (auxHash[i] ?? 0);
+
+  const nonceIn = new Uint8Array(96);
+  nonceIn.set(t, 0);
+  nonceIn.set(px, 32);
+  nonceIn.set(digest32, 64);
+  const k0 =
+    bytesToBigInt(await bip340TaggedHash("BIP0340/nonce", nonceIn)) % SECP256K1_N;
+  if (k0 === 0n) throw new Error("BIP-340 nonce collapsed to zero");
+
+  const R = scalarMul(k0, SECP256K1_G);
+  if (!R) throw new Error("BIP-340 nonce point collapsed");
+  const k = (R.y & 1n) === 0n ? k0 : SECP256K1_N - k0;
+  const rx = bigIntToBytes32(R.x);
+
+  const chalIn = new Uint8Array(96);
+  chalIn.set(rx, 0);
+  chalIn.set(px, 32);
+  chalIn.set(digest32, 64);
+  const e =
+    bytesToBigInt(await bip340TaggedHash("BIP0340/challenge", chalIn)) %
+    SECP256K1_N;
+  const s = (k + e * d) % SECP256K1_N;
+
+  const sig = new Uint8Array(64);
+  sig.set(rx, 0);
+  sig.set(bigIntToBytes32(s), 32);
+  return bytesToHex(sig);
+}
+
+/**
+ * Browser-native BIP-340 Schnorr verification over a 32-byte digest.
+ */
+export async function schnorrVerifyDigest(
+  digest32: Uint8Array,
+  sigHex: string,
+  pubkeyHex: string
+): Promise<boolean> {
+  if (digest32.length !== 32) return false;
+  let sigBytes: Uint8Array;
+  let pxBytes: Uint8Array;
+  let xHex = pubkeyHex.toLowerCase();
+  if (xHex.length === 66 && (xHex.startsWith("02") || xHex.startsWith("03"))) {
+    xHex = xHex.slice(2);
+  }
+  if (xHex.length !== 64) return false;
+  try {
+    sigBytes = hexToBytes(sigHex);
+    pxBytes = hexToBytes(xHex);
+  } catch {
+    return false;
+  }
+  if (sigBytes.length !== 64 || pxBytes.length !== 32) return false;
+  const r = bytesToBigInt(sigBytes.subarray(0, 32));
+  const s = bytesToBigInt(sigBytes.subarray(32, 64));
+  if (r >= SECP256K1_P || s >= SECP256K1_N) return false;
+
+  const P = liftX(bytesToBigInt(pxBytes));
+  if (!P) return false;
+
+  const chalIn = new Uint8Array(96);
+  chalIn.set(sigBytes.subarray(0, 32), 0);
+  chalIn.set(pxBytes, 32);
+  chalIn.set(digest32, 64);
+  const e =
+    bytesToBigInt(await bip340TaggedHash("BIP0340/challenge", chalIn)) %
+    SECP256K1_N;
+
+  const sG = scalarMul(s, SECP256K1_G);
+  const eP = scalarMul(e, P);
+  const R = pointAdd(sG, pointNegate(eP));
+  if (!R || (R.y & 1n) !== 0n) return false;
+  return R.x === r;
+}
+
+function randomNonceHex(): string {
+  const buf = new Uint8Array(32);
+  crypto.getRandomValues(buf);
+  return bytesToHex(buf);
+}
+
+function assertCompressedPubkey(hex: string): string {
+  const clean = hex.toLowerCase();
+  if (!/^0[23][0-9a-f]{64}$/.test(clean)) {
+    throw new Error(`Invalid 33-byte compressed pubkey: ${hex}`);
+  }
+  // Verify actual secp256k1 curve membership (rejects x >= p or off-curve x).
+  decompressPoint(clean);
+  return clean;
+}
+
+function assertUniqueXOnlyKeys(keys: readonly string[], label: string): void {
+  const seen = new Set<string>();
+  for (const k of keys) {
+    const xOnly = k.slice(2);
+    if (seen.has(xOnly)) {
+      throw new Error(`Duplicate x-only pubkey in ${label}: ${k}`);
+    }
+    seen.add(xOnly);
+  }
+}
+
+function buildConditionTags(
+  kind: "P2PK" | "HTLC",
+  primaryDataKey: string | null,
+  opts: P2pkLockOptions
+): string[][] {
+  const tags: string[][] = [];
+  if (opts.sigflag) tags.push(["sigflag", opts.sigflag]);
+
+  const extraPubkeys = (opts.pubkeys ?? []).map(assertCompressedPubkey);
+  const allPrimary = primaryDataKey
+    ? [primaryDataKey, ...extraPubkeys]
+    : [...extraPubkeys];
+  assertUniqueXOnlyKeys(allPrimary, "primary pathway");
+  if (extraPubkeys.length > 0) {
+    tags.push(["pubkeys", ...extraPubkeys]);
+  }
+
+  if (opts.nSigs !== undefined) {
+    if (!Number.isSafeInteger(opts.nSigs) || opts.nSigs < 1) {
+      throw new Error(`nSigs must be >= 1, got ${opts.nSigs}`);
+    }
+    if (kind === "HTLC" && extraPubkeys.length === 0) {
+      throw new Error("HTLC nSigs requires at least one pubkey in opts.pubkeys");
+    }
+    if (opts.nSigs > allPrimary.length) {
+      throw new Error(
+        `nSigs (${opts.nSigs}) exceeds available primary keys (${allPrimary.length})`
+      );
+    }
+    tags.push(["n_sigs", String(opts.nSigs)]);
+  }
+
+  if (opts.locktime !== undefined) {
+    if (!Number.isSafeInteger(opts.locktime) || opts.locktime < 0) {
+      throw new Error(`Invalid locktime: ${opts.locktime}`);
+    }
+    tags.push(["locktime", String(opts.locktime)]);
+  }
+
+  const refundKeys = (opts.refund ?? []).map(assertCompressedPubkey);
+  assertUniqueXOnlyKeys(refundKeys, "refund pathway");
+  if (refundKeys.length > 0) {
+    tags.push(["refund", ...refundKeys]);
+  }
+
+  if (opts.nSigsRefund !== undefined) {
+    if (!Number.isSafeInteger(opts.nSigsRefund) || opts.nSigsRefund < 1) {
+      throw new Error(`nSigsRefund must be >= 1, got ${opts.nSigsRefund}`);
+    }
+    if (refundKeys.length === 0) {
+      throw new Error("nSigsRefund requires at least one refund pubkey");
+    }
+    if (opts.nSigsRefund > refundKeys.length) {
+      throw new Error(
+        `nSigsRefund (${opts.nSigsRefund}) exceeds refund keys (${refundKeys.length})`
+      );
+    }
+    tags.push(["n_sigs_refund", String(opts.nSigsRefund)]);
+  }
+  return tags;
+}
+
+export function createP2pkSecret(
+  pubkeyHex: string,
+  opts: P2pkLockOptions = {}
+): string {
+  const data = assertCompressedPubkey(pubkeyHex);
+  const nonce = opts.nonce ?? randomNonceHex();
+  const tags = buildConditionTags("P2PK", data, opts);
+  return JSON.stringify(["P2PK", { nonce, data, tags }]);
+}
+
+export function createHtlcSecret(
+  hashlockHex: string,
+  opts: HtlcLockOptions = {}
+): string {
+  const clean = hashlockHex.toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(clean)) {
+    throw new Error(`Invalid 64-char HTLC hashlock: ${hashlockHex}`);
+  }
+  const nonce = opts.nonce ?? randomNonceHex();
+  const tags = buildConditionTags("HTLC", null, opts);
+  return JSON.stringify(["HTLC", { nonce, data: clean, tags }]);
+}
+
+type WitnessObj = { preimage?: string; signatures?: string[] };
+
+function parseWitness(raw?: string): WitnessObj {
+  if (!raw) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("Invalid witness JSON");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("Witness JSON must be an object");
+  }
+  const obj = parsed as Record<string, unknown>;
+  const out: WitnessObj = {};
+  if (obj.preimage !== undefined) {
+    if (typeof obj.preimage !== "string") {
+      throw new Error("Witness preimage must be a string");
+    }
+    out.preimage = obj.preimage;
+  }
+  if (obj.signatures !== undefined) {
+    if (
+      !Array.isArray(obj.signatures) ||
+      !obj.signatures.every((s) => typeof s === "string")
+    ) {
+      throw new Error("Witness signatures must be a string array");
+    }
+    out.signatures = [...obj.signatures];
+  }
+  return out;
+}
+
+export function buildSigAllMessage(
+  inputs: readonly SwapInputProof[],
+  outputs: readonly SwapOutputMessage[],
+  quoteId?: string
+): string {
+  let msg = "";
+  for (const inp of inputs) {
+    msg += inp.secret + inp.C;
+  }
+  for (const out of outputs) {
+    msg += String(out.amount) + out.B_;
+  }
+  if (quoteId !== undefined) { // <1>
+    msg += quoteId;
+  }
+  return msg;
+}
+
+export async function signP2pkProof(
+  proof: ConditionProof,
+  privKeysHex: readonly string[]
+): Promise<ConditionProof> {
+  const digest = await sha256(ENC.encode(proof.secret));
+  const existing = parseWitness(proof.witness);
+  const sigs = [...(existing.signatures ?? [])];
+  for (const pk of privKeysHex) {
+    sigs.push(await schnorrSignDigest(digest, pk));
+  }
+  const next =
+    existing.preimage !== undefined
+      ? { preimage: existing.preimage, signatures: sigs }
+      : { signatures: sigs };
+  return { ...proof, witness: JSON.stringify(next) };
+}
+
+export async function signSigAllInputs(
+  inputs: readonly ConditionProof[],
+  outputs: readonly SwapOutputMessage[],
+  privKeysHex: readonly string[],
+  quoteId?: string
+): Promise<ConditionProof[]> {
+  if (inputs.length === 0) {
+    throw new Error("SIG_ALL requires at least one input");
+  }
+  const msg = buildSigAllMessage(inputs, outputs, quoteId);
+  const digest = await sha256(ENC.encode(msg)); // <2>
+  const first = inputs[0]!;
+  const existing = parseWitness(first.witness);
+  const sigs = [...(existing.signatures ?? [])];
+  for (const pk of privKeysHex) {
+    sigs.push(await schnorrSignDigest(digest, pk));
+  }
+  const next =
+    existing.preimage !== undefined
+      ? { preimage: existing.preimage, signatures: sigs }
+      : { signatures: sigs };
+  const signedFirst: ConditionProof = { // <3>
+    ...first,
+    witness: JSON.stringify(next),
+  };
+  const rest = inputs.slice(1).map(({ witness: _w, ...p }) => p);
+  return [signedFirst, ...rest];
+}
+
+export function attachHtlcPreimage(
+  proof: ConditionProof,
+  preimageHex: string
+): ConditionProof {
+  const clean = preimageHex.toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(clean)) {
+    throw new Error(`Invalid 64-char HTLC preimage: ${preimageHex}`);
+  }
+  const existing = parseWitness(proof.witness);
+  const next: WitnessObj =
+    existing.signatures && existing.signatures.length > 0
+      ? { preimage: clean, signatures: existing.signatures }
+      : { preimage: clean };
+  return { ...proof, witness: JSON.stringify(next) };
+}
+
+export interface ConditionalSwapOptions {
+  unit?: string;
+  signInputs?: (
+    inputs: readonly ConditionProof[],
+    outputs: readonly SwapOutputMessage[]
+  ) => Promise<ConditionProof[]> | ConditionProof[];
+}
+
+/**
+ * Swap P2PK/HTLC proofs while preserving `witness` fields and exposing the
+ * sorted blinded `outputs` to `signInputs` (e.g., `signSigAllInputs`) before
+ * submitting `POST /v1/swap`.
+ */
+export async function swapConditionalProofs(
+  client: MintClient,
+  keyChain: KeyChain,
+  inputs: readonly ConditionProof[],
+  outputAmounts: readonly number[],
+  opts: ConditionalSwapOptions = {}
+): Promise<TokenV4Proof[]> {
+  const unit = opts.unit ?? "sat";
+  const active = keyChain.getActiveKeyset(unit);
+  if (!active) {
+    throw new Error(`No active unexpired keyset for unit ${unit}`);
+  }
+  const sortedAmounts = [...outputAmounts].sort((a, b) => a - b);
+  const secrets: string[] = [];
+  const factors: bigint[] = [];
+  const blindedPoints: Point[] = [];
+  const outputs: SwapOutputMessage[] = [];
+  for (const amount of sortedAmounts) {
+    const secret = randomNonceHex();
+    const rBuf = new Uint8Array(32);
+    crypto.getRandomValues(rBuf);
+    const r = (bytesToBigInt(rBuf) % (SECP256K1_N - 1n)) + 1n;
+    const B_ = await blindMessage(ENC.encode(secret), r);
+    secrets.push(secret);
+    factors.push(r);
+    blindedPoints.push(B_);
+    outputs.push({ amount, id: active.id, B_: compressPoint(B_) });
+  }
+
+  let wireInputs: ConditionProof[] = inputs.map((p) => ({
+    amount: p.amount,
+    id: keyChain.resolveKeyset(p.id).id,
+    secret: p.secret,
+    C: p.C,
+    ...(p.witness !== undefined ? { witness: p.witness } : {}),
+  }));
+  if (opts.signInputs) {
+    wireInputs = await opts.signInputs(wireInputs, outputs);
+  }
+
+  const { signatures } = await client.postSwap({
+    inputs: wireInputs,
+    outputs,
+  });
+  if (signatures.length !== outputs.length) {
+    throw new Error("Mint returned mismatched signature count");
+  }
+
+  const fresh: TokenV4Proof[] = [];
+  for (let i = 0; i < signatures.length; i++) {
+    const sig = signatures[i]!;
+    const out = outputs[i]!;
+    if (sig.amount !== out.amount || sig.id !== out.id) {
+      throw new Error(`Signature ${i} amount/keyset mismatch`);
+    }
+    const ks = keyChain.resolveKeyset(sig.id);
+    const pubHex = ks.keys[String(out.amount)];
+    if (!pubHex) {
+      throw new Error(`Missing pubkey for amount ${out.amount}`);
+    }
+    const A = decompressPoint(pubHex);
+    const C_ = decompressPoint(sig.C_);
+    if (sig.dleq) {
+      const ok = await verifyDleq(blindedPoints[i]!, C_, sig.dleq, A);
+      if (!ok) {
+        throw new Error(`Invalid Mint DLEQ at output ${i}`);
+      }
+    }
+    const C = unblindSignature(C_, factors[i]!, A);
+    fresh.push({
+      id: ks.id,
+      amount: out.amount,
+      secret: secrets[i]!,
+      C: compressPoint(C),
+      ...(sig.dleq
+        ? {
+            dleq: {
+              e: sig.dleq.e,
+              s: sig.dleq.s,
+              r: factors[i]!.toString(16).padStart(64, "0"),
+            },
+          }
+        : {}),
+    });
+  }
+  return fresh;
+}
+----
+<1> For melt requests, `quoteId` is appended at the end after any `NUT-08` blank outputs (`amount = "0"`).
+<2> BIP-340 Schnorr signs `SHA256(UTF-8(msg))`.
+<3> The witness is written to `inputs[0]`, and any witnesses on `+inputs[1..]+` are stripped.
+
+.ts-wallet-poc/src/index.ts (appended NUT-10/11/14 exports)
+[source,typescript,file="ts-wallet-poc/src/index.ts",mode="append"]
+----
+
+export {
+  type ConditionProof,
+  type P2pkLockOptions,
+  type HtlcLockOptions,
+  type ConditionalSwapOptions,
+  schnorrSignDigest,
+  schnorrVerifyDigest,
+  createP2pkSecret,
+  createHtlcSecret,
+  buildSigAllMessage,
+  signP2pkProof,
+  signSigAllInputs,
+  attachHtlcPreimage,
+  swapConditionalProofs,
+} from "./conditions.js";
+----
+
+[NOTE%unbreakable]
+.PoC Scope and Simplifications
+====
+* **No witness/secret length cap & uppercase hex tolerance:** `rust-mint-poc` does not enforce a 1,024-character witness cap or secret cap, and `verify_htlc_preimage` accepts uppercase hex for hashlocks and preimages.
+* **Plain-bearer fallback on non-NUT-10 strings:** `parse_nut10_secret` treats invalid JSON, wrong-length tuples, or unknown `kind` strings as plain bearer secrets, while matching `NUT-11`/`NUT-14` by treating a non-numeric `locktime` value as a permanent lock (rejecting empty or duplicate `locktime` tags).
+* **Educational variable-time TS signer:** `schnorrSignDigest` uses our pure-BigInt `scalarMul` (variable-time on secret bits) so the browser wallet stays zero-dependency; production wallets must use a constant-time BIP-340 library.
+* **Melt entry point & random swap nonces:** `process_melt_bolt11_with_conditions` is the Chapter 09 `NUT-10/11/14`-aware melt entry point wired into `http.rs` (keeping `process_melt_bolt11` from Chapter 07 for earlier-stage compatibility); `swapConditionalProofs` generates random output secrets (production wallets swap into deterministic `NUT-13` outputs), and Rust's `u64::parse` accepts a leading `+`.
+* **Local `SIG_ALL` co-signing:** `signSigAllInputs` assumes all private keys are available locally; multi-party asynchronous co-signing is left to production libraries.
+====
+
+=== Exercises
+
+1. **Multisig Parity Trap:** Suppose Alice builds a 2-of-2 P2PK lock with `+data = "02aa..."+` and `+pubkeys = ["03aa..."]+` (same 32-byte x-coordinate, opposite parity prefix). What happens when she mints the proof versus when she tries to spend it on a spec-compliant Mint?
+2. **Locktime Boundary and Refund:** A P2PK proof has `locktime = 1750000000`, `data = K_carol`, and `refund = [K_alice]`. (a) At `now = 1750000000`, can Alice spend it with `K_alice`? (b) At `now = 1750000001`, can Carol *still* spend it with `K_carol`? (c) What changes if the `refund` tag had been omitted?
+3. **`SIG_INPUTS` vs. `SIG_ALL` Threat Model:** Carol holds a 1-of-1 P2PK proof with `sigflag = SIG_INPUTS` and hands her signed `POST /v1/swap` payload to an untrusted forwarding service (relay) to submit to the Mint. What can the relay steal, and how does switching to `SIG_ALL` prevent it?
+4. **Testing `SIG_ALL` Tag Homogeneity (Coding):** Write a unit test with two `["sigflag","SIG_ALL"]` inputs carrying distinct nonces evaluated at `now = 500`: first confirm `verify_spending_conditions` succeeds when both inputs carry identical `["locktime","5000"]` tags, then omit `locktime` from input 1 (keeping `["sigflag","SIG_ALL"]` and re-signing) and assert it fails because all `SIG_ALL` inputs must share identical `kind`, `data`, and `tags`.
+
+include::snippets/quiz-ch09.adoc[]
+
+=== Looking Ahead
+
+We now have blind ecash that can be minted, swapped, melted, recovered from a 12-word seed, and locked with programmable P2PK, multisig, timelock, and HTLC rules.
+Yet every payment so far assumed Alice and Carol manually copy-pasted raw tokens.
+In <<ch10_payment_requests_and_transport>>, we move to real-world payment UX and transport: structured payment requests (`NUT-18` `creqA`—which can even request a `NUT-10` spending condition—and `NUT-26` Bech32m), real-time WebSocket state subscriptions (`NUT-17`), idempotent response caching (`NUT-19`), and multi-mint payments (`NUT-15`).

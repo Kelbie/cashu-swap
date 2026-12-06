@@ -1,0 +1,1317 @@
+<div class="sect1">
+<h2 id="ch11_authentication_and_ops">Authentication, Signatories, and Production Mint Operations</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>In <a href="/book/ch10#ch10_payment_requests_and_transport" data-book-nav="ch10">[ch10_payment_requests_and_transport]</a>, we built the user-facing transport layer: payment requests, WebSocket updates, cached retries, and multi-mint payments.
+Those features assume a Mint is already open, healthy, and reachable.
+Running a Mint in production introduces three harder operational questions:</p>
+</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p><strong>Access control without surveillance:</strong> How can a community, company, or regional Mint restrict access to registered users without logging every payment those users make?</p>
+</li>
+<li>
+<p><strong>Key isolation:</strong> How do you keep denomination private keys safe when the Mint&#8217;s HTTP API faces the public Internet?</p>
+</li>
+<li>
+<p><strong>Crash safety:</strong> When the Mint process crashes mid-swap or mid-Lightning-payment, how does it recover on restart without either losing funds or freezing user ecash forever?</p>
+</li>
+</ol>
+</div>
+<div class="paragraph">
+<p>Cashu answers these three questions with two-tier authentication (<code>NUT-21</code> and <code>NUT-22</code>), a narrow <code>Signatory</code> key-isolation boundary, and persistent swap/melt recovery sagas.</p>
+</div>
+<div class="sect2">
+<h3 id="_clear_authentication_nut_21_the_front_desk_check_in">Clear Authentication (<code>NUT-21</code>): The Front Desk Check-In</h3>
+<div class="paragraph">
+<p>Imagine a private members' club.
+At the front desk, you show your membership card so the staff knows you belong there.
+Showing that same photo ID every time you buy a coffee, tip a musician, or split a bill inside the club would let the club record your entire financial life.</p>
+</div>
+<div class="paragraph">
+<p><code>NUT-21</code> is the front desk.
+It lets a Mint delegate user login to an external <strong>OpenID Connect (OIDC)</strong> / OAuth 2.0 identity provider—such as Keycloak or another standard login server—rather than inventing its own username-and-password database.
+When Alice signs in through the identity provider, her wallet receives an OAuth 2.0 <code>access_token</code>—the <strong>Clear Authentication Token (CAT)</strong>, commonly formatted as a JSON Web Token (JWT, a digitally signed pass).</p>
+</div>
+<div class="paragraph">
+<p>A Mint advertises <code>NUT-21</code> inside <code>GET /v1/info</code> under <code>nuts."21"</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="json"><span class="nl">"21"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w">
+  </span><span class="nl">"openid_discovery"</span><span class="p">:</span><span class="w"> </span><span class="s2">"https://id.example/.well-known/openid-configuration"</span><span class="p">,</span><span class="w">
+  </span><span class="nl">"client_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"cashu-client"</span><span class="p">,</span><span class="w">
+  </span><span class="nl">"protected_endpoints"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="w">
+    </span><span class="p">{</span><span class="w"> </span><span class="nl">"method"</span><span class="p">:</span><span class="w"> </span><span class="s2">"POST"</span><span class="p">,</span><span class="w"> </span><span class="nl">"path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"/v1/auth/blind/mint"</span><span class="w"> </span><span class="p">}</span><span class="w">
+  </span><span class="p">]</span><span class="w">
+</span><span class="p">}</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>To keep user credentials out of wallet code, <code>NUT-21</code> sets clear OIDC rules for public clients:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><strong>No client secret (<code>MUST NOT</code>):</strong> Mobile and desktop wallets ship to end users and cannot hide a shared secret.</p>
+</li>
+<li>
+<p><strong>Safe login flows:</strong> The provider <code>MUST</code> enable the <strong>Authorization Code flow with PKCE</strong> for mobile and web wallets (production wallets such as <code>cashu-ts</code> use the <code>S256</code> challenge to stop another app on the same device from hijacking the login). <code>NUT-21</code> also recommends the <strong>Device Code flow</strong> for command-line wallets. The legacy <code>password</code> grant (ROPC) is <code>SHOULD NOT</code> for consumer wallets, though <code>NUT-21</code> acknowledges headless wallets may still use it.</p>
+</li>
+<li>
+<p><strong>Asymmetric signing:</strong> Sign access and ID tokens with <code>RS256</code> or <code>ES256</code> so the Mint can verify JWTs using the provider&#8217;s published JSON Web Key Set (JWKS).</p>
+</li>
+<li>
+<p><strong>Redirect URLs:</strong> Allow <code>http://localhost:33388/callback</code> plus the redirect URIs of supported wallets.</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>When Alice&#8217;s wallet calls a protected endpoint listed in <code>nuts."21"</code>, it attaches the CAT in an HTTP header:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="http"><span class="err">Clear-auth: &lt;CAT&gt;</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Under <code>NUT-21</code>, the Mint verifies the CAT&#8217;s signature against the OIDC provider&#8217;s JWKS and checks expiration; the JWT may also carry an optional <code>aud</code> (audience) claim containing the Mint&#8217;s public key.
+In practice, <code>cdk</code> checks issuer, expiry, and <code>client_id</code> (falling back to <code>azp</code>), refetches JWKS on an unknown <code>kid</code>, and disables <code>aud</code> validation; <code>nutshell</code> checks issuer and checks <code>azp</code> when present (ignoring RFC 9068 <code>client_id</code>), and also disables <code>aud</code> validation.
+Calling a clear-protected endpoint without <code>Clear-auth</code> returns <code>30001</code> ("Endpoint requires clear auth"); failed verification returns <code>30002</code> ("Clear authentication failed").</p>
+</div>
+<div class="admonitionblock warning">
+<table>
+<tr>
+<td class="icon">
+<div class="title">Warning</div>
+</td>
+<td class="content">
+<div class="title">Never Require Clear Auth on Ecash Spending Endpoints</div>
+<div class="paragraph">
+<p>A CAT carries a stable user identifier (<code>sub</code>), which the Mint can use to rate-limit accounts.
+If a Mint requires <code>Clear-auth</code> on <code>/v1/mint/*</code>, <code>/v1/swap</code>, or <code>/v1/melt/*</code>, every ecash operation is tied directly to Alice&#8217;s real account.
+<code>NUT-21</code> states that Mints <code>SHOULD</code> require clear authentication only on selected endpoints—such as <code>POST /v1/auth/blind/mint</code>—and use <code>NUT-22</code> blind tokens everywhere else.</p>
+</div>
+</td>
+</tr>
+</table>
+</div>
+<div class="sect3">
+<h4 id="_exact_and_prefix_endpoint_matching_never_regexes">Exact and Prefix Endpoint Matching (Never Regexes)</h4>
+<div class="paragraph">
+<p>Both <code>NUT-21</code> and <code>NUT-22</code> list <code>protected_endpoints</code> as <code>{ "method", "path" }</code> pairs.
+Because a wallet downloads these rules from a Mint it may not fully trust, compiling Mint-supplied strings as regular expressions risks Regular Expression Denial-of-Service (ReDoS), where a crafted pattern like <code>(a+)+$</code> stalls the wallet&#8217;s CPU.
+Both specifications forbid regex matching outright:</p>
+</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p><strong>Exact match:</strong> If <code>path</code> does not end with <code>*</code>, the request path must equal <code>path</code> byte-for-byte.</p>
+</li>
+<li>
+<p><strong>Prefix match:</strong> If <code>path</code> ends with <code>*</code>, the request path must start with <code>path</code> minus that trailing <code>*</code>.</p>
+</li>
+<li>
+<p><strong>Final character only:</strong> <code>*</code> is allowed only as the last character (so <code>/v1/mint/bolt*</code> matches <code>/v1/mint/bolt11</code> and <code>/v1/mint/bolt12</code>, while <code>/v1/*/mint</code> is invalid).</p>
+</li>
+</ol>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_blind_authentication_nut_22_unlinkable_single_use_passes">Blind Authentication (<code>NUT-22</code>): Unlinkable Single-Use Passes</h3>
+<div class="paragraph">
+<p>Once Alice proves her membership at the front desk (<code>NUT-21</code>), she exchanges her identity check for a stack of anonymous, single-use paper tickets.
+Inside the club, she hands over one ticket per request.
+The staff checks that each ticket is genuine and tears it in half so it cannot be reused, without ever knowing <strong>which</strong> member collected it at the front desk.</p>
+</div>
+<div class="paragraph">
+<p>In Cashu (<code>NUT-22</code>), those tickets are <strong>Blind Authentication Tokens (BATs)</strong>—ordinary BDHKE ecash (<a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">[ch04_blind_signatures]</a>) minted on a dedicated keyset whose <code>unit</code> is <code>"auth"</code> and whose only denomination is <code>amount: 1</code> (<a href="#fig_ch11_clear_and_blind_auth">Two-tier authentication: OIDC Clear Auth (CAT) mints unlinkable Blind Auth Tokens (BATs)</a>).</p>
+</div>
+<div id="fig_ch11_clear_and_blind_auth" class="imageblock">
+<div class="content">
+<img src="/book/images/ch11-clear-and-blind-auth.svg" alt="Two-tier NUT-21 and NUT-22 authentication flow" width="100%">
+</div>
+<div class="title">Figure 1. Two-tier authentication: OIDC Clear Auth (CAT) mints unlinkable Blind Auth Tokens (BATs)</div>
+</div>
+<div class="paragraph">
+<p>Cryptographically, blind signatures prevent the Mint from linking the <code>Clear-auth</code> request that minted a batch of BATs to the later API calls that spend them—provided every user receives signatures under the same shared <code>auth</code> keyset (<code>NUT-12</code> DLEQ proves the Mint signed with the published key the wallet fetched, while independent out-of-band observation ensures the Mint is not serving per-user keysets).
+Privacy holds across the anonymity set of all authorized users, though external metadata such as request timing or IP addresses can still correlate issuance and redemption if a user spends a BAT seconds after minting it.</p>
+</div>
+<div class="sect3">
+<h4 id="_minting_bats_directly_no_quote_required">Minting BATs Directly (No Quote Required)</h4>
+<div class="paragraph">
+<p>A Mint advertising <code>NUT-22</code> exposes auth-specific key endpoints and a direct mint endpoint:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><code>GET /v1/auth/blind/keys</code> and <code>GET /v1/auth/blind/keys/{keyset_id}</code>: returns the <code>unit: "auth"</code> keyset containing only denomination <code>"1"</code>.</p>
+</li>
+<li>
+<p><code>GET /v1/auth/blind/keysets</code>: returns <code>NUT-02</code> keyset metadata for auth keysets.</p>
+</li>
+<li>
+<p><code>POST /v1/auth/blind/mint</code>: accepts <code>{ "outputs": [BlindedMessage, ...] }</code> (no payment quote needed) and returns <code>{ "signatures": [BlindSignature, ...] }</code>. Under <code>NUT-22</code>, the wallet attaches <code>Clear-auth: &lt;CAT&gt;</code> whenever <code>/v1/auth/blind/mint</code> is clear-protected in <code>nuts."21"</code> (and both <code>cdk</code> and <code>nutshell</code> require a CAT unconditionally on this route).</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>In <code>GET /v1/info</code>, <code>nuts."22"</code> publishes <code>bat_max_mint</code>—the maximum output count allowed in one mint call—alongside the <code>protected_endpoints</code> that require a BAT:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="json"><span class="nl">"22"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w">
+  </span><span class="nl">"bat_max_mint"</span><span class="p">:</span><span class="w"> </span><span class="mi">50</span><span class="p">,</span><span class="w">
+  </span><span class="nl">"protected_endpoints"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="w">
+    </span><span class="p">{</span><span class="w"> </span><span class="nl">"method"</span><span class="p">:</span><span class="w"> </span><span class="s2">"GET"</span><span class="p">,</span><span class="w">  </span><span class="nl">"path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"/v1/mint/*"</span><span class="w"> </span><span class="p">},</span><span class="w">
+    </span><span class="p">{</span><span class="w"> </span><span class="nl">"method"</span><span class="p">:</span><span class="w"> </span><span class="s2">"POST"</span><span class="p">,</span><span class="w"> </span><span class="nl">"path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"/v1/mint/*"</span><span class="w"> </span><span class="p">},</span><span class="w">
+    </span><span class="p">{</span><span class="w"> </span><span class="nl">"method"</span><span class="p">:</span><span class="w"> </span><span class="s2">"POST"</span><span class="p">,</span><span class="w"> </span><span class="nl">"path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"/v1/swap"</span><span class="w"> </span><span class="p">}</span><span class="w">
+  </span><span class="p">]</span><span class="w">
+</span><span class="p">}</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Exceeding <code>bat_max_mint</code> returns <code>31003</code> ("Maximum BAT mint amount exceeded"); exceeding an operator-configured per-user quota returns <code>31004</code> ("BAT mint rate limit exceeded").
+Missing or invalid BATs return <code>31001</code> ("Endpoint requires blind auth") and <code>31002</code> ("Blind authentication failed").</p>
+</div>
+</div>
+<div class="sect3">
+<h4 id="_mandatory_dleq_on_issuance_mandatory_stripping_on_use">Mandatory DLEQ on Issuance, Mandatory Stripping on Use</h4>
+<div class="paragraph">
+<p><code>NUT-22</code> formally depends on <code>NUT-12</code> (<a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">[ch04_blind_signatures]</a>).
+Without DLEQ proofs, a malicious Mint could silently sign Alice&#8217;s BATs with a unique secret key <code>k_alice</code> tied to her CAT, and then recognize her later when she redeems them.</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><strong>At issuance:</strong> The Mint <strong>MUST</strong> include a <code>NUT-12</code> DLEQ proof on every blind signature in <code>POST /v1/auth/blind/mint</code>, and the wallet <strong>MUST</strong> verify it against the auth keyset&#8217;s public key before admitting the resulting <code>AuthProof</code> into its pool.</p>
+</li>
+<li>
+<p><strong>At redemption:</strong> The wallet serializes one <code>AuthProof</code> as <code>authA</code> followed by base64url-encoded JSON <code>{ "id", "secret", "C" }</code> and sends it in <code>Blind-auth: authA&lt;base64url&gt;</code>. The wallet <strong>MUST strip <code>dleq</code></strong> from this header—each <code>dleq</code> carries unique issuance values (<code>e</code>, <code>s</code>, <code>r</code>) that would let the Mint link the redeemed token straight back to the login log. (Unused <code>AuthProof</code> objects transferred peer-to-peer retain <code>dleq</code> for offline verification.)</p>
+</li>
+</ul>
+</div>
+</div>
+<div class="sect3">
+<h4 id="_implementation_details_and_trade_offs">Implementation Details and Trade-Offs</h4>
+<div class="ulist">
+<ul>
+<li>
+<p><strong>Padded and unpadded base64url:</strong> <code>NUT-22</code> requires Mints to accept <strong>both</strong> padded and unpadded base64url after <code>authA</code>.</p>
+</li>
+<li>
+<p><strong>Single-use burn timing (spec vs. production):</strong> <code>NUT-22</code> states that a Mint does not mark a BAT spent if a request fails, yet advises wallets to delete a BAT after use even on error. A Mint can follow the spec literally via <code>PENDING</code> reservation + release on error, or (like <code>cdk</code> and our PoC) atomically burn <code>Y = hash_to_curve(secret)</code> in a dedicated auth store <strong>before</strong> running the handler to stop concurrent replays in one step. Hardened wallets (<code>cashu-ts</code>) eagerly pop each BAT before sending and skip <code>NUT-19</code> cache replay whenever <code>Blind-auth</code> is attached.</p>
+</li>
+<li>
+<p><strong>Keyset rotation and non-swappability:</strong> Minting fresh BATs requires an <strong>active</strong> <code>auth</code> keyset, whereas redeeming existing BATs continues to work on <strong>inactive</strong> (rotated) auth keysets until <code>final_expiry</code> passes. BATs cannot be swapped via <code>POST /v1/swap</code>.</p>
+</li>
+<li>
+<p><strong>Wallet hardening &amp; WebSockets:</strong> Hardened wallets set <code>redirect: "error"</code> on token-bearing requests (blocking credential leaks via redirects), use <code>S256</code> PKCE, and refresh expiring CATs behind a single-flight lock. Browser <code>WebSocket</code> APIs cannot attach custom <code>Blind-auth</code> headers to <code>/v1/ws</code> today.</p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_isolating_signing_keys_behind_a_signatory_boundary">Isolating Signing Keys Behind a <code>Signatory</code> Boundary</h3>
+<div class="paragraph">
+<p>Think of a bank&#8217;s notary locked inside a separate room with a narrow mail slot.
+Clerks in the public lobby handle untrusted visitors, count cash, and check paperwork, then slide a document through the slot to be stamped.
+Even if an intruder breaks into the lobby, they cannot grab the notary&#8217;s stamp and walk out the door.</p>
+</div>
+<div class="paragraph">
+<p><code>cdk</code> splits the Mint across a narrow <strong><code>Signatory</code></strong> interface (<code>crates/cdk-signatory</code>), communicating over <strong>mutual TLS (<code>mTLS</code>) gRPC</strong> in remote deployments (<a href="#fig_ch11_signatory_boundary">Signatory key-isolation boundary separating the public Mint from master seed and private keys</a>):</p>
+</div>
+<div id="fig_ch11_signatory_boundary" class="imageblock">
+<div class="content">
+<img src="/book/images/ch11-signatory-boundary.svg" alt="Signatory key-isolation boundary" width="100%">
+</div>
+<div class="title">Figure 2. Signatory key-isolation boundary separating the public Mint from master seed and private keys</div>
+</div>
+<div class="paragraph">
+<p>Three design choices define this boundary:</p>
+</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p><strong>No secret keys ever cross the interface:</strong> <code>keysets()</code> and <code>subscribe_keysets()</code> return public keys and metadata only; <code>rotate_keyset()</code> and <code>reconstruct_dleq()</code> execute inside the vault.</p>
+</li>
+<li>
+<p><strong><code>verify_proofs</code> must live on the Signatory:</strong> In <code>secp256k1</code> BDHKE, checking <code>C == k * hash_to_curve(secret)</code> requires private <code>k</code>. The HTTP Mint validates spending conditions (<code>NUT-10</code>/<code>11</code>/<code>14</code>) and double-spend state in its database, asking the Signatory only whether BDHKE signatures are valid.</p>
+</li>
+<li>
+<p><strong>Policy vs. signing checks:</strong> <code>blind_sign</code> rejects unknown keysets, unknown amounts, and expired keysets, while leaving <strong>active</strong>-keyset policy to the Mint so an operation approved just before a rotation can finish signing cleanly. On redemption, <code>verify_proofs</code> (and our PoC&#8217;s single-proof <code>verify_proof</code>) has no clock and checks only the cryptographic signature—the HTTP Mint enforces expiry and unit rules.</p>
+</li>
+</ol>
+</div>
+<div class="sect3">
+<h4 id="_embedded_vs_remote_mtls_signatory">Embedded vs. Remote mTLS Signatory</h4>
+<div class="ulist">
+<ul>
+<li>
+<p><strong>In-process (embedded) signatory:</strong> Runs behind an internal interface for clean code separation and testing—<strong>not</strong> process or memory isolation.</p>
+</li>
+<li>
+<p><strong>Remote mTLS signatory:</strong> Runs as a standalone process on a locked-down host over <strong>mTLS</strong>, where both sides authenticate with X.509 certificates. In <code>cdk-mintd</code>, enabling a remote signatory refuses startup if a local seed or mnemonic is also configured.</p>
+</li>
+</ul>
+</div>
+<div class="admonitionblock note">
+<table>
+<tr>
+<td class="icon">
+<div class="title">Note</div>
+</td>
+<td class="content">
+<div class="title">What a Remote Signatory Prevents (and Does Not Prevent)</div>
+<div class="paragraph">
+<p>Isolating <code>xpriv</code> behind mTLS stops an attacker who compromises the HTTP host from <strong>stealing</strong> the seed and forging ecash offline forever.
+It does <strong>not</strong> make the signatory unreachable while the compromised Mint holds its mTLS client certificate—production operators therefore pair remote signatories with certificate rotation, signing rate limits, and anomaly alerts.</p>
+</div>
+</td>
+</tr>
+</table>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_crash_safe_operations_swap_and_melt_sagas">Crash-Safe Operations: Swap and Melt Sagas</h3>
+<div class="paragraph">
+<p>A single SQL transaction cannot span both a database and the Lightning Network.
+If Alice melts 1,000 sats and power cuts 50 milliseconds after the Mint calls its Lightning node, blindly releasing her <code>PENDING</code> proofs back to <code>UNSPENT</code> on reboot risks paying her invoice <strong>and</strong> letting her keep her ecash.
+Production Mints solve this with <strong>persistent sagas</strong>: before every external side effect, the Mint persists a durable state-machine checkpoint, and on startup—before accepting new traffic—scans incomplete sagas to finalize or <strong>compensate</strong> them.</p>
+</div>
+<div class="sect3">
+<h4 id="_swap_saga_recovery">Swap Saga Recovery</h4>
+<div class="paragraph">
+<p>A swap has no external Lightning leg, so its persisted saga has one setup checkpoint (<code>SetupComplete</code>; <code>Signed</code> is an in-memory typestate):</p>
+</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p><strong>Setup (<code>TX1</code>):</strong> Atomically mark inputs <code>PENDING</code>, reserve output <code>B_</code> rows, and write a <code>SwapSaga</code> row in <code>SetupComplete</code>.</p>
+</li>
+<li>
+<p><strong>Sign:</strong> Call the <code>Signatory</code> to compute <code>C_</code> and DLEQ proofs.</p>
+</li>
+<li>
+<p><strong>Finalize (<code>TX2</code>):</strong> Atomically write signatures, mark inputs <code>SPENT</code>, and delete the saga row on a best-effort basis.</p>
+</li>
+</ol>
+</div>
+<div class="paragraph">
+<p>On restart: if all inputs are <code>PENDING</code> and outputs unsigned, <strong>compensate</strong> (release inputs, delete <code>B_</code> rows, delete saga); if all inputs are <code>SPENT</code> and outputs signed, delete the orphan saga; if state is mixed or inconsistent, <strong>fail safe</strong> and escalate for operator review.</p>
+</div>
+</div>
+<div class="sect3">
+<h4 id="_melt_saga_recovery_and_the_paymentattempted_barrier">Melt Saga Recovery and the <code>PaymentAttempted</code> Barrier</h4>
+<div class="paragraph">
+<p>Melts move through explicit persisted states anchored by the <strong><code>PaymentAttempted</code></strong> write-ahead barrier—persisted to disk <strong>before</strong> calling the Lightning node&#8217;s <code>pay</code> RPC (<a href="#fig_ch11_melt_saga_states">Crash-safe melt saga state machine with PaymentAttempted write-ahead barrier</a>):</p>
+</div>
+<div id="fig_ch11_melt_saga_states" class="imageblock">
+<div class="content">
+<img src="/book/images/ch11-melt-saga-states.svg" alt="Crash-safe melt saga state machine" width="100%">
+</div>
+<div class="title">Figure 3. Crash-safe melt saga state machine with PaymentAttempted write-ahead barrier</div>
+</div>
+<div class="paragraph">
+<p>Production Mints combine an in-memory lock with a time-limited <strong>database lease</strong> (<code>MELT_LEASE_SECONDS = 60</code> in <code>cdk</code>) and conditional DB writes to coordinate saga ownership, relying on Lightning payment-hash deduplication and an authoritative terminal backend result before compensating after <code>PaymentAttempted</code>.
+Startup recovery follows a fail-closed matrix:</p>
+</div>
+<table class="tableblock frame-all grid-all stretch">
+<colgroup>
+<col style="width: 28.5714%;">
+<col style="width: 71.4286%;">
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">Persisted Saga State</th>
+<th class="tableblock halign-left valign-top">Startup Recovery Action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>SetupComplete</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Lightning was never called. Safely <strong>compensate</strong> (release <code>PENDING</code> proofs to <code>UNSPENT</code>, reset quote to <code>UNPAID</code>, delete saga).</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>PaymentFailed</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Backend authoritatively reported permanent failure. Safely <strong>compensate</strong>.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>PaymentAttempted</code> or <code>PaymentPending</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">First check internal same-Mint settlement. If none, query the Lightning backend (<code>check_outgoing_payment</code>):<br>
+• <code>Paid</code> &#8594; finalize (mark inputs <code>SPENT</code>, quote <code>PAID</code>, sign <code>NUT-08</code> change).<br>
+• <code>Unpaid</code> / <code>Failed</code> &#8594; re-check internal settlement; if confirmed permanent failure with no stale dispatch possible, persist <code>PaymentFailed</code> and <strong>compensate</strong>.<br>
+• <code>Pending</code>, <code>Unknown</code>, or timeout &#8594; <strong>fail closed</strong> (leave <code>PENDING</code> so an in-flight HTLC is never double-refunded).</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>Finalizing</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>cdk</code> can persist <code>Finalizing</code> <strong>before</strong> the transaction that marks proofs <code>SPENT</code> and the quote <code>PAID</code>. Recovery verifies the finalization data (completing <code>SPENT</code>/<code>PAID</code> and signing persisted <code>NUT-08</code> change if not yet committed) and deletes the saga; if data is missing and the backend is not <code>Paid</code>, escalate to manual intervention.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="sect3">
+<h4 id="_three_production_lessons">Three Production Lessons</h4>
+<div class="ulist">
+<ul>
+<li>
+<p><strong>Disable Lightning self-payments:</strong> LND, LDK, and CLN can fail self-payments in ways that trap melt proofs in <code>PENDING</code>; disable node self-payments and settle same-Mint melts internally.</p>
+</li>
+<li>
+<p><strong>Coordinate multi-process recovery:</strong> Never run two Mint processes against one database without shared leases; drain and stop older binaries before lock-schema upgrades.</p>
+</li>
+<li>
+<p><strong>Size proof and witness caps realistically:</strong> Overly tight secret/witness caps on <code>/v1/swap</code> reject legitimately minted multisig or HTLC proofs (<a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">[ch09_spending_conditions]</a>).</p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_contributor_map_auth_signatory_and_sagas_in_production_codebases">Contributor Map: Auth, Signatory, and Sagas in Production Codebases</h3>
+<div class="paragraph">
+<p>Use the map below to navigate <code>NUT-21</code>, <code>NUT-22</code>, <code>Signatory</code>, and saga recovery across the four production repositories:</p>
+</div>
+<table id="tbl_ch11_contributor_map" class="tableblock frame-all grid-all stretch">
+<caption class="title">Table 1. Where to find NUT-21 clear auth, NUT-22 blind auth, Signatory isolation, and saga recovery across production Cashu repositories</caption>
+<colgroup>
+<col style="width: 28.5714%;">
+<col style="width: 71.4286%;">
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">Concept</th>
+<th class="tableblock halign-left valign-top">Production Implementations</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-21</code> clear auth</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><strong><code>cdk</code>:</strong> <code>crates/cashu/src/nuts/auth/nut21.rs</code>, <code>crates/cdk-common/src/auth/oidc.rs</code>, <code>crates/cdk-axum/src/auth.rs</code><br>
+<strong><code>cashu-ts</code>:</strong> <code>src/auth/OIDCAuth.ts</code>, <code>src/model/MintInfo.ts</code><br>
+<strong><code>nutshell</code>:</strong> <code>cashu/mint/auth/server.py</code>, <code>cashu/mint/middleware.py</code><br>
+<strong><code>coco</code>:</strong> <code>packages/core/services/AuthService.ts</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-22</code> blind auth (BATs)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><strong><code>cdk</code>:</strong> <code>crates/cashu/src/nuts/auth/nut22.rs</code>, <code>crates/cdk/src/mint/auth/mod.rs</code>, <code>crates/cdk/src/mint/issue/auth.rs</code><br>
+<strong><code>cashu-ts</code>:</strong> <code>src/auth/AuthManager.ts</code>, <code>src/mint/Mint.ts</code>, <code>src/transport/request.ts</code><br>
+<strong><code>nutshell</code>:</strong> <code>cashu/mint/auth/router.py</code>, <code>cashu/core/base.py</code><br>
+<strong><code>coco</code>:</strong> <code>packages/core/services/AuthService.ts</code> (delegates to <code>@cashu/cashu-ts</code>)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>Signatory</code> key isolation</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><strong><code>cdk</code>:</strong> <code>crates/cdk-signatory/src/signatory.rs</code>, <code>crates/cdk-signatory/src/proto/signatory.proto</code>, <code>crates/cdk-mintd/src/lib.rs</code><br>
+<strong><code>cashu-ts</code> / <code>nutshell</code> / <code>coco</code>:</strong> in-process signing (<code>nutshell</code>) or wallet-only</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Crash-safe sagas</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><strong><code>cdk</code>:</strong> <code>crates/cdk/src/mint/swap/swap_saga/mod.rs</code>, <code>crates/cdk/src/mint/melt/lease.rs</code>, <code>crates/cdk/src/mint/start_up_check.rs</code><br>
+<strong><code>nutshell</code>:</strong> <code>cashu/mint/ledger.py</code><br>
+<strong><code>coco</code>:</strong> <code>packages/core/operations/melt/MeltOperationService.ts</code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="sect2">
+<h3 id="_minimal_proof_of_concept_signatory_blindauthgate_and_browser_native_auth_ts">Minimal Proof of Concept: <code>Signatory</code>, <code>BlindAuthGate</code>, and Browser-Native <code>auth.ts</code></h3>
+<div class="paragraph">
+<p>In <code>rust-mint-poc</code>, we add two standalone library modules (not wired into <code>http.rs</code>)—<code>src/signatory.rs</code> (narrow key-isolation trait + <code>InMemorySignatory</code>) and <code>src/auth.rs</code> (non-regex matcher, padded/unpadded <code>authA</code> decoder, duplicate-<code>B_</code> batch guard, and an in-memory SQLite BAT burn store, with CAT validity passed in by the caller and <code>31002</code> used as a compact catch-all for malformed mint requests)—declared via a 2-line append to <code>src/lib.rs</code>.
+In <code>ts-wallet-poc</code>, we add zero-dependency browser-native <code>src/auth.ts</code> implementing non-regex endpoint matching, <code>dleq</code>-stripping <code>authA</code> serialization, mandatory-DLEQ BAT minting (<code>prepareBatOutputs</code> / <code>finalizeBatMint</code>), single-use <code>BatPool</code>, and <code>buildAuthHeaders</code> (refusing overlapping clear+blind rules on one request and flagging <code>skipNut19Retry</code>).</p>
+</div>
+<div class="sect3">
+<h4 id="_rust_mint_signatory_boundary_srcsignatory_rs">Rust Mint: <code>Signatory</code> Boundary (<code>src/signatory.rs</code>)</h4>
+<div class="listingblock">
+<div class="title">rust-mint-poc/src/signatory.rs</div>
+<div class="content">
+<pre class="rouge highlight"><code data-lang="rust"><span class="k">use</span> <span class="nn">std</span><span class="p">::</span><span class="nn">collections</span><span class="p">::</span><span class="n">BTreeMap</span><span class="p">;</span>
+<span class="k">use</span> <span class="nn">std</span><span class="p">::</span><span class="nn">sync</span><span class="p">::</span><span class="nn">atomic</span><span class="p">::{</span><span class="n">AtomicU64</span><span class="p">,</span> <span class="n">Ordering</span><span class="p">};</span>
+<span class="k">use</span> <span class="nn">std</span><span class="p">::</span><span class="nn">sync</span><span class="p">::</span><span class="n">RwLock</span><span class="p">;</span>
+
+<span class="k">use</span> <span class="nn">secp256k1</span><span class="p">::</span><span class="n">PublicKey</span><span class="p">;</span>
+
+<span class="k">use</span> <span class="k">crate</span><span class="p">::</span><span class="nn">curve</span><span class="p">::</span><span class="n">parse_compressed_pubkey</span><span class="p">;</span>
+<span class="k">use</span> <span class="k">crate</span><span class="p">::</span><span class="nn">dhke</span><span class="p">::{</span><span class="n">create_dleq</span><span class="p">,</span> <span class="n">verify_proof</span><span class="p">};</span>
+<span class="k">use</span> <span class="k">crate</span><span class="p">::</span><span class="nn">keyset</span><span class="p">::</span><span class="n">MintKeyset</span><span class="p">;</span>
+<span class="k">use</span> <span class="k">crate</span><span class="p">::</span><span class="nn">swap</span><span class="p">::{</span><span class="n">SwapBlindedMessage</span><span class="p">,</span> <span class="n">SwapProof</span><span class="p">,</span> <span class="n">WireBlindSignature</span><span class="p">,</span> <span class="n">WireDleq</span><span class="p">};</span>
+
+<span class="cd">/// Public-only view of a keyset exposed across the Signatory boundary.</span>
+<span class="cd">/// No private signing keys ever leave the Signatory.</span>
+<span class="nd">#[derive(Debug,</span> <span class="nd">Clone)]</span>
+<span class="k">pub</span> <span class="k">struct</span> <span class="n">PublicKeyset</span> <span class="p">{</span>
+    <span class="k">pub</span> <span class="n">id</span><span class="p">:</span> <span class="nb">String</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">unit</span><span class="p">:</span> <span class="nb">String</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">active</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">input_fee_ppk</span><span class="p">:</span> <span class="nb">u64</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">final_expiry</span><span class="p">:</span> <span class="nb">Option</span><span class="o">&lt;</span><span class="nb">u64</span><span class="o">&gt;</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">public_keys</span><span class="p">:</span> <span class="n">BTreeMap</span><span class="o">&lt;</span><span class="nb">u64</span><span class="p">,</span> <span class="n">PublicKey</span><span class="o">&gt;</span><span class="p">,</span>
+<span class="p">}</span>
+
+<span class="k">impl</span> <span class="nb">From</span><span class="o">&lt;&amp;</span><span class="n">MintKeyset</span><span class="o">&gt;</span> <span class="k">for</span> <span class="n">PublicKeyset</span> <span class="p">{</span>
+    <span class="k">fn</span> <span class="nf">from</span><span class="p">(</span><span class="n">ks</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">MintKeyset</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="k">Self</span> <span class="p">{</span>
+        <span class="k">Self</span> <span class="p">{</span>
+            <span class="n">id</span><span class="p">:</span> <span class="n">ks</span><span class="py">.id</span><span class="nf">.clone</span><span class="p">(),</span>
+            <span class="n">unit</span><span class="p">:</span> <span class="n">ks</span><span class="py">.unit</span><span class="nf">.clone</span><span class="p">(),</span>
+            <span class="n">active</span><span class="p">:</span> <span class="n">ks</span><span class="py">.active</span><span class="p">,</span>
+            <span class="n">input_fee_ppk</span><span class="p">:</span> <span class="n">ks</span><span class="py">.input_fee_ppk</span><span class="p">,</span>
+            <span class="n">final_expiry</span><span class="p">:</span> <span class="n">ks</span><span class="py">.final_expiry</span><span class="p">,</span>
+            <span class="n">public_keys</span><span class="p">:</span> <span class="n">ks</span><span class="py">.public_keys</span><span class="nf">.clone</span><span class="p">(),</span>
+        <span class="p">}</span>
+    <span class="p">}</span>
+<span class="p">}</span>
+
+<span class="nd">#[derive(Debug,</span> <span class="nd">Clone,</span> <span class="nd">PartialEq,</span> <span class="nd">Eq)]</span>
+<span class="k">pub</span> <span class="k">enum</span> <span class="n">SignatoryError</span> <span class="p">{</span>
+    <span class="nf">UnknownKeyset</span><span class="p">(</span><span class="nb">String</span><span class="p">),</span>
+    <span class="nf">DuplicateKeyset</span><span class="p">(</span><span class="nb">String</span><span class="p">),</span>
+    <span class="nf">UnknownAmount</span><span class="p">(</span><span class="nb">u64</span><span class="p">),</span>
+    <span class="nf">KeysetExpired</span><span class="p">(</span><span class="nb">String</span><span class="p">),</span>
+    <span class="nf">InvalidBlindedMessage</span><span class="p">(</span><span class="nb">String</span><span class="p">),</span>
+    <span class="nf">InvalidProof</span><span class="p">(</span><span class="nb">String</span><span class="p">),</span>
+<span class="p">}</span>
+
+<span class="cd">/// Isolation boundary separating secret signing keys from the HTTP Mint.</span>
+<span class="cd">/// Mirrors `cdk-signatory`: no seed or `SecretKey` ever crosses this trait.</span>
+<span class="k">pub</span> <span class="k">trait</span> <span class="n">Signatory</span><span class="p">:</span> <span class="nb">Send</span> <span class="o">+</span> <span class="nb">Sync</span> <span class="p">{</span>
+    <span class="k">fn</span> <span class="nf">public_keysets</span><span class="p">(</span><span class="o">&amp;</span><span class="k">self</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Vec</span><span class="o">&lt;</span><span class="n">PublicKeyset</span><span class="o">&gt;</span><span class="p">;</span>
+
+    <span class="cd">/// Blind-sign outputs with mandatory NUT-12 DLEQ proofs.</span>
+    <span class="cd">/// Rejects unknown/expired keysets and unknown amounts; active-keyset</span>
+    <span class="cd">/// policy stays on the Mint so in-flight requests finish across rotation.</span>
+    <span class="k">fn</span> <span class="nf">blind_sign</span><span class="p">(</span>
+        <span class="o">&amp;</span><span class="k">self</span><span class="p">,</span>
+        <span class="n">messages</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="n">SwapBlindedMessage</span><span class="p">],</span>
+        <span class="n">now_unix</span><span class="p">:</span> <span class="nb">u64</span><span class="p">,</span>
+    <span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="nb">Vec</span><span class="o">&lt;</span><span class="n">WireBlindSignature</span><span class="o">&gt;</span><span class="p">,</span> <span class="n">SignatoryError</span><span class="o">&gt;</span><span class="p">;</span>
+
+    <span class="cd">/// Verify `C == k * hash_to_curve(secret)` inside the key boundary.</span>
+    <span class="k">fn</span> <span class="nf">verify_proof</span><span class="p">(</span><span class="o">&amp;</span><span class="k">self</span><span class="p">,</span> <span class="n">proof</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">SwapProof</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="p">(),</span> <span class="n">SignatoryError</span><span class="o">&gt;</span><span class="p">;</span>
+
+    <span class="cd">/// Rotate an active keyset using the Signatory's internal master seed.</span>
+    <span class="k">fn</span> <span class="nf">rotate_keyset</span><span class="p">(</span>
+        <span class="o">&amp;</span><span class="k">self</span><span class="p">,</span>
+        <span class="n">unit</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">,</span>
+        <span class="n">max_order</span><span class="p">:</span> <span class="nb">u32</span><span class="p">,</span>
+        <span class="n">input_fee_ppk</span><span class="p">:</span> <span class="nb">u64</span><span class="p">,</span>
+        <span class="n">final_expiry</span><span class="p">:</span> <span class="nb">Option</span><span class="o">&lt;</span><span class="nb">u64</span><span class="o">&gt;</span><span class="p">,</span>
+    <span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="n">PublicKeyset</span><span class="p">,</span> <span class="n">SignatoryError</span><span class="o">&gt;</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="cd">/// In-process Signatory holding the master seed and secret keysets internally.</span>
+<span class="k">pub</span> <span class="k">struct</span> <span class="n">InMemorySignatory</span> <span class="p">{</span>
+    <span class="n">master_seed</span><span class="p">:</span> <span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">u8</span><span class="o">&gt;</span><span class="p">,</span>
+    <span class="n">rotation_seq</span><span class="p">:</span> <span class="n">AtomicU64</span><span class="p">,</span>
+    <span class="n">keysets</span><span class="p">:</span> <span class="n">RwLock</span><span class="o">&lt;</span><span class="nb">Vec</span><span class="o">&lt;</span><span class="n">MintKeyset</span><span class="o">&gt;&gt;</span><span class="p">,</span>
+<span class="p">}</span>
+
+<span class="k">impl</span> <span class="n">InMemorySignatory</span> <span class="p">{</span>
+    <span class="k">pub</span> <span class="k">fn</span> <span class="nf">new</span><span class="p">(</span><span class="n">master_seed</span><span class="p">:</span> <span class="k">impl</span> <span class="nb">Into</span><span class="o">&lt;</span><span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">u8</span><span class="o">&gt;&gt;</span><span class="p">,</span> <span class="n">keysets</span><span class="p">:</span> <span class="nb">Vec</span><span class="o">&lt;</span><span class="n">MintKeyset</span><span class="o">&gt;</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="k">Self</span> <span class="p">{</span>
+        <span class="k">Self</span> <span class="p">{</span>
+            <span class="n">master_seed</span><span class="p">:</span> <span class="n">master_seed</span><span class="nf">.into</span><span class="p">(),</span>
+            <span class="n">rotation_seq</span><span class="p">:</span> <span class="nn">AtomicU64</span><span class="p">::</span><span class="nf">new</span><span class="p">(</span><span class="mi">1</span><span class="p">),</span>
+            <span class="n">keysets</span><span class="p">:</span> <span class="nn">RwLock</span><span class="p">::</span><span class="nf">new</span><span class="p">(</span><span class="n">keysets</span><span class="p">),</span>
+        <span class="p">}</span>
+    <span class="p">}</span>
+<span class="p">}</span>
+
+<span class="k">impl</span> <span class="n">Signatory</span> <span class="k">for</span> <span class="n">InMemorySignatory</span> <span class="p">{</span>
+    <span class="k">fn</span> <span class="nf">public_keysets</span><span class="p">(</span><span class="o">&amp;</span><span class="k">self</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Vec</span><span class="o">&lt;</span><span class="n">PublicKeyset</span><span class="o">&gt;</span> <span class="p">{</span>
+        <span class="k">let</span> <span class="n">guard</span> <span class="o">=</span> <span class="k">self</span><span class="py">.keysets</span><span class="nf">.read</span><span class="p">()</span><span class="nf">.expect</span><span class="p">(</span><span class="s">"signatory lock poisoned"</span><span class="p">);</span>
+        <span class="n">guard</span><span class="nf">.iter</span><span class="p">()</span><span class="nf">.map</span><span class="p">(</span><span class="nn">PublicKeyset</span><span class="p">::</span><span class="n">from</span><span class="p">)</span><span class="nf">.collect</span><span class="p">()</span>
+    <span class="p">}</span>
+
+    <span class="k">fn</span> <span class="nf">blind_sign</span><span class="p">(</span>
+        <span class="o">&amp;</span><span class="k">self</span><span class="p">,</span>
+        <span class="n">messages</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="n">SwapBlindedMessage</span><span class="p">],</span>
+        <span class="n">now_unix</span><span class="p">:</span> <span class="nb">u64</span><span class="p">,</span>
+    <span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="nb">Vec</span><span class="o">&lt;</span><span class="n">WireBlindSignature</span><span class="o">&gt;</span><span class="p">,</span> <span class="n">SignatoryError</span><span class="o">&gt;</span> <span class="p">{</span>
+        <span class="k">let</span> <span class="n">guard</span> <span class="o">=</span> <span class="k">self</span><span class="py">.keysets</span><span class="nf">.read</span><span class="p">()</span><span class="nf">.expect</span><span class="p">(</span><span class="s">"signatory lock poisoned"</span><span class="p">);</span>
+        <span class="k">let</span> <span class="k">mut</span> <span class="n">out</span> <span class="o">=</span> <span class="nn">Vec</span><span class="p">::</span><span class="nf">with_capacity</span><span class="p">(</span><span class="n">messages</span><span class="nf">.len</span><span class="p">());</span>
+        <span class="k">for</span> <span class="n">msg</span> <span class="k">in</span> <span class="n">messages</span> <span class="p">{</span>
+            <span class="k">let</span> <span class="n">ks</span> <span class="o">=</span> <span class="n">guard</span>
+                <span class="nf">.iter</span><span class="p">()</span>
+                <span class="nf">.find</span><span class="p">(|</span><span class="n">k</span><span class="p">|</span> <span class="n">k</span><span class="py">.id</span> <span class="o">==</span> <span class="n">msg</span><span class="py">.id</span><span class="p">)</span>
+                <span class="nf">.ok_or_else</span><span class="p">(||</span> <span class="nn">SignatoryError</span><span class="p">::</span><span class="nf">UnknownKeyset</span><span class="p">(</span><span class="n">msg</span><span class="py">.id</span><span class="nf">.clone</span><span class="p">()))</span><span class="o">?</span><span class="p">;</span>
+            <span class="k">if</span> <span class="n">ks</span><span class="py">.final_expiry</span><span class="nf">.is_some_and</span><span class="p">(|</span><span class="n">exp</span><span class="p">|</span> <span class="n">exp</span> <span class="o">&gt;</span> <span class="mi">0</span> <span class="o">&amp;&amp;</span> <span class="n">now_unix</span> <span class="o">&gt;=</span> <span class="n">exp</span><span class="p">)</span> <span class="p">{</span>
+                <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">SignatoryError</span><span class="p">::</span><span class="nf">KeysetExpired</span><span class="p">(</span><span class="n">ks</span><span class="py">.id</span><span class="nf">.clone</span><span class="p">()));</span>
+            <span class="p">}</span>
+            <span class="k">let</span> <span class="n">sk</span> <span class="o">=</span> <span class="n">ks</span>
+                <span class="py">.private_keys</span>
+                <span class="nf">.get</span><span class="p">(</span><span class="o">&amp;</span><span class="n">msg</span><span class="py">.amount</span><span class="p">)</span>
+                <span class="nf">.ok_or</span><span class="p">(</span><span class="nn">SignatoryError</span><span class="p">::</span><span class="nf">UnknownAmount</span><span class="p">(</span><span class="n">msg</span><span class="py">.amount</span><span class="p">))</span><span class="o">?</span><span class="p">;</span>
+            <span class="k">let</span> <span class="n">b_pt</span> <span class="o">=</span> <span class="nf">parse_compressed_pubkey</span><span class="p">(</span><span class="o">&amp;</span><span class="n">msg</span><span class="py">.b_</span><span class="p">)</span><span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="p">{</span>
+                <span class="nn">SignatoryError</span><span class="p">::</span><span class="nf">InvalidBlindedMessage</span><span class="p">(</span><span class="n">msg</span><span class="py">.b_</span><span class="nf">.clone</span><span class="p">())</span>
+            <span class="p">})</span><span class="o">?</span><span class="p">;</span>
+            <span class="k">let</span> <span class="p">(</span><span class="n">c_</span><span class="p">,</span> <span class="n">dleq</span><span class="p">)</span> <span class="o">=</span> <span class="nf">create_dleq</span><span class="p">(</span><span class="o">&amp;</span><span class="n">b_pt</span><span class="p">,</span> <span class="n">sk</span><span class="p">)</span><span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="p">{</span> // <b class="conum">(1)</b>
+                <span class="nn">SignatoryError</span><span class="p">::</span><span class="nf">InvalidBlindedMessage</span><span class="p">(</span><span class="n">msg</span><span class="py">.b_</span><span class="nf">.clone</span><span class="p">())</span>
+            <span class="p">})</span><span class="o">?</span><span class="p">;</span>
+            <span class="n">out</span><span class="nf">.push</span><span class="p">(</span><span class="n">WireBlindSignature</span> <span class="p">{</span>
+                <span class="n">amount</span><span class="p">:</span> <span class="n">msg</span><span class="py">.amount</span><span class="p">,</span>
+                <span class="n">id</span><span class="p">:</span> <span class="n">ks</span><span class="py">.id</span><span class="nf">.clone</span><span class="p">(),</span>
+                <span class="n">c_</span><span class="p">:</span> <span class="nn">hex</span><span class="p">::</span><span class="nf">encode</span><span class="p">(</span><span class="n">c_</span><span class="nf">.serialize</span><span class="p">()),</span>
+                <span class="n">dleq</span><span class="p">:</span> <span class="n">WireDleq</span> <span class="p">{</span>
+                    <span class="n">e</span><span class="p">:</span> <span class="nn">hex</span><span class="p">::</span><span class="nf">encode</span><span class="p">(</span><span class="n">dleq</span><span class="py">.e</span><span class="p">),</span>
+                    <span class="n">s</span><span class="p">:</span> <span class="nn">hex</span><span class="p">::</span><span class="nf">encode</span><span class="p">(</span><span class="n">dleq</span><span class="py">.s</span><span class="p">),</span>
+                <span class="p">},</span>
+            <span class="p">});</span>
+        <span class="p">}</span>
+        <span class="nf">Ok</span><span class="p">(</span><span class="n">out</span><span class="p">)</span>
+    <span class="p">}</span>
+
+    <span class="k">fn</span> <span class="nf">verify_proof</span><span class="p">(</span><span class="o">&amp;</span><span class="k">self</span><span class="p">,</span> <span class="n">proof</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">SwapProof</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="p">(),</span> <span class="n">SignatoryError</span><span class="o">&gt;</span> <span class="p">{</span>
+        <span class="k">let</span> <span class="n">guard</span> <span class="o">=</span> <span class="k">self</span><span class="py">.keysets</span><span class="nf">.read</span><span class="p">()</span><span class="nf">.expect</span><span class="p">(</span><span class="s">"signatory lock poisoned"</span><span class="p">);</span>
+        <span class="k">let</span> <span class="n">ks</span> <span class="o">=</span> <span class="n">guard</span>
+            <span class="nf">.iter</span><span class="p">()</span>
+            <span class="nf">.find</span><span class="p">(|</span><span class="n">k</span><span class="p">|</span> <span class="n">k</span><span class="py">.id</span> <span class="o">==</span> <span class="n">proof</span><span class="py">.id</span><span class="p">)</span>
+            <span class="nf">.ok_or_else</span><span class="p">(||</span> <span class="nn">SignatoryError</span><span class="p">::</span><span class="nf">UnknownKeyset</span><span class="p">(</span><span class="n">proof</span><span class="py">.id</span><span class="nf">.clone</span><span class="p">()))</span><span class="o">?</span><span class="p">;</span>
+        <span class="k">let</span> <span class="n">sk</span> <span class="o">=</span> <span class="n">ks</span>
+            <span class="py">.private_keys</span>
+            <span class="nf">.get</span><span class="p">(</span><span class="o">&amp;</span><span class="n">proof</span><span class="py">.amount</span><span class="p">)</span>
+            <span class="nf">.ok_or</span><span class="p">(</span><span class="nn">SignatoryError</span><span class="p">::</span><span class="nf">UnknownAmount</span><span class="p">(</span><span class="n">proof</span><span class="py">.amount</span><span class="p">))</span><span class="o">?</span><span class="p">;</span>
+        <span class="k">let</span> <span class="n">c_pt</span> <span class="o">=</span> <span class="nf">parse_compressed_pubkey</span><span class="p">(</span><span class="o">&amp;</span><span class="n">proof</span><span class="py">.c</span><span class="p">)</span>
+            <span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">SignatoryError</span><span class="p">::</span><span class="nf">InvalidProof</span><span class="p">(</span><span class="s">"invalid proof C"</span><span class="nf">.into</span><span class="p">()))</span><span class="o">?</span><span class="p">;</span>
+        <span class="k">let</span> <span class="n">ok</span> <span class="o">=</span> <span class="nf">verify_proof</span><span class="p">(</span><span class="n">proof</span><span class="py">.secret</span><span class="nf">.as_bytes</span><span class="p">(),</span> <span class="o">&amp;</span><span class="n">c_pt</span><span class="p">,</span> <span class="n">sk</span><span class="p">)</span>
+            <span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">SignatoryError</span><span class="p">::</span><span class="nf">InvalidProof</span><span class="p">(</span><span class="s">"BDHKE error"</span><span class="nf">.into</span><span class="p">()))</span><span class="o">?</span><span class="p">;</span>
+        <span class="k">if</span> <span class="o">!</span><span class="n">ok</span> <span class="p">{</span>
+            <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">SignatoryError</span><span class="p">::</span><span class="nf">InvalidProof</span><span class="p">(</span><span class="s">"invalid BDHKE signature"</span><span class="nf">.into</span><span class="p">()));</span>
+        <span class="p">}</span>
+        <span class="nf">Ok</span><span class="p">(())</span>
+    <span class="p">}</span>
+
+    <span class="k">fn</span> <span class="nf">rotate_keyset</span><span class="p">(</span>
+        <span class="o">&amp;</span><span class="k">self</span><span class="p">,</span>
+        <span class="n">unit</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">,</span>
+        <span class="n">max_order</span><span class="p">:</span> <span class="nb">u32</span><span class="p">,</span>
+        <span class="n">input_fee_ppk</span><span class="p">:</span> <span class="nb">u64</span><span class="p">,</span>
+        <span class="n">final_expiry</span><span class="p">:</span> <span class="nb">Option</span><span class="o">&lt;</span><span class="nb">u64</span><span class="o">&gt;</span><span class="p">,</span>
+    <span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="n">PublicKeyset</span><span class="p">,</span> <span class="n">SignatoryError</span><span class="o">&gt;</span> <span class="p">{</span>
+        <span class="k">let</span> <span class="k">mut</span> <span class="n">guard</span> <span class="o">=</span> <span class="k">self</span><span class="py">.keysets</span><span class="nf">.write</span><span class="p">()</span><span class="nf">.expect</span><span class="p">(</span><span class="s">"signatory lock poisoned"</span><span class="p">);</span>
+        <span class="k">let</span> <span class="n">unit_lc</span> <span class="o">=</span> <span class="n">unit</span><span class="nf">.to_ascii_lowercase</span><span class="p">();</span>
+        <span class="k">let</span> <span class="n">seq</span> <span class="o">=</span> <span class="k">self</span><span class="py">.rotation_seq</span><span class="nf">.fetch_add</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="nn">Ordering</span><span class="p">::</span><span class="n">Relaxed</span><span class="p">);</span>
+        <span class="k">let</span> <span class="k">mut</span> <span class="n">derived</span> <span class="o">=</span> <span class="nn">Vec</span><span class="p">::</span><span class="nf">with_capacity</span><span class="p">(</span><span class="k">self</span><span class="py">.master_seed</span><span class="nf">.len</span><span class="p">()</span> <span class="o">+</span> <span class="n">unit_lc</span><span class="nf">.len</span><span class="p">()</span> <span class="o">+</span> <span class="mi">13</span><span class="p">);</span>
+        <span class="n">derived</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="k">self</span><span class="py">.master_seed</span><span class="p">);</span>
+        <span class="n">derived</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="s">b"|rot|"</span><span class="p">);</span>
+        <span class="n">derived</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="n">unit_lc</span><span class="nf">.as_bytes</span><span class="p">());</span>
+        <span class="n">derived</span><span class="nf">.extend_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="n">seq</span><span class="nf">.to_be_bytes</span><span class="p">());</span>
+        <span class="k">let</span> <span class="n">next</span> <span class="o">=</span> <span class="nn">MintKeyset</span><span class="p">::</span><span class="nf">generate</span><span class="p">(</span>
+            <span class="o">&amp;</span><span class="n">derived</span><span class="p">,</span>
+            <span class="o">&amp;</span><span class="n">unit_lc</span><span class="p">,</span>
+            <span class="n">max_order</span><span class="p">,</span>
+            <span class="n">input_fee_ppk</span><span class="p">,</span>
+            <span class="n">final_expiry</span><span class="p">,</span>
+        <span class="p">);</span>
+        <span class="k">if</span> <span class="n">guard</span><span class="nf">.iter</span><span class="p">()</span><span class="nf">.any</span><span class="p">(|</span><span class="n">k</span><span class="p">|</span> <span class="n">k</span><span class="py">.id</span> <span class="o">==</span> <span class="n">next</span><span class="py">.id</span><span class="p">)</span> <span class="p">{</span>
+            <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">SignatoryError</span><span class="p">::</span><span class="nf">DuplicateKeyset</span><span class="p">(</span><span class="n">next</span><span class="py">.id</span><span class="p">));</span>
+        <span class="p">}</span>
+        <span class="k">for</span> <span class="n">ks</span> <span class="k">in</span> <span class="n">guard</span><span class="nf">.iter_mut</span><span class="p">()</span> <span class="p">{</span>
+            <span class="k">if</span> <span class="n">ks</span><span class="py">.unit</span> <span class="o">==</span> <span class="n">unit_lc</span> <span class="p">{</span>
+                <span class="n">ks</span><span class="py">.active</span> <span class="o">=</span> <span class="k">false</span><span class="p">;</span>
+            <span class="p">}</span>
+        <span class="p">}</span>
+        <span class="k">let</span> <span class="n">pub_view</span> <span class="o">=</span> <span class="nn">PublicKeyset</span><span class="p">::</span><span class="nf">from</span><span class="p">(</span><span class="o">&amp;</span><span class="n">next</span><span class="p">);</span>
+        <span class="n">guard</span><span class="nf">.push</span><span class="p">(</span><span class="n">next</span><span class="p">);</span>
+        <span class="nf">Ok</span><span class="p">(</span><span class="n">pub_view</span><span class="p">)</span>
+    <span class="p">}</span>
+<span class="p">}</span></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<ol>
+<li>
+<p>Every signature emitted by <code>Signatory::blind_sign</code> carries a <code>NUT-12</code> DLEQ proof—mandatory for <code>NUT-22</code> BAT issuance.</p>
+</li>
+</ol>
+</div>
+</div>
+<div class="sect3">
+<h4 id="_rust_mint_nut_21nut_22_gate_and_bat_minting_srcauth_rs">Rust Mint: <code>NUT-21</code>/<code>NUT-22</code> Gate and BAT Minting (<code>src/auth.rs</code>)</h4>
+<div class="listingblock">
+<div class="title">rust-mint-poc/src/auth.rs</div>
+<div class="content">
+<pre class="rouge highlight"><code data-lang="rust"><span class="k">use</span> <span class="nn">std</span><span class="p">::</span><span class="nn">collections</span><span class="p">::</span><span class="n">HashSet</span><span class="p">;</span>
+<span class="k">use</span> <span class="nn">std</span><span class="p">::</span><span class="nn">sync</span><span class="p">::</span><span class="n">Mutex</span><span class="p">;</span>
+
+<span class="k">use</span> <span class="nn">rusqlite</span><span class="p">::{</span><span class="n">params</span><span class="p">,</span> <span class="n">Connection</span><span class="p">};</span>
+<span class="k">use</span> <span class="nn">serde</span><span class="p">::{</span><span class="n">Deserialize</span><span class="p">,</span> <span class="n">Serialize</span><span class="p">};</span>
+
+<span class="k">use</span> <span class="k">crate</span><span class="p">::</span><span class="nn">curve</span><span class="p">::{</span><span class="n">hash_to_curve</span><span class="p">,</span> <span class="n">parse_compressed_pubkey</span><span class="p">};</span>
+<span class="k">use</span> <span class="k">crate</span><span class="p">::</span><span class="nn">signatory</span><span class="p">::{</span><span class="n">PublicKeyset</span><span class="p">,</span> <span class="n">Signatory</span><span class="p">};</span>
+<span class="k">use</span> <span class="k">crate</span><span class="p">::</span><span class="nn">swap</span><span class="p">::{</span><span class="n">SwapBlindedMessage</span><span class="p">,</span> <span class="n">SwapProof</span><span class="p">,</span> <span class="n">WireBlindSignature</span><span class="p">};</span>
+
+<span class="cd">/// NUT-21 / NUT-22 protected-endpoint rule.</span>
+<span class="nd">#[derive(Debug,</span> <span class="nd">Clone,</span> <span class="nd">PartialEq,</span> <span class="nd">Eq,</span> <span class="nd">Serialize,</span> <span class="nd">Deserialize)]</span>
+<span class="k">pub</span> <span class="k">struct</span> <span class="n">ProtectedEndpoint</span> <span class="p">{</span>
+    <span class="k">pub</span> <span class="n">method</span><span class="p">:</span> <span class="nb">String</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">path</span><span class="p">:</span> <span class="nb">String</span><span class="p">,</span>
+<span class="p">}</span>
+
+<span class="cd">/// NUT-21 / NUT-22 exact or trailing-`*` prefix matcher (never regex).</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">matches_protected_endpoint</span><span class="p">(</span>
+    <span class="n">rule</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">ProtectedEndpoint</span><span class="p">,</span>
+    <span class="n">method</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">,</span>
+    <span class="n">path</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">,</span>
+<span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">bool</span> <span class="p">{</span>
+    <span class="k">if</span> <span class="o">!</span><span class="n">rule</span><span class="py">.method</span><span class="nf">.eq_ignore_ascii_case</span><span class="p">(</span><span class="n">method</span><span class="p">)</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="k">false</span><span class="p">;</span>
+    <span class="p">}</span>
+    <span class="k">if</span> <span class="k">let</span> <span class="nf">Some</span><span class="p">(</span><span class="n">prefix</span><span class="p">)</span> <span class="o">=</span> <span class="n">rule</span><span class="py">.path</span><span class="nf">.strip_suffix</span><span class="p">(</span><span class="sc">'*'</span><span class="p">)</span> <span class="p">{</span>
+        <span class="k">if</span> <span class="n">prefix</span><span class="nf">.contains</span><span class="p">(</span><span class="sc">'*'</span><span class="p">)</span> <span class="p">{</span> // <b class="conum">(1)</b>
+            <span class="k">return</span> <span class="k">false</span><span class="p">;</span>
+        <span class="p">}</span>
+        <span class="n">path</span><span class="nf">.starts_with</span><span class="p">(</span><span class="n">prefix</span><span class="p">)</span>
+    <span class="p">}</span> <span class="k">else</span> <span class="k">if</span> <span class="n">rule</span><span class="py">.path</span><span class="nf">.contains</span><span class="p">(</span><span class="sc">'*'</span><span class="p">)</span> <span class="p">{</span>
+        <span class="k">false</span>
+    <span class="p">}</span> <span class="k">else</span> <span class="p">{</span>
+        <span class="n">path</span> <span class="o">==</span> <span class="n">rule</span><span class="py">.path</span>
+    <span class="p">}</span>
+<span class="p">}</span>
+
+<span class="cd">/// Wire payload inside `Blind-auth: authA&lt;base64url(JSON)&gt;` (no `dleq`).</span>
+<span class="nd">#[derive(Debug,</span> <span class="nd">Clone,</span> <span class="nd">PartialEq,</span> <span class="nd">Eq,</span> <span class="nd">Serialize,</span> <span class="nd">Deserialize)]</span>
+<span class="k">pub</span> <span class="k">struct</span> <span class="n">AuthProof</span> <span class="p">{</span>
+    <span class="k">pub</span> <span class="n">id</span><span class="p">:</span> <span class="nb">String</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">secret</span><span class="p">:</span> <span class="nb">String</span><span class="p">,</span>
+    <span class="nd">#[serde(rename</span> <span class="nd">=</span> <span class="s">"C"</span><span class="nd">)]</span>
+    <span class="k">pub</span> <span class="n">c</span><span class="p">:</span> <span class="nb">String</span><span class="p">,</span>
+<span class="p">}</span>
+
+<span class="nd">#[derive(Debug,</span> <span class="nd">Clone,</span> <span class="nd">PartialEq,</span> <span class="nd">Eq)]</span>
+<span class="k">pub</span> <span class="k">struct</span> <span class="n">AuthError</span> <span class="p">{</span>
+    <span class="k">pub</span> <span class="n">code</span><span class="p">:</span> <span class="nb">u32</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">detail</span><span class="p">:</span> <span class="nb">String</span><span class="p">,</span>
+<span class="p">}</span>
+
+<span class="k">impl</span> <span class="n">AuthError</span> <span class="p">{</span>
+    <span class="k">pub</span> <span class="k">fn</span> <span class="nf">new</span><span class="p">(</span><span class="n">code</span><span class="p">:</span> <span class="nb">u32</span><span class="p">,</span> <span class="n">detail</span><span class="p">:</span> <span class="k">impl</span> <span class="nb">Into</span><span class="o">&lt;</span><span class="nb">String</span><span class="o">&gt;</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="k">Self</span> <span class="p">{</span>
+        <span class="k">Self</span> <span class="p">{</span>
+            <span class="n">code</span><span class="p">,</span>
+            <span class="n">detail</span><span class="p">:</span> <span class="n">detail</span><span class="nf">.into</span><span class="p">(),</span>
+        <span class="p">}</span>
+    <span class="p">}</span>
+<span class="p">}</span>
+
+<span class="cd">/// Decode base64url accepting both padded and unpadded forms (NUT-22).</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">base64url_decode</span><span class="p">(</span><span class="n">input</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">u8</span><span class="o">&gt;</span><span class="p">,</span> <span class="n">AuthError</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="n">trimmed</span> <span class="o">=</span> <span class="n">input</span><span class="nf">.trim_end_matches</span><span class="p">(</span><span class="sc">'='</span><span class="p">);</span>
+    <span class="k">let</span> <span class="n">pad_len</span> <span class="o">=</span> <span class="n">input</span><span class="nf">.len</span><span class="p">()</span> <span class="o">-</span> <span class="n">trimmed</span><span class="nf">.len</span><span class="p">();</span>
+    <span class="k">if</span> <span class="n">pad_len</span> <span class="o">&gt;</span> <span class="mi">2</span> <span class="p">||</span> <span class="p">(</span><span class="n">pad_len</span> <span class="o">&gt;</span> <span class="mi">0</span> <span class="o">&amp;&amp;</span> <span class="n">input</span><span class="nf">.len</span><span class="p">()</span> <span class="o">%</span> <span class="mi">4</span> <span class="o">!=</span> <span class="mi">0</span><span class="p">)</span> <span class="p">||</span> <span class="n">trimmed</span><span class="nf">.len</span><span class="p">()</span> <span class="o">%</span> <span class="mi">4</span> <span class="o">==</span> <span class="mi">1</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">AuthError</span><span class="p">::</span><span class="nf">new</span><span class="p">(</span><span class="mi">31002</span><span class="p">,</span> <span class="s">"invalid base64url encoding"</span><span class="p">));</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">out</span> <span class="o">=</span> <span class="nn">Vec</span><span class="p">::</span><span class="nf">with_capacity</span><span class="p">((</span><span class="n">trimmed</span><span class="nf">.len</span><span class="p">()</span> <span class="o">*</span> <span class="mi">3</span><span class="p">)</span> <span class="o">/</span> <span class="mi">4</span><span class="p">);</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">buf</span><span class="p">:</span> <span class="nb">u32</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">bits</span><span class="p">:</span> <span class="nb">u8</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span>
+    <span class="k">for</span> <span class="n">b</span> <span class="k">in</span> <span class="n">trimmed</span><span class="nf">.bytes</span><span class="p">()</span> <span class="p">{</span>
+        <span class="k">let</span> <span class="n">val</span><span class="p">:</span> <span class="nb">u32</span> <span class="o">=</span> <span class="k">match</span> <span class="n">b</span> <span class="p">{</span>
+            <span class="sc">b'A'</span><span class="o">..=</span><span class="sc">b'Z'</span> <span class="k">=&gt;</span> <span class="p">(</span><span class="n">b</span> <span class="o">-</span> <span class="sc">b'A'</span><span class="p">)</span> <span class="k">as</span> <span class="nb">u32</span><span class="p">,</span>
+            <span class="sc">b'a'</span><span class="o">..=</span><span class="sc">b'z'</span> <span class="k">=&gt;</span> <span class="p">(</span><span class="n">b</span> <span class="o">-</span> <span class="sc">b'a'</span> <span class="o">+</span> <span class="mi">26</span><span class="p">)</span> <span class="k">as</span> <span class="nb">u32</span><span class="p">,</span>
+            <span class="sc">b'0'</span><span class="o">..=</span><span class="sc">b'9'</span> <span class="k">=&gt;</span> <span class="p">(</span><span class="n">b</span> <span class="o">-</span> <span class="sc">b'0'</span> <span class="o">+</span> <span class="mi">52</span><span class="p">)</span> <span class="k">as</span> <span class="nb">u32</span><span class="p">,</span>
+            <span class="sc">b'-'</span> <span class="k">=&gt;</span> <span class="mi">62</span><span class="p">,</span>
+            <span class="sc">b'_'</span> <span class="k">=&gt;</span> <span class="mi">63</span><span class="p">,</span>
+            <span class="n">_</span> <span class="k">=&gt;</span> <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">AuthError</span><span class="p">::</span><span class="nf">new</span><span class="p">(</span><span class="mi">31002</span><span class="p">,</span> <span class="s">"invalid base64url char"</span><span class="p">)),</span>
+        <span class="p">};</span>
+        <span class="n">buf</span> <span class="o">=</span> <span class="p">(</span><span class="n">buf</span> <span class="o">&lt;&lt;</span> <span class="mi">6</span><span class="p">)</span> <span class="p">|</span> <span class="n">val</span><span class="p">;</span>
+        <span class="n">bits</span> <span class="o">+=</span> <span class="mi">6</span><span class="p">;</span>
+        <span class="k">if</span> <span class="n">bits</span> <span class="o">&gt;=</span> <span class="mi">8</span> <span class="p">{</span>
+            <span class="n">bits</span> <span class="o">-=</span> <span class="mi">8</span><span class="p">;</span>
+            <span class="n">out</span><span class="nf">.push</span><span class="p">(((</span><span class="n">buf</span> <span class="o">&gt;&gt;</span> <span class="n">bits</span><span class="p">)</span> <span class="o">&amp;</span> <span class="mi">0xff</span><span class="p">)</span> <span class="k">as</span> <span class="nb">u8</span><span class="p">);</span>
+        <span class="p">}</span>
+    <span class="p">}</span>
+    <span class="nf">Ok</span><span class="p">(</span><span class="n">out</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="cd">/// Parse a `Blind-auth` header (`authA&lt;base64url(JSON)&gt;`).</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">decode_bat</span><span class="p">(</span><span class="n">header</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="n">AuthProof</span><span class="p">,</span> <span class="n">AuthError</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="n">payload</span> <span class="o">=</span> <span class="n">header</span>
+        <span class="nf">.strip_prefix</span><span class="p">(</span><span class="s">"authA"</span><span class="p">)</span>
+        <span class="nf">.ok_or_else</span><span class="p">(||</span> <span class="nn">AuthError</span><span class="p">::</span><span class="nf">new</span><span class="p">(</span><span class="mi">31002</span><span class="p">,</span> <span class="s">"BAT must start with authA"</span><span class="p">))</span><span class="o">?</span><span class="p">;</span>
+    <span class="k">let</span> <span class="n">bytes</span> <span class="o">=</span> <span class="nf">base64url_decode</span><span class="p">(</span><span class="n">payload</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="nn">serde_json</span><span class="p">::</span><span class="nf">from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="n">bytes</span><span class="p">)</span>
+        <span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">AuthError</span><span class="p">::</span><span class="nf">new</span><span class="p">(</span><span class="mi">31002</span><span class="p">,</span> <span class="s">"invalid AuthProof JSON"</span><span class="p">))</span>
+<span class="p">}</span>
+
+<span class="cd">/// Separate SQLite auth store tracking burned single-use BAT Y-points.</span>
+<span class="k">pub</span> <span class="k">struct</span> <span class="n">AuthStore</span> <span class="p">{</span>
+    <span class="n">conn</span><span class="p">:</span> <span class="n">Mutex</span><span class="o">&lt;</span><span class="n">Connection</span><span class="o">&gt;</span><span class="p">,</span>
+<span class="p">}</span>
+
+<span class="k">impl</span> <span class="n">AuthStore</span> <span class="p">{</span>
+    <span class="k">pub</span> <span class="k">fn</span> <span class="nf">open_in_memory</span><span class="p">()</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="k">Self</span><span class="p">,</span> <span class="n">AuthError</span><span class="o">&gt;</span> <span class="p">{</span>
+        <span class="k">let</span> <span class="n">conn</span> <span class="o">=</span> <span class="nn">Connection</span><span class="p">::</span><span class="nf">open_in_memory</span><span class="p">()</span>
+            <span class="nf">.map_err</span><span class="p">(|</span><span class="n">e</span><span class="p">|</span> <span class="nn">AuthError</span><span class="p">::</span><span class="nf">new</span><span class="p">(</span><span class="mi">31002</span><span class="p">,</span> <span class="n">e</span><span class="nf">.to_string</span><span class="p">()))</span><span class="o">?</span><span class="p">;</span>
+        <span class="n">conn</span><span class="nf">.execute_batch</span><span class="p">(</span><span class="s">"CREATE TABLE IF NOT EXISTS spent_bats (y TEXT PRIMARY KEY);"</span><span class="p">)</span>
+            <span class="nf">.map_err</span><span class="p">(|</span><span class="n">e</span><span class="p">|</span> <span class="nn">AuthError</span><span class="p">::</span><span class="nf">new</span><span class="p">(</span><span class="mi">31002</span><span class="p">,</span> <span class="n">e</span><span class="nf">.to_string</span><span class="p">()))</span><span class="o">?</span><span class="p">;</span>
+        <span class="nf">Ok</span><span class="p">(</span><span class="k">Self</span> <span class="p">{</span>
+            <span class="n">conn</span><span class="p">:</span> <span class="nn">Mutex</span><span class="p">::</span><span class="nf">new</span><span class="p">(</span><span class="n">conn</span><span class="p">),</span>
+        <span class="p">})</span>
+    <span class="p">}</span>
+
+    <span class="cd">/// Atomically burn a BAT's `Y` point. Returns `Err(31002)` on replay.</span>
+    <span class="k">pub</span> <span class="k">fn</span> <span class="nf">burn_bat</span><span class="p">(</span><span class="o">&amp;</span><span class="k">self</span><span class="p">,</span> <span class="n">y_hex</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="p">(),</span> <span class="n">AuthError</span><span class="o">&gt;</span> <span class="p">{</span>
+        <span class="k">let</span> <span class="n">conn</span> <span class="o">=</span> <span class="k">self</span><span class="py">.conn</span><span class="nf">.lock</span><span class="p">()</span><span class="nf">.expect</span><span class="p">(</span><span class="s">"auth store mutex poisoned"</span><span class="p">);</span>
+        <span class="k">let</span> <span class="n">rows</span> <span class="o">=</span> <span class="n">conn</span>
+            <span class="nf">.execute</span><span class="p">(</span>
+                <span class="s">"INSERT INTO spent_bats (y) VALUES (?1) ON CONFLICT(y) DO NOTHING"</span><span class="p">,</span>
+                <span class="nd">params!</span><span class="p">[</span><span class="n">y_hex</span><span class="p">],</span>
+            <span class="p">)</span>
+            <span class="nf">.map_err</span><span class="p">(|</span><span class="n">e</span><span class="p">|</span> <span class="nn">AuthError</span><span class="p">::</span><span class="nf">new</span><span class="p">(</span><span class="mi">31002</span><span class="p">,</span> <span class="n">e</span><span class="nf">.to_string</span><span class="p">()))</span><span class="o">?</span><span class="p">;</span>
+        <span class="k">if</span> <span class="n">rows</span> <span class="o">!=</span> <span class="mi">1</span> <span class="p">{</span>
+            <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">AuthError</span><span class="p">::</span><span class="nf">new</span><span class="p">(</span><span class="mi">31002</span><span class="p">,</span> <span class="s">"BAT already spent"</span><span class="p">));</span>
+        <span class="p">}</span>
+        <span class="nf">Ok</span><span class="p">(())</span>
+    <span class="p">}</span>
+<span class="p">}</span>
+
+<span class="cd">/// NUT-22 blind-auth middleware gate.</span>
+<span class="k">pub</span> <span class="k">struct</span> <span class="n">BlindAuthGate</span> <span class="p">{</span>
+    <span class="k">pub</span> <span class="n">protected_endpoints</span><span class="p">:</span> <span class="nb">Vec</span><span class="o">&lt;</span><span class="n">ProtectedEndpoint</span><span class="o">&gt;</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">store</span><span class="p">:</span> <span class="n">AuthStore</span><span class="p">,</span>
+<span class="p">}</span>
+
+<span class="k">impl</span> <span class="n">BlindAuthGate</span> <span class="p">{</span>
+    <span class="k">pub</span> <span class="k">fn</span> <span class="nf">new</span><span class="p">(</span><span class="n">protected_endpoints</span><span class="p">:</span> <span class="nb">Vec</span><span class="o">&lt;</span><span class="n">ProtectedEndpoint</span><span class="o">&gt;</span><span class="p">)</span> <span class="k">-&gt;</span> <span class="k">Self</span> <span class="p">{</span>
+        <span class="k">Self</span> <span class="p">{</span>
+            <span class="n">protected_endpoints</span><span class="p">,</span>
+            <span class="n">store</span><span class="p">:</span> <span class="nn">AuthStore</span><span class="p">::</span><span class="nf">open_in_memory</span><span class="p">()</span><span class="nf">.expect</span><span class="p">(</span><span class="s">"in-memory auth db"</span><span class="p">),</span>
+        <span class="p">}</span>
+    <span class="p">}</span>
+
+    <span class="k">pub</span> <span class="k">fn</span> <span class="nf">verify_request</span><span class="p">(</span>
+        <span class="o">&amp;</span><span class="k">self</span><span class="p">,</span>
+        <span class="n">signatory</span><span class="p">:</span> <span class="o">&amp;</span><span class="k">dyn</span> <span class="n">Signatory</span><span class="p">,</span>
+        <span class="n">method</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">,</span>
+        <span class="n">path</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">,</span>
+        <span class="n">blind_auth_header</span><span class="p">:</span> <span class="nb">Option</span><span class="o">&lt;&amp;</span><span class="nb">str</span><span class="o">&gt;</span><span class="p">,</span>
+        <span class="n">now_unix</span><span class="p">:</span> <span class="nb">u64</span><span class="p">,</span>
+    <span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="p">(),</span> <span class="n">AuthError</span><span class="o">&gt;</span> <span class="p">{</span>
+        <span class="k">let</span> <span class="n">protected</span> <span class="o">=</span> <span class="k">self</span>
+            <span class="py">.protected_endpoints</span>
+            <span class="nf">.iter</span><span class="p">()</span>
+            <span class="nf">.any</span><span class="p">(|</span><span class="n">rule</span><span class="p">|</span> <span class="nf">matches_protected_endpoint</span><span class="p">(</span><span class="n">rule</span><span class="p">,</span> <span class="n">method</span><span class="p">,</span> <span class="n">path</span><span class="p">));</span>
+        <span class="k">if</span> <span class="o">!</span><span class="n">protected</span> <span class="p">{</span>
+            <span class="k">return</span> <span class="nf">Ok</span><span class="p">(());</span>
+        <span class="p">}</span>
+        <span class="k">let</span> <span class="n">header</span> <span class="o">=</span> <span class="n">blind_auth_header</span>
+            <span class="nf">.ok_or_else</span><span class="p">(||</span> <span class="nn">AuthError</span><span class="p">::</span><span class="nf">new</span><span class="p">(</span><span class="mi">31001</span><span class="p">,</span> <span class="s">"Endpoint requires blind auth"</span><span class="p">))</span><span class="o">?</span><span class="p">;</span>
+        <span class="k">let</span> <span class="n">bat</span> <span class="o">=</span> <span class="nf">decode_bat</span><span class="p">(</span><span class="n">header</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+        <span class="k">let</span> <span class="n">keysets</span> <span class="o">=</span> <span class="n">signatory</span><span class="nf">.public_keysets</span><span class="p">();</span>
+        <span class="nf">find_auth_keyset</span><span class="p">(</span><span class="o">&amp;</span><span class="n">keysets</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">bat</span><span class="py">.id</span><span class="p">,</span> <span class="n">now_unix</span><span class="p">)</span><span class="o">?</span><span class="p">;</span> // <b class="conum">(2)</b>
+
+        <span class="k">let</span> <span class="n">proof</span> <span class="o">=</span> <span class="n">SwapProof</span> <span class="p">{</span>
+            <span class="n">amount</span><span class="p">:</span> <span class="mi">1</span><span class="p">,</span>
+            <span class="n">id</span><span class="p">:</span> <span class="n">bat</span><span class="py">.id</span><span class="p">,</span>
+            <span class="n">secret</span><span class="p">:</span> <span class="n">bat</span><span class="py">.secret</span><span class="nf">.clone</span><span class="p">(),</span>
+            <span class="n">c</span><span class="p">:</span> <span class="n">bat</span><span class="py">.c</span><span class="p">,</span>
+            <span class="n">witness</span><span class="p">:</span> <span class="nb">None</span><span class="p">,</span>
+        <span class="p">};</span>
+        <span class="n">signatory</span>
+            <span class="nf">.verify_proof</span><span class="p">(</span><span class="o">&amp;</span><span class="n">proof</span><span class="p">)</span>
+            <span class="nf">.map_err</span><span class="p">(|</span><span class="n">e</span><span class="p">|</span> <span class="nn">AuthError</span><span class="p">::</span><span class="nf">new</span><span class="p">(</span><span class="mi">31002</span><span class="p">,</span> <span class="nd">format!</span><span class="p">(</span><span class="s">"invalid BAT: {e:?}"</span><span class="p">)))</span><span class="o">?</span><span class="p">;</span>
+
+        <span class="k">let</span> <span class="n">y</span> <span class="o">=</span> <span class="nf">hash_to_curve</span><span class="p">(</span><span class="n">bat</span><span class="py">.secret</span><span class="nf">.as_bytes</span><span class="p">())</span>
+            <span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">AuthError</span><span class="p">::</span><span class="nf">new</span><span class="p">(</span><span class="mi">31002</span><span class="p">,</span> <span class="s">"hash_to_curve failed"</span><span class="p">))</span><span class="o">?</span><span class="p">;</span>
+        <span class="k">self</span><span class="py">.store</span><span class="nf">.burn_bat</span><span class="p">(</span><span class="o">&amp;</span><span class="nn">hex</span><span class="p">::</span><span class="nf">encode</span><span class="p">(</span><span class="n">y</span><span class="nf">.serialize</span><span class="p">()))</span>
+    <span class="p">}</span>
+<span class="p">}</span>
+
+<span class="k">fn</span> <span class="n">find_auth_keyset</span><span class="o">&lt;</span><span class="nv">'a</span><span class="o">&gt;</span><span class="p">(</span>
+    <span class="n">keysets</span><span class="p">:</span> <span class="o">&amp;</span><span class="nv">'a</span> <span class="p">[</span><span class="n">PublicKeyset</span><span class="p">],</span>
+    <span class="n">id</span><span class="p">:</span> <span class="o">&amp;</span><span class="nb">str</span><span class="p">,</span>
+    <span class="n">now_unix</span><span class="p">:</span> <span class="nb">u64</span><span class="p">,</span>
+<span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;&amp;</span><span class="nv">'a</span> <span class="n">PublicKeyset</span><span class="p">,</span> <span class="n">AuthError</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="n">ks</span> <span class="o">=</span> <span class="n">keysets</span>
+        <span class="nf">.iter</span><span class="p">()</span>
+        <span class="nf">.find</span><span class="p">(|</span><span class="n">k</span><span class="p">|</span> <span class="n">k</span><span class="py">.id</span> <span class="o">==</span> <span class="n">id</span><span class="p">)</span>
+        <span class="nf">.ok_or_else</span><span class="p">(||</span> <span class="nn">AuthError</span><span class="p">::</span><span class="nf">new</span><span class="p">(</span><span class="mi">31002</span><span class="p">,</span> <span class="s">"unknown auth keyset"</span><span class="p">))</span><span class="o">?</span><span class="p">;</span>
+    <span class="k">if</span> <span class="n">ks</span><span class="py">.unit</span> <span class="o">!=</span> <span class="s">"auth"</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">AuthError</span><span class="p">::</span><span class="nf">new</span><span class="p">(</span><span class="mi">31002</span><span class="p">,</span> <span class="s">"keyset unit is not auth"</span><span class="p">));</span>
+    <span class="p">}</span>
+    <span class="k">if</span> <span class="n">ks</span><span class="py">.final_expiry</span><span class="nf">.is_some_and</span><span class="p">(|</span><span class="n">exp</span><span class="p">|</span> <span class="n">exp</span> <span class="o">&gt;</span> <span class="mi">0</span> <span class="o">&amp;&amp;</span> <span class="n">now_unix</span> <span class="o">&gt;=</span> <span class="n">exp</span><span class="p">)</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">AuthError</span><span class="p">::</span><span class="nf">new</span><span class="p">(</span><span class="mi">31002</span><span class="p">,</span> <span class="s">"auth keyset expired"</span><span class="p">));</span>
+    <span class="p">}</span>
+    <span class="nf">Ok</span><span class="p">(</span><span class="n">ks</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="cd">/// NUT-22 `POST /v1/auth/blind/mint` handler core (requires validated CAT).</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">mint_blind_auth</span><span class="p">(</span>
+    <span class="n">signatory</span><span class="p">:</span> <span class="o">&amp;</span><span class="k">dyn</span> <span class="n">Signatory</span><span class="p">,</span>
+    <span class="n">clear_auth_valid</span><span class="p">:</span> <span class="nb">Option</span><span class="o">&lt;</span><span class="nb">bool</span><span class="o">&gt;</span><span class="p">,</span>
+    <span class="n">outputs</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="n">SwapBlindedMessage</span><span class="p">],</span>
+    <span class="n">bat_max_mint</span><span class="p">:</span> <span class="nb">usize</span><span class="p">,</span>
+    <span class="n">now_unix</span><span class="p">:</span> <span class="nb">u64</span><span class="p">,</span>
+<span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="nb">Vec</span><span class="o">&lt;</span><span class="n">WireBlindSignature</span><span class="o">&gt;</span><span class="p">,</span> <span class="n">AuthError</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">match</span> <span class="n">clear_auth_valid</span> <span class="p">{</span>
+        <span class="nb">None</span> <span class="k">=&gt;</span> <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">AuthError</span><span class="p">::</span><span class="nf">new</span><span class="p">(</span><span class="mi">30001</span><span class="p">,</span> <span class="s">"Endpoint requires clear auth"</span><span class="p">)),</span>
+        <span class="nf">Some</span><span class="p">(</span><span class="k">false</span><span class="p">)</span> <span class="k">=&gt;</span> <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">AuthError</span><span class="p">::</span><span class="nf">new</span><span class="p">(</span><span class="mi">30002</span><span class="p">,</span> <span class="s">"Clear authentication failed"</span><span class="p">)),</span>
+        <span class="nf">Some</span><span class="p">(</span><span class="k">true</span><span class="p">)</span> <span class="k">=&gt;</span> <span class="p">{}</span>
+    <span class="p">}</span>
+    <span class="k">if</span> <span class="n">outputs</span><span class="nf">.is_empty</span><span class="p">()</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">AuthError</span><span class="p">::</span><span class="nf">new</span><span class="p">(</span><span class="mi">31002</span><span class="p">,</span> <span class="s">"outputs must not be empty"</span><span class="p">));</span>
+    <span class="p">}</span>
+    <span class="k">if</span> <span class="n">outputs</span><span class="nf">.len</span><span class="p">()</span> <span class="o">&gt;</span> <span class="n">bat_max_mint</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">AuthError</span><span class="p">::</span><span class="nf">new</span><span class="p">(</span><span class="mi">31003</span><span class="p">,</span> <span class="s">"Maximum BAT mint amount exceeded"</span><span class="p">));</span>
+    <span class="p">}</span>
+    <span class="k">let</span> <span class="n">keysets</span> <span class="o">=</span> <span class="n">signatory</span><span class="nf">.public_keysets</span><span class="p">();</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">seen_bs</span> <span class="o">=</span> <span class="nn">HashSet</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="k">for</span> <span class="n">msg</span> <span class="k">in</span> <span class="n">outputs</span> <span class="p">{</span>
+        <span class="k">if</span> <span class="n">msg</span><span class="py">.amount</span> <span class="o">!=</span> <span class="mi">1</span> <span class="p">{</span>
+            <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">AuthError</span><span class="p">::</span><span class="nf">new</span><span class="p">(</span><span class="mi">31002</span><span class="p">,</span> <span class="s">"BAT amount must be 1"</span><span class="p">));</span>
+        <span class="p">}</span>
+        <span class="k">let</span> <span class="n">ks</span> <span class="o">=</span> <span class="nf">find_auth_keyset</span><span class="p">(</span><span class="o">&amp;</span><span class="n">keysets</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">msg</span><span class="py">.id</span><span class="p">,</span> <span class="n">now_unix</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+        <span class="k">if</span> <span class="o">!</span><span class="n">ks</span><span class="py">.active</span> <span class="p">{</span>
+            <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">AuthError</span><span class="p">::</span><span class="nf">new</span><span class="p">(</span><span class="mi">31002</span><span class="p">,</span> <span class="s">"auth keyset is inactive"</span><span class="p">));</span>
+        <span class="p">}</span>
+        <span class="k">let</span> <span class="n">b_pt</span> <span class="o">=</span> <span class="nf">parse_compressed_pubkey</span><span class="p">(</span><span class="o">&amp;</span><span class="n">msg</span><span class="py">.b_</span><span class="p">)</span>
+            <span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">AuthError</span><span class="p">::</span><span class="nf">new</span><span class="p">(</span><span class="mi">31002</span><span class="p">,</span> <span class="s">"invalid blinded message B_"</span><span class="p">))</span><span class="o">?</span><span class="p">;</span>
+        <span class="k">if</span> <span class="o">!</span><span class="n">seen_bs</span><span class="nf">.insert</span><span class="p">(</span><span class="nn">hex</span><span class="p">::</span><span class="nf">encode</span><span class="p">(</span><span class="n">b_pt</span><span class="nf">.serialize</span><span class="p">()))</span> <span class="p">{</span> // <b class="conum">(3)</b>
+            <span class="k">return</span> <span class="nf">Err</span><span class="p">(</span><span class="nn">AuthError</span><span class="p">::</span><span class="nf">new</span><span class="p">(</span><span class="mi">31002</span><span class="p">,</span> <span class="s">"duplicate blinded message in batch"</span><span class="p">));</span>
+        <span class="p">}</span>
+    <span class="p">}</span>
+    <span class="n">signatory</span>
+        <span class="nf">.blind_sign</span><span class="p">(</span><span class="n">outputs</span><span class="p">,</span> <span class="n">now_unix</span><span class="p">)</span>
+        <span class="nf">.map_err</span><span class="p">(|</span><span class="n">e</span><span class="p">|</span> <span class="nn">AuthError</span><span class="p">::</span><span class="nf">new</span><span class="p">(</span><span class="mi">31002</span><span class="p">,</span> <span class="nd">format!</span><span class="p">(</span><span class="s">"signatory error: {e:?}"</span><span class="p">)))</span>
+<span class="p">}</span></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<ol>
+<li>
+<p><code>*</code> is permitted only as the final character, preventing ReDoS or wildcard injection.</p>
+</li>
+<li>
+<p>Inactive (rotated) <code>auth</code> keysets remain redeemable until <code>final_expiry</code>, while <code>mint_blind_auth</code> requires <code>ks.active</code>.</p>
+</li>
+<li>
+<p>Rejecting duplicate <code>B_</code> points inside one BAT mint batch prevents duplicate blind signatures in a single request.</p>
+</li>
+</ol>
+</div>
+<div class="listingblock">
+<div class="title">rust-mint-poc/src/lib.rs (appended Ch 11 auth &amp; signatory modules)</div>
+<div class="content">
+<pre class="rouge highlight"><code data-lang="rust"><span class="k">pub</span> <span class="k">mod</span> <span class="n">auth</span><span class="p">;</span>
+<span class="k">pub</span> <span class="k">mod</span> <span class="n">signatory</span><span class="p">;</span></code></pre>
+</div>
+</div>
+</div>
+<div class="sect3">
+<h4 id="_typescript_wallet_non_regex_matcher_autha_batpool_and_mandatory_dleq_minting_srcauth_ts">TypeScript Wallet: Non-Regex Matcher, <code>authA</code>, <code>BatPool</code>, and Mandatory-DLEQ Minting (<code>src/auth.ts</code>)</h4>
+<div class="listingblock">
+<div class="title">ts-wallet-poc/src/auth.ts</div>
+<div class="content">
+<pre class="rouge highlight"><code data-lang="typescript"><span class="k">import</span> <span class="p">{</span> <span class="nx">decodeBase64Url</span><span class="p">,</span> <span class="nx">encodeBase64Url</span> <span class="p">}</span> <span class="k">from</span> <span class="dl">"</span><span class="s2">./cbor.js</span><span class="dl">"</span><span class="p">;</span>
+<span class="k">import</span> <span class="p">{</span>
+  <span class="nx">bytesToHex</span><span class="p">,</span>
+  <span class="nx">compressPoint</span><span class="p">,</span>
+  <span class="nx">decompressPoint</span><span class="p">,</span>
+  <span class="nx">SECP256K1_N</span><span class="p">,</span>
+  <span class="kd">type</span> <span class="nx">Point</span><span class="p">,</span>
+<span class="p">}</span> <span class="k">from</span> <span class="dl">"</span><span class="s2">./curve.js</span><span class="dl">"</span><span class="p">;</span>
+<span class="k">import</span> <span class="p">{</span> <span class="nx">blindMessage</span><span class="p">,</span> <span class="nx">unblindSignature</span><span class="p">,</span> <span class="nx">verifyDleq</span> <span class="p">}</span> <span class="k">from</span> <span class="dl">"</span><span class="s2">./dhke.js</span><span class="dl">"</span><span class="p">;</span>
+<span class="k">import</span> <span class="kd">type</span> <span class="p">{</span> <span class="nx">SwapBlindSignature</span><span class="p">,</span> <span class="nx">SwapOutputMessage</span> <span class="p">}</span> <span class="k">from</span> <span class="dl">"</span><span class="s2">./mint.js</span><span class="dl">"</span><span class="p">;</span>
+
+<span class="kd">const</span> <span class="nx">ENC</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">TextEncoder</span><span class="p">();</span>
+<span class="kd">const</span> <span class="nx">DEC</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">TextDecoder</span><span class="p">(</span><span class="dl">"</span><span class="s2">utf-8</span><span class="dl">"</span><span class="p">,</span> <span class="p">{</span> <span class="na">fatal</span><span class="p">:</span> <span class="kc">true</span> <span class="p">});</span>
+
+<span class="k">export</span> <span class="kr">interface</span> <span class="nx">ProtectedEndpoint</span> <span class="p">{</span>
+  <span class="nl">method</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">path</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kr">interface</span> <span class="nx">AuthProof</span> <span class="p">{</span>
+  <span class="nl">id</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">secret</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">C</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">dleq</span><span class="p">?:</span> <span class="p">{</span> <span class="na">e</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span> <span class="nl">s</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span> <span class="nl">r</span><span class="p">:</span> <span class="kr">string</span> <span class="p">};</span>
+<span class="p">}</span>
+
+<span class="cm">/** Exact or trailing-`*` prefix match per NUT-21 / NUT-22 (never RegExp). */</span>
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">matchesProtectedEndpoint</span><span class="p">(</span>
+  <span class="nx">rule</span><span class="p">:</span> <span class="nx">ProtectedEndpoint</span><span class="p">,</span>
+  <span class="nx">method</span><span class="p">:</span> <span class="kr">string</span><span class="p">,</span>
+  <span class="nx">path</span><span class="p">:</span> <span class="kr">string</span>
+<span class="p">):</span> <span class="nx">boolean</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">rule</span><span class="p">.</span><span class="nx">method</span><span class="p">.</span><span class="nf">toUpperCase</span><span class="p">()</span> <span class="o">!==</span> <span class="nx">method</span><span class="p">.</span><span class="nf">toUpperCase</span><span class="p">())</span> <span class="k">return</span> <span class="kc">false</span><span class="p">;</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">rule</span><span class="p">.</span><span class="nx">path</span><span class="p">.</span><span class="nf">endsWith</span><span class="p">(</span><span class="dl">"</span><span class="s2">*</span><span class="dl">"</span><span class="p">))</span> <span class="p">{</span>
+    <span class="kd">const</span> <span class="nx">prefix</span> <span class="o">=</span> <span class="nx">rule</span><span class="p">.</span><span class="nx">path</span><span class="p">.</span><span class="nf">slice</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">);</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">prefix</span><span class="p">.</span><span class="nf">includes</span><span class="p">(</span><span class="dl">"</span><span class="s2">*</span><span class="dl">"</span><span class="p">))</span> <span class="k">return</span> <span class="kc">false</span><span class="p">;</span>
+    <span class="k">return</span> <span class="nx">path</span><span class="p">.</span><span class="nf">startsWith</span><span class="p">(</span><span class="nx">prefix</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">rule</span><span class="p">.</span><span class="nx">path</span><span class="p">.</span><span class="nf">includes</span><span class="p">(</span><span class="dl">"</span><span class="s2">*</span><span class="dl">"</span><span class="p">))</span> <span class="k">return</span> <span class="kc">false</span><span class="p">;</span>
+  <span class="k">return</span> <span class="nx">path</span> <span class="o">===</span> <span class="nx">rule</span><span class="p">.</span><span class="nx">path</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="cm">/** Serialize an AuthProof to `authA&lt;base64url&gt;` while ALWAYS stripping `dleq`. */</span>
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">serializeBat</span><span class="p">(</span><span class="nx">proof</span><span class="p">:</span> <span class="nx">AuthProof</span><span class="p">,</span> <span class="nx">pad</span> <span class="o">=</span> <span class="kc">true</span><span class="p">):</span> <span class="kr">string</span> <span class="p">{</span>
+  <span class="kd">const</span> <span class="nx">wire</span> <span class="o">=</span> <span class="p">{</span> <span class="na">id</span><span class="p">:</span> <span class="nx">proof</span><span class="p">.</span><span class="nx">id</span><span class="p">,</span> <span class="na">secret</span><span class="p">:</span> <span class="nx">proof</span><span class="p">.</span><span class="nx">secret</span><span class="p">,</span> <span class="na">C</span><span class="p">:</span> <span class="nx">proof</span><span class="p">.</span><span class="nx">C</span> <span class="p">};</span> // <b class="conum">(1)</b>
+  <span class="kd">let</span> <span class="nx">b64</span> <span class="o">=</span> <span class="nf">encodeBase64Url</span><span class="p">(</span><span class="nx">ENC</span><span class="p">.</span><span class="nf">encode</span><span class="p">(</span><span class="nx">JSON</span><span class="p">.</span><span class="nf">stringify</span><span class="p">(</span><span class="nx">wire</span><span class="p">)));</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">pad</span> <span class="o">&amp;&amp;</span> <span class="nx">b64</span><span class="p">.</span><span class="nx">length</span> <span class="o">%</span> <span class="mi">4</span> <span class="o">!==</span> <span class="mi">0</span><span class="p">)</span> <span class="p">{</span>
+    <span class="nx">b64</span> <span class="o">+=</span> <span class="dl">"</span><span class="s2">=</span><span class="dl">"</span><span class="p">.</span><span class="nf">repeat</span><span class="p">(</span><span class="mi">4</span> <span class="o">-</span> <span class="p">(</span><span class="nx">b64</span><span class="p">.</span><span class="nx">length</span> <span class="o">%</span> <span class="mi">4</span><span class="p">));</span>
+  <span class="p">}</span>
+  <span class="k">return</span> <span class="s2">`authA</span><span class="p">${</span><span class="nx">b64</span><span class="p">}</span><span class="s2">`</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="cm">/** Decode padded or unpadded `authA&lt;base64url&gt;` with strict UTF-8 validation. */</span>
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">deserializeBat</span><span class="p">(</span><span class="nx">header</span><span class="p">:</span> <span class="kr">string</span><span class="p">):</span> <span class="nx">AuthProof</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nx">header</span><span class="p">.</span><span class="nf">startsWith</span><span class="p">(</span><span class="dl">"</span><span class="s2">authA</span><span class="dl">"</span><span class="p">))</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">BAT must start with authA</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="kd">const</span> <span class="nx">body</span> <span class="o">=</span> <span class="nx">header</span><span class="p">.</span><span class="nf">slice</span><span class="p">(</span><span class="mi">5</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">trimmed</span> <span class="o">=</span> <span class="nx">body</span><span class="p">.</span><span class="nf">replace</span><span class="p">(</span><span class="sr">/=+$/</span><span class="p">,</span> <span class="dl">""</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">padLen</span> <span class="o">=</span> <span class="nx">body</span><span class="p">.</span><span class="nx">length</span> <span class="o">-</span> <span class="nx">trimmed</span><span class="p">.</span><span class="nx">length</span><span class="p">;</span>
+  <span class="k">if </span><span class="p">(</span>
+    <span class="nx">padLen</span> <span class="o">&gt;</span> <span class="mi">2</span> <span class="o">||</span>
+    <span class="p">(</span><span class="nx">padLen</span> <span class="o">&gt;</span> <span class="mi">0</span> <span class="o">&amp;&amp;</span> <span class="nx">body</span><span class="p">.</span><span class="nx">length</span> <span class="o">%</span> <span class="mi">4</span> <span class="o">!==</span> <span class="mi">0</span><span class="p">)</span> <span class="o">||</span>
+    <span class="nx">trimmed</span><span class="p">.</span><span class="nx">length</span> <span class="o">%</span> <span class="mi">4</span> <span class="o">===</span> <span class="mi">1</span> <span class="o">||</span>
+    <span class="o">!</span><span class="sr">/^</span><span class="se">[</span><span class="sr">A-Za-z0-9_-</span><span class="se">]</span><span class="sr">+$/</span><span class="p">.</span><span class="nf">test</span><span class="p">(</span><span class="nx">trimmed</span><span class="p">)</span>
+  <span class="p">)</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Invalid base64url encoding in BAT</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="kd">const</span> <span class="nx">json</span> <span class="o">=</span> <span class="nx">DEC</span><span class="p">.</span><span class="nf">decode</span><span class="p">(</span><span class="nf">decodeBase64Url</span><span class="p">(</span><span class="nx">trimmed</span><span class="p">));</span>
+  <span class="kd">const</span> <span class="nx">obj</span> <span class="o">=</span> <span class="nx">JSON</span><span class="p">.</span><span class="nf">parse</span><span class="p">(</span><span class="nx">json</span><span class="p">)</span> <span class="kd">as </span><span class="nb">Record</span><span class="o">&lt;</span><span class="kr">string</span><span class="p">,</span> <span class="nx">unknown</span><span class="o">&gt;</span><span class="p">;</span>
+  <span class="k">if </span><span class="p">(</span>
+    <span class="k">typeof</span> <span class="nx">obj</span> <span class="o">!==</span> <span class="dl">"</span><span class="s2">object</span><span class="dl">"</span> <span class="o">||</span>
+    <span class="nx">obj</span> <span class="o">===</span> <span class="kc">null</span> <span class="o">||</span>
+    <span class="k">typeof</span> <span class="nx">obj</span><span class="p">.</span><span class="nx">id</span> <span class="o">!==</span> <span class="dl">"</span><span class="s2">string</span><span class="dl">"</span> <span class="o">||</span>
+    <span class="k">typeof</span> <span class="nx">obj</span><span class="p">.</span><span class="nx">secret</span> <span class="o">!==</span> <span class="dl">"</span><span class="s2">string</span><span class="dl">"</span> <span class="o">||</span>
+    <span class="k">typeof</span> <span class="nx">obj</span><span class="p">.</span><span class="nx">C</span> <span class="o">!==</span> <span class="dl">"</span><span class="s2">string</span><span class="dl">"</span>
+  <span class="p">)</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Invalid AuthProof JSON fields</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="k">return</span> <span class="p">{</span> <span class="na">id</span><span class="p">:</span> <span class="nx">obj</span><span class="p">.</span><span class="nx">id</span><span class="p">,</span> <span class="na">secret</span><span class="p">:</span> <span class="nx">obj</span><span class="p">.</span><span class="nx">secret</span><span class="p">,</span> <span class="na">C</span><span class="p">:</span> <span class="nx">obj</span><span class="p">.</span><span class="nx">C</span> <span class="p">};</span>
+<span class="p">}</span>
+
+<span class="cm">/** Single-use BAT pool: deduplicates by secret and pops before sending. */</span>
+<span class="k">export</span> <span class="kd">class</span> <span class="nc">BatPool</span> <span class="p">{</span>
+  <span class="k">private</span> <span class="k">readonly</span> <span class="nx">items</span><span class="p">:</span> <span class="nx">AuthProof</span><span class="p">[]</span> <span class="o">=</span> <span class="p">[];</span>
+  <span class="k">private</span> <span class="k">readonly</span> <span class="nx">seenSecrets</span> <span class="o">=</span> <span class="k">new</span> <span class="nb">Set</span><span class="o">&lt;</span><span class="kr">string</span><span class="o">&gt;</span><span class="p">();</span>
+
+  <span class="nf">add</span><span class="p">(</span><span class="nx">proofs</span><span class="p">:</span> <span class="k">readonly</span> <span class="nx">AuthProof</span><span class="p">[]):</span> <span class="kr">number</span> <span class="p">{</span>
+    <span class="kd">let</span> <span class="nx">added</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span>
+    <span class="k">for </span><span class="p">(</span><span class="kd">const</span> <span class="nx">p</span> <span class="k">of</span> <span class="nx">proofs</span><span class="p">)</span> <span class="p">{</span>
+      <span class="k">if </span><span class="p">(</span><span class="k">this</span><span class="p">.</span><span class="nx">seenSecrets</span><span class="p">.</span><span class="nf">has</span><span class="p">(</span><span class="nx">p</span><span class="p">.</span><span class="nx">secret</span><span class="p">))</span> <span class="k">continue</span><span class="p">;</span>
+      <span class="k">this</span><span class="p">.</span><span class="nx">seenSecrets</span><span class="p">.</span><span class="nf">add</span><span class="p">(</span><span class="nx">p</span><span class="p">.</span><span class="nx">secret</span><span class="p">);</span>
+      <span class="k">this</span><span class="p">.</span><span class="nx">items</span><span class="p">.</span><span class="nf">push</span><span class="p">({</span> <span class="na">id</span><span class="p">:</span> <span class="nx">p</span><span class="p">.</span><span class="nx">id</span><span class="p">,</span> <span class="na">secret</span><span class="p">:</span> <span class="nx">p</span><span class="p">.</span><span class="nx">secret</span><span class="p">,</span> <span class="na">C</span><span class="p">:</span> <span class="nx">p</span><span class="p">.</span><span class="nx">C</span> <span class="p">});</span>
+      <span class="nx">added</span><span class="o">++</span><span class="p">;</span>
+    <span class="p">}</span>
+    <span class="k">return</span> <span class="nx">added</span><span class="p">;</span>
+  <span class="p">}</span>
+
+  <span class="kd">get</span> <span class="nf">size</span><span class="p">():</span> <span class="kr">number</span> <span class="p">{</span>
+    <span class="k">return</span> <span class="k">this</span><span class="p">.</span><span class="nx">items</span><span class="p">.</span><span class="nx">length</span><span class="p">;</span>
+  <span class="p">}</span>
+
+  <span class="nf">takeHeader</span><span class="p">(</span><span class="nx">pad</span> <span class="o">=</span> <span class="kc">true</span><span class="p">):</span> <span class="kr">string</span> <span class="p">{</span>
+    <span class="kd">const</span> <span class="nx">next</span> <span class="o">=</span> <span class="k">this</span><span class="p">.</span><span class="nx">items</span><span class="p">.</span><span class="nf">shift</span><span class="p">();</span>
+    <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nx">next</span><span class="p">)</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">BAT pool exhausted</span><span class="dl">"</span><span class="p">);</span>
+    <span class="k">return</span> <span class="nf">serializeBat</span><span class="p">(</span><span class="nx">next</span><span class="p">,</span> <span class="nx">pad</span><span class="p">);</span>
+  <span class="p">}</span>
+<span class="p">}</span></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<ol>
+<li>
+<p><code>serializeBat</code> explicitly constructs <code>{ id, secret, C }</code> so <code>dleq</code> can never leak into a <code>Blind-auth</code> header.</p>
+</li>
+</ol>
+</div>
+<div class="listingblock">
+<div class="title">ts-wallet-poc/src/auth.ts (appended mandatory-DLEQ BAT minting and header attachment)</div>
+<div class="content">
+<pre class="rouge highlight"><code data-lang="typescript"><span class="k">export</span> <span class="kr">interface</span> <span class="nx">PreparedBatBatch</span> <span class="p">{</span>
+  <span class="nl">outputs</span><span class="p">:</span> <span class="nx">SwapOutputMessage</span><span class="p">[];</span>
+  <span class="nl">secrets</span><span class="p">:</span> <span class="kr">string</span><span class="p">[];</span>
+  <span class="nl">factors</span><span class="p">:</span> <span class="nx">bigint</span><span class="p">[];</span>
+  <span class="nl">blindedPoints</span><span class="p">:</span> <span class="nx">Point</span><span class="p">[];</span>
+<span class="p">}</span>
+
+<span class="kd">function</span> <span class="nf">bytesToBigInt</span><span class="p">(</span><span class="nx">bytes</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">):</span> <span class="nx">bigint</span> <span class="p">{</span>
+  <span class="kd">let</span> <span class="nx">n</span> <span class="o">=</span> <span class="mi">0</span><span class="nx">n</span><span class="p">;</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">const</span> <span class="nx">b</span> <span class="k">of</span> <span class="nx">bytes</span><span class="p">)</span> <span class="nx">n</span> <span class="o">=</span> <span class="p">(</span><span class="nx">n</span> <span class="o">&lt;&lt;</span> <span class="mi">8</span><span class="nx">n</span><span class="p">)</span> <span class="o">|</span> <span class="nc">BigInt</span><span class="p">(</span><span class="nx">b</span><span class="p">);</span>
+  <span class="k">return</span> <span class="nx">n</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="cm">/** Prepare `count` denomination-1 blinded outputs for `POST /v1/auth/blind/mint`. */</span>
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">prepareBatOutputs</span><span class="p">(</span>
+  <span class="nx">authKeysetId</span><span class="p">:</span> <span class="kr">string</span><span class="p">,</span>
+  <span class="nx">count</span><span class="p">:</span> <span class="kr">number</span><span class="p">,</span>
+  <span class="nx">batMaxMint</span><span class="p">:</span> <span class="kr">number</span>
+<span class="p">):</span> <span class="nx">PreparedBatBatch</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nb">Number</span><span class="p">.</span><span class="nf">isSafeInteger</span><span class="p">(</span><span class="nx">count</span><span class="p">)</span> <span class="o">||</span> <span class="nx">count</span> <span class="o">&lt;</span> <span class="mi">1</span> <span class="o">||</span> <span class="nx">count</span> <span class="o">&gt;</span> <span class="nx">batMaxMint</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`BAT count </span><span class="p">${</span><span class="nx">count</span><span class="p">}</span><span class="s2"> outside 1..=</span><span class="p">${</span><span class="nx">batMaxMint</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="kd">const</span> <span class="nx">outputs</span><span class="p">:</span> <span class="nx">SwapOutputMessage</span><span class="p">[]</span> <span class="o">=</span> <span class="p">[];</span>
+  <span class="kd">const</span> <span class="nx">secrets</span><span class="p">:</span> <span class="kr">string</span><span class="p">[]</span> <span class="o">=</span> <span class="p">[];</span>
+  <span class="kd">const</span> <span class="nx">factors</span><span class="p">:</span> <span class="nx">bigint</span><span class="p">[]</span> <span class="o">=</span> <span class="p">[];</span>
+  <span class="kd">const</span> <span class="nx">blindedPoints</span><span class="p">:</span> <span class="nx">Point</span><span class="p">[]</span> <span class="o">=</span> <span class="p">[];</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">let</span> <span class="nx">i</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span> <span class="nx">i</span> <span class="o">&lt;</span> <span class="nx">count</span><span class="p">;</span> <span class="nx">i</span><span class="o">++</span><span class="p">)</span> <span class="p">{</span>
+    <span class="kd">const</span> <span class="nx">secBytes</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">Uint8Array</span><span class="p">(</span><span class="mi">32</span><span class="p">);</span>
+    <span class="nx">crypto</span><span class="p">.</span><span class="nf">getRandomValues</span><span class="p">(</span><span class="nx">secBytes</span><span class="p">);</span>
+    <span class="kd">const</span> <span class="nx">secret</span> <span class="o">=</span> <span class="nf">bytesToHex</span><span class="p">(</span><span class="nx">secBytes</span><span class="p">);</span>
+    <span class="kd">const</span> <span class="nx">rBytes</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">Uint8Array</span><span class="p">(</span><span class="mi">32</span><span class="p">);</span>
+    <span class="nx">crypto</span><span class="p">.</span><span class="nf">getRandomValues</span><span class="p">(</span><span class="nx">rBytes</span><span class="p">);</span>
+    <span class="kd">const</span> <span class="nx">r</span> <span class="o">=</span> <span class="p">(</span><span class="nf">bytesToBigInt</span><span class="p">(</span><span class="nx">rBytes</span><span class="p">)</span> <span class="o">%</span> <span class="p">(</span><span class="nx">SECP256K1_N</span> <span class="o">-</span> <span class="mi">1</span><span class="nx">n</span><span class="p">))</span> <span class="o">+</span> <span class="mi">1</span><span class="nx">n</span><span class="p">;</span>
+    <span class="kd">const</span> <span class="nx">B_</span> <span class="o">=</span> <span class="nf">blindMessage</span><span class="p">(</span><span class="nx">ENC</span><span class="p">.</span><span class="nf">encode</span><span class="p">(</span><span class="nx">secret</span><span class="p">),</span> <span class="nx">r</span><span class="p">);</span>
+    <span class="nx">secrets</span><span class="p">.</span><span class="nf">push</span><span class="p">(</span><span class="nx">secret</span><span class="p">);</span>
+    <span class="nx">factors</span><span class="p">.</span><span class="nf">push</span><span class="p">(</span><span class="nx">r</span><span class="p">);</span>
+    <span class="nx">blindedPoints</span><span class="p">.</span><span class="nf">push</span><span class="p">(</span><span class="nx">B_</span><span class="p">);</span>
+    <span class="nx">outputs</span><span class="p">.</span><span class="nf">push</span><span class="p">({</span> <span class="na">amount</span><span class="p">:</span> <span class="mi">1</span><span class="p">,</span> <span class="na">id</span><span class="p">:</span> <span class="nx">authKeysetId</span><span class="p">,</span> <span class="na">B_</span><span class="p">:</span> <span class="nf">compressPoint</span><span class="p">(</span><span class="nx">B_</span><span class="p">)</span> <span class="p">});</span>
+  <span class="p">}</span>
+  <span class="k">return</span> <span class="p">{</span> <span class="nx">outputs</span><span class="p">,</span> <span class="nx">secrets</span><span class="p">,</span> <span class="nx">factors</span><span class="p">,</span> <span class="nx">blindedPoints</span> <span class="p">};</span>
+<span class="p">}</span>
+
+<span class="cm">/**
+ * Verify mandatory NUT-12 DLEQ on every BAT signature before unblinding.
+ * Rejects any signature missing `dleq` or failing verification.
+ */</span>
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">finalizeBatMint</span><span class="p">(</span>
+  <span class="nx">batch</span><span class="p">:</span> <span class="nx">PreparedBatBatch</span><span class="p">,</span>
+  <span class="nx">signatures</span><span class="p">:</span> <span class="k">readonly</span> <span class="nx">SwapBlindSignature</span><span class="p">[],</span>
+  <span class="nx">authPubkeyHex</span><span class="p">:</span> <span class="kr">string</span>
+<span class="p">):</span> <span class="nx">AuthProof</span><span class="p">[]</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">signatures</span><span class="p">.</span><span class="nx">length</span> <span class="o">!==</span> <span class="nx">batch</span><span class="p">.</span><span class="nx">outputs</span><span class="p">.</span><span class="nx">length</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Mismatched BAT signature count</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="kd">const</span> <span class="nx">A</span> <span class="o">=</span> <span class="nf">decompressPoint</span><span class="p">(</span><span class="nx">authPubkeyHex</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">proofs</span><span class="p">:</span> <span class="nx">AuthProof</span><span class="p">[]</span> <span class="o">=</span> <span class="p">[];</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">let</span> <span class="nx">i</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span> <span class="nx">i</span> <span class="o">&lt;</span> <span class="nx">signatures</span><span class="p">.</span><span class="nx">length</span><span class="p">;</span> <span class="nx">i</span><span class="o">++</span><span class="p">)</span> <span class="p">{</span>
+    <span class="kd">const</span> <span class="nx">sig</span> <span class="o">=</span> <span class="nx">signatures</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span><span class="o">!</span><span class="p">;</span>
+    <span class="kd">const</span> <span class="nx">out</span> <span class="o">=</span> <span class="nx">batch</span><span class="p">.</span><span class="nx">outputs</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span><span class="o">!</span><span class="p">;</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">sig</span><span class="p">.</span><span class="nx">amount</span> <span class="o">!==</span> <span class="mi">1</span> <span class="o">||</span> <span class="nx">sig</span><span class="p">.</span><span class="nx">id</span> <span class="o">!==</span> <span class="nx">out</span><span class="p">.</span><span class="nx">id</span><span class="p">)</span> <span class="p">{</span>
+      <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`BAT signature </span><span class="p">${</span><span class="nx">i</span><span class="p">}</span><span class="s2"> amount/keyset mismatch`</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nx">sig</span><span class="p">.</span><span class="nx">dleq</span><span class="p">)</span> <span class="p">{</span> // <b class="conum">(1)</b>
+      <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`NUT-22 requires DLEQ proof on BAT signature </span><span class="p">${</span><span class="nx">i</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="kd">const</span> <span class="nx">C_</span> <span class="o">=</span> <span class="nf">decompressPoint</span><span class="p">(</span><span class="nx">sig</span><span class="p">.</span><span class="nx">C_</span><span class="p">);</span>
+    <span class="kd">const</span> <span class="nx">ok</span> <span class="o">=</span> <span class="nf">verifyDleq</span><span class="p">(</span><span class="nx">batch</span><span class="p">.</span><span class="nx">blindedPoints</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span><span class="o">!</span><span class="p">,</span> <span class="nx">C_</span><span class="p">,</span> <span class="nx">sig</span><span class="p">.</span><span class="nx">dleq</span><span class="p">,</span> <span class="nx">A</span><span class="p">);</span>
+    <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nx">ok</span><span class="p">)</span> <span class="p">{</span>
+      <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Invalid NUT-12 DLEQ proof on BAT signature </span><span class="p">${</span><span class="nx">i</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="kd">const</span> <span class="nx">C</span> <span class="o">=</span> <span class="nf">unblindSignature</span><span class="p">(</span><span class="nx">C_</span><span class="p">,</span> <span class="nx">batch</span><span class="p">.</span><span class="nx">factors</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span><span class="o">!</span><span class="p">,</span> <span class="nx">A</span><span class="p">);</span>
+    <span class="nx">proofs</span><span class="p">.</span><span class="nf">push</span><span class="p">({</span>
+      <span class="na">id</span><span class="p">:</span> <span class="nx">out</span><span class="p">.</span><span class="nx">id</span><span class="p">,</span>
+      <span class="na">secret</span><span class="p">:</span> <span class="nx">batch</span><span class="p">.</span><span class="nx">secrets</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span><span class="o">!</span><span class="p">,</span>
+      <span class="na">C</span><span class="p">:</span> <span class="nf">compressPoint</span><span class="p">(</span><span class="nx">C</span><span class="p">),</span>
+      <span class="na">dleq</span><span class="p">:</span> <span class="p">{</span>
+        <span class="na">e</span><span class="p">:</span> <span class="nx">sig</span><span class="p">.</span><span class="nx">dleq</span><span class="p">.</span><span class="nx">e</span><span class="p">,</span>
+        <span class="na">s</span><span class="p">:</span> <span class="nx">sig</span><span class="p">.</span><span class="nx">dleq</span><span class="p">.</span><span class="nx">s</span><span class="p">,</span>
+        <span class="na">r</span><span class="p">:</span> <span class="nx">batch</span><span class="p">.</span><span class="nx">factors</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span><span class="o">!</span><span class="p">.</span><span class="nf">toString</span><span class="p">(</span><span class="mi">16</span><span class="p">).</span><span class="nf">padStart</span><span class="p">(</span><span class="mi">64</span><span class="p">,</span> <span class="dl">"</span><span class="s2">0</span><span class="dl">"</span><span class="p">),</span>
+      <span class="p">},</span>
+    <span class="p">});</span>
+  <span class="p">}</span>
+  <span class="k">return</span> <span class="nx">proofs</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">buildAuthHeaders</span><span class="p">(</span>
+  <span class="nx">rules</span><span class="p">:</span> <span class="p">{</span>
+    <span class="nl">clear</span><span class="p">?:</span> <span class="k">readonly</span> <span class="nx">ProtectedEndpoint</span><span class="p">[];</span>
+    <span class="nl">blind</span><span class="p">?:</span> <span class="k">readonly</span> <span class="nx">ProtectedEndpoint</span><span class="p">[];</span>
+  <span class="p">},</span>
+  <span class="nx">method</span><span class="p">:</span> <span class="kr">string</span><span class="p">,</span>
+  <span class="nx">path</span><span class="p">:</span> <span class="kr">string</span><span class="p">,</span>
+  <span class="nx">creds</span><span class="p">:</span> <span class="p">{</span> <span class="nl">cat</span><span class="p">?:</span> <span class="kr">string</span><span class="p">;</span> <span class="nl">batPool</span><span class="p">?:</span> <span class="nx">BatPool</span> <span class="p">}</span>
+<span class="p">):</span> <span class="p">{</span> <span class="nl">headers</span><span class="p">:</span> <span class="nb">Record</span><span class="o">&lt;</span><span class="kr">string</span><span class="p">,</span> <span class="kr">string</span><span class="o">&gt;</span><span class="p">;</span> <span class="nl">skipNut19Retry</span><span class="p">:</span> <span class="nx">boolean</span> <span class="p">}</span> <span class="p">{</span>
+  <span class="kd">const</span> <span class="nx">needsClear</span> <span class="o">=</span> <span class="nc">Boolean</span><span class="p">(</span>
+    <span class="nx">rules</span><span class="p">.</span><span class="nx">clear</span><span class="p">?.</span><span class="nf">some</span><span class="p">((</span><span class="nx">r</span><span class="p">)</span> <span class="o">=&gt;</span> <span class="nf">matchesProtectedEndpoint</span><span class="p">(</span><span class="nx">r</span><span class="p">,</span> <span class="nx">method</span><span class="p">,</span> <span class="nx">path</span><span class="p">))</span>
+  <span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">needsBlind</span> <span class="o">=</span> <span class="nc">Boolean</span><span class="p">(</span>
+    <span class="nx">rules</span><span class="p">.</span><span class="nx">blind</span><span class="p">?.</span><span class="nf">some</span><span class="p">((</span><span class="nx">r</span><span class="p">)</span> <span class="o">=&gt;</span> <span class="nf">matchesProtectedEndpoint</span><span class="p">(</span><span class="nx">r</span><span class="p">,</span> <span class="nx">method</span><span class="p">,</span> <span class="nx">path</span><span class="p">))</span>
+  <span class="p">);</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">needsClear</span> <span class="o">&amp;&amp;</span> <span class="nx">needsBlind</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Refusing to attach both Clear-auth and Blind-auth on one request</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="kd">const</span> <span class="na">headers</span><span class="p">:</span> <span class="nb">Record</span><span class="o">&lt;</span><span class="kr">string</span><span class="p">,</span> <span class="kr">string</span><span class="o">&gt;</span> <span class="o">=</span> <span class="p">{};</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">needsClear</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nx">creds</span><span class="p">.</span><span class="nx">cat</span><span class="p">)</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Missing Clear-auth CAT for protected route</span><span class="dl">"</span><span class="p">);</span>
+    <span class="nx">headers</span><span class="p">[</span><span class="dl">"</span><span class="s2">Clear-auth</span><span class="dl">"</span><span class="p">]</span> <span class="o">=</span> <span class="nx">creds</span><span class="p">.</span><span class="nx">cat</span><span class="p">;</span>
+  <span class="p">}</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">needsBlind</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nx">creds</span><span class="p">.</span><span class="nx">batPool</span><span class="p">)</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Missing BatPool for blind-protected route</span><span class="dl">"</span><span class="p">);</span>
+    <span class="nx">headers</span><span class="p">[</span><span class="dl">"</span><span class="s2">Blind-auth</span><span class="dl">"</span><span class="p">]</span> <span class="o">=</span> <span class="nx">creds</span><span class="p">.</span><span class="nx">batPool</span><span class="p">.</span><span class="nf">takeHeader</span><span class="p">();</span>
+  <span class="p">}</span>
+  <span class="k">return</span> <span class="p">{</span> <span class="nx">headers</span><span class="p">,</span> <span class="na">skipNut19Retry</span><span class="p">:</span> <span class="dl">"</span><span class="s2">Blind-auth</span><span class="dl">"</span> <span class="k">in</span> <span class="nx">headers</span> <span class="p">};</span> // <b class="conum">(2)</b>
+<span class="p">}</span></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<ol>
+<li>
+<p><code>finalizeBatMint</code> treats a missing <code>dleq</code> as a hard error per <code>NUT-22</code> (preventing key-pinning attacks).</p>
+</li>
+<li>
+<p>Callers never auto-retry a <code>NUT-19</code> request carrying a burned single-use <code>Blind-auth</code> token (<code>skipNut19Retry: true</code>), and should send token-bearing requests with <code>redirect: "error"</code>.</p>
+</li>
+</ol>
+</div>
+<div class="listingblock">
+<div class="title">ts-wallet-poc/src/index.ts (appended Ch 11 auth exports)</div>
+<div class="content">
+<pre class="rouge highlight"><code data-lang="typescript"><span class="k">export</span> <span class="p">{</span>
+  <span class="kd">type</span> <span class="nx">ProtectedEndpoint</span><span class="p">,</span>
+  <span class="kd">type</span> <span class="nx">AuthProof</span><span class="p">,</span>
+  <span class="kd">type</span> <span class="nx">PreparedBatBatch</span><span class="p">,</span>
+  <span class="nx">matchesProtectedEndpoint</span><span class="p">,</span>
+  <span class="nx">serializeBat</span><span class="p">,</span>
+  <span class="nx">deserializeBat</span><span class="p">,</span>
+  <span class="nx">BatPool</span><span class="p">,</span>
+  <span class="nx">prepareBatOutputs</span><span class="p">,</span>
+  <span class="nx">finalizeBatMint</span><span class="p">,</span>
+  <span class="nx">buildAuthHeaders</span><span class="p">,</span>
+<span class="p">}</span> <span class="k">from</span> <span class="dl">"</span><span class="s2">./auth.js</span><span class="dl">"</span><span class="p">;</span></code></pre>
+</div>
+</div>
+<div class="admonitionblock note">
+<table>
+<tr>
+<td class="icon">
+<div class="title">Note</div>
+</td>
+<td class="content">
+<div class="title">PoC Scope and Simplifications</div>
+<div class="ulist">
+<ul>
+<li>
+<p><strong><code>InMemorySignatory</code> (<code>src/signatory.rs</code>):</strong> Runs in-process without mTLS gRPC transport (demonstrating the zero-secret-export API boundary only).</p>
+</li>
+<li>
+<p><strong>Standalone auth modules (<code>src/auth.rs</code>):</strong> <code>mint_blind_auth</code> and <code>BlindAuthGate</code> are standalone library modules (not wired into <code>http.rs</code>); OIDC JWT validation is stubbed via <code>clear_auth_valid: Option&lt;bool&gt;</code>, <code>AuthStore</code> uses in-memory SQLite, the duplicate-<code>B_</code> guard is per-batch only, and per-user rate limits (<code>31004</code>) plus persisted crash-recovery sagas are omitted.</p>
+</li>
+</ul>
+</div>
+</td>
+</tr>
+</table>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_exercises">Exercises</h3>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p><strong>Why <code>dleq</code> stripping matters:</strong> Trace what happens if <code>serializeBat</code> includes <code>dleq</code> (<code>e</code>, <code>s</code>, <code>r</code>) in the <code>Blind-auth</code> header. Name two separate ways a Mint could link Alice&#8217;s redemption back to her <code>POST /v1/auth/blind/mint</code> login session.</p>
+</li>
+<li>
+<p><strong>Non-regex matcher defense:</strong> Suppose a malicious Mint advertises <code>{ "method": "POST", "path": "/v1/.+" }</code> in <code>protected_endpoints</code>. What does <code>matches_protected_endpoint</code> return for <code>POST /v1/swap</code>, and why does <code>NUT-21</code> forbid compiling <code>path</code> as a regular expression?</p>
+</li>
+<li>
+<p><strong>Fail-closed melt recovery:</strong> Alice melts 1,000 sats and the Mint crashes in state <code>PaymentAttempted</code>. On restart, <code>check_outgoing_payment</code> returns <code>Unknown</code>. Why must recovery leave Alice&#8217;s proofs <code>PENDING</code> rather than compensating immediately?</p>
+</li>
+<li>
+<p><strong>Pre-handler burn vs. reservation:</strong> Compare <code>BlindAuthGate::verify_request</code> (which burns <code>Y</code> before running the route handler) against a two-step <code>PENDING</code> reservation. What failure mode does each design trade away?</p>
+</li>
+</ol>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_review_questions">Review Questions</h3>
+<div class="paragraph">
+<p>Check your intuition before moving on (answers appear in <a href="/book/appd#appd_answer_key" data-book-nav="appd">Appendix D</a>).</p>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p><strong>1. Why does NUT-22 mandate NUT-12 DLEQ proofs when minting Blind Authentication Tokens (BATs), yet require wallets to strip dleq before sending a Blind-auth header?</strong></p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><a href="/book/appd#ans-ch11-q1-A" data-book-nav="appd">A. DLEQ encrypts the CAT inside the BAT during minting, and stripping dleq keeps the HTTP header length safely below 1,024 bytes.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch11-q1-B">B. DLEQ proves the Mint signed with its published key at issuance, while stripping dleq stops linking redemption back via e, s, and r.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch11-q1-C">C. DLEQ lets the Mint verify BATs without holding private key k, while stripping dleq stops an HTTP proxy from replaying the BAT elsewhere.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch11-q1-D">D. DLEQ proves the user&#8217;s OIDC access token has not expired, while stripping dleq avoids base64url failures on nested JSON objects.</a></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p><strong>2. Why do NUT-21 and NUT-22 forbid compiling Mint-supplied protected_endpoints path strings as regular expressions, and what wildcard syntax is permitted?</strong></p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><a href="/book/appd#ans-ch11-q2-A" data-book-nav="appd">A. Regexes cannot match HTTP query strings reliably, so NUT-21 permits glob wildcards (* and ?) anywhere inside a path segment.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch11-q2-B">B. Unbounded regexes risk backtracking, so NUT-21 permits only short anchored patterns under 64 characters without nested quantifiers.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch11-q2-C">C. Regex matching is case-insensitive by default, so NUT-21 permits only a leading * wildcard for matching Mint subdomains.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch11-q2-D">D. Untrusted regexes risk ReDoS CPU stalls in wallets, so only exact path matches or a single trailing * prefix are allowed.</a></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p><strong>3. In a remote mTLS Signatory deployment, why must verify_proofs live inside the Signatory boundary, and what threat does a remote Signatory NOT stop on its own?</strong></p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><a href="/book/appd#ans-ch11-q3-A" data-book-nav="appd">A. Checking C == k*Y needs private key k on secp256k1, and a compromised Mint holding its mTLS cert can still call blind_sign online.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch11-q3-B">B. Checking P2PK witnesses needs the Signatory&#8217;s clock, and a remote Signatory cannot stop offline seed theft if the Mint DB leaks.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch11-q3-C">C. Checking double-spends needs private key k, and a remote Signatory cannot produce NUT-12 DLEQ proofs across an mTLS gRPC channel.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch11-q3-D">D. Checking OIDC JWT signatures needs private key k, and a remote Signatory cannot rotate keysets without restarting the HTTP Mint.</a></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p><strong>4. A Mint crashes during a BOLT11 melt after persisting PaymentAttempted. On restart, check_outgoing_payment returns Unknown. What must startup recovery do, and why?</strong></p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><a href="/book/appd#ans-ch11-q4-A" data-book-nav="appd">A. Wait one lease interval and then compensate to UNSPENT, assuming an unconfirmed payment was never routed over Lightning.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch11-q4-B">B. Mark the inputs SPENT and the quote PAID immediately, since persisting PaymentAttempted proves the Lightning payment succeeded.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch11-q4-C">C. Fail closed and leave inputs PENDING, because refunding while an HTLC may settle risks paying the invoice and refunding ecash.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch11-q4-D">D. Delete the MeltSaga row and trigger a NUT-09 restore, because PaymentAttempted means the Lightning pay RPC was never dispatched.</a></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_looking_ahead">Looking Ahead</h3>
+<div class="paragraph">
+<p>Two compromises in this chapter stem directly from <code>secp256k1</code> BDHKE: <code>Signatory::verify_proofs</code> needs private <code>k</code>, and <code>NUT-22</code> needs <code>NUT-12</code> DLEQ proofs on issuance (stripped on use).
+In <a href="/book/ch12#ch12_v3_bls_and_transcripts" data-book-nav="ch12">[ch12_v3_bls_and_transcripts]</a>, we step into Cashu&#8217;s draft <strong>Keysets v3</strong> architecture, where <strong>BLS12-381 pairings</strong> enable public signature verification without DLEQ and canonical TLV transcripts bind every transaction—and even request-bound v3 blind-auth tokens (<code>0xF1</code>)—cleanly.</p>
+</div>
+</div>
+</div>
+</div>

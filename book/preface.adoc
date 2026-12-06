@@ -1,0 +1,16 @@
+[preface]
+== Preface
+
+Cashu is an open Chaumian ecash protocol built for Bitcoin and the Lightning Network. It enables fast, private, bearer digital cash with minimal wallet infrastructure—yet understanding how a Mint and Wallet work requires grasping both the underlying mathematics and the exact protocol rules that keep funds safe.
+
+=== How This Book Is Structured
+
+Every chapter combines three pillars:
+
+1. **Cryptographic & Protocol Intuition:** Build every mathematical primitive from scratch—finite fields, elliptic curve points (`G`, `k · G`), hash-to-curve (`Y`), blind signatures (`B_`, `C_`, `C`), DLEQ proofs, Schnorr signatures, pairings, and Taproot-style commitments—using small, checkable examples before touching production byte formats.
+2. **Minimal Proof-of-Concept Code:** Across the book, we build two stripped-down, runnable reference implementations in `code/`: a minimal **Rust Mint** (paralleling `cashubtc/cdk`) and a minimal **TypeScript Wallet** (paralleling `cashubtc/cashu-ts`). Each chapter adds one working capability until the pair can mint, swap, recover, lock, and melt real ecash.
+3. **Primary-Source Verification:** Every equation, HTTP route, error code, and edge case is grounded directly in `cashubtc/nuts`, `cashubtc/cdk`, `cashubtc/cashu-ts`, and their GitHub issue and pull-request history.
+
+=== Audience, Prerequisites, and Roadmap
+
+This book is written for curious readers and engineers alike. Conceptual readers can follow every protocol and cryptographic section—and skim the code listings—without prior Rust or TypeScript experience; developers running the `code/` milestones need Rust (`cargo`), Node.js 22+, and TypeScript (`tsc`). Chapters 1–2 cover the ecash model and coin lifecycle; Chapters 3–4 build the `secp256k1` blind-signature cryptography; Chapters 5–11 implement the deployed protocol (keysets, swaps, minting/melting, recovery, spending conditions, payment requests, and auth); and Chapters 12–14 explore draft v3 upgrades (BLS12-381 and Nutroot) and production security.

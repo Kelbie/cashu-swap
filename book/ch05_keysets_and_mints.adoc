@@ -1,0 +1,1235 @@
+[[ch05_keysets_and_mints]]
+== Keysets, Denominations, Fees, and Mint Info
+
+<<ch04_blind_signatures>> built a blind-signing and DLEQ verification engine for a single denomination key.
+In practice, a Cashu Mint usually needs to issue many denominations (`1`, `2`, `4`, `8`, and so on), support one or more currencies (`sat`, `msat`, `usd`, `eur`), optionally charge per-input fees to pay for database storage, and periodically retire old keys without freezing users' existing ecash.
+
+Cashu solves these needs with one container: the **keyset**, defined in `NUT-01` (public key exchange) and `NUT-02` (keysets and fees), while the Mint itself is described by `NUT-06` (Mint information).
+By the end of this chapter, our minimal Rust Mint will serve Version 2 (V2) keysets and `NUT-06` metadata over HTTP, and our TypeScript Wallet will synchronize, cryptographically verify, and compute exact input fees against them.
+
+=== Anatomy of a Keyset (`NUT-01` and `NUT-02`)
+
+Think of a keyset as a Mint's edition of banknotes for one currency.
+Just as a central bank prints a series of notes with distinct plates for each denomination—and can later retire that series while still honoring old notes at the counter—a Cashu Mint groups one compressed `secp256k1` signing key per denomination under a single **Keyset ID**.
+
+Here is a complete `GET /v1/keys` response containing one four-denomination keyset (with `final_expiry` set to a date in 2035):
+
+[source,json]
+----
+{
+  "keysets": [
+    {
+      "id": "015ba18a8adcd02e715a58358eb618da4a4b3791151a4bee5e968bb88406ccf76a",
+      "unit": "sat",
+      "active": true,
+      "input_fee_ppk": 100,
+      "final_expiry": 2059210353,
+      "keys": {
+        "1": "03a40f20667ed53513075dc51e715ff2046cad64eb68960632269ba7f0210e38bc",
+        "2": "03fd4ce5a16b65576145949e6f99f445f8249fee17c606b688b504a849cdc452de",
+        "4": "02648eccfa4c026960966276fa5a4cae46ce0fd432211a4f449bf84f13aa5f8303",
+        "8": "02fdfd6796bfeac490cbee12f778f867f0a2c68f6508d17c649759ea0dc3547528"
+      }
+    }
+  ]
+}
+----
+
+The first five fields are the keyset's **metadata** (returned alone inside `+{"keysets": [...]}+` by `GET /v1/keysets`), and `keys` is its denomination map (included by `GET /v1/keys` and `GET /v1/keys/{keyset_id}`):
+
+* **`id`:** A deterministic hex fingerprint derived from the keyset's public keys (and, in V2, its metadata). Every `BlindedMessage`, `BlindSignature`, and `Proof` carries this ID so both sides know which key signed it.
+* **`unit`:** The currency's *minor unit*—its smallest indivisible accounting unit. Examples include `sat` (preferred over `btc`, where `1` also means 1 satoshi), `msat` (1/1000 of a satoshi), `auth` (reserved for `NUT-22` blind authentication in <<ch11_authentication_and_ops>>), standard three-letter ISO 4217 fiat codes (`usd` counts US cents, so `amount: 100` means `$1.00`; `jpy` counts whole yen; `bhd` counts fils), and stablecoin codes such as `usdt`.
+* **`active`:** A boolean indicating whether the Mint will sign *new* outputs on this keyset. Setting `active` to `false` stops new issuance while letting holders redeem existing proofs.
+* **`input_fee_ppk`:** Optional integer fee charged per input proof in *parts per thousand* (`ppk`) of the minor unit. If omitted or `null`, it defaults to `0`.
+* **`final_expiry`:** Optional Unix timestamp (seconds since January 1, 1970 UTC) after which the Mint is no longer obliged to redeem proofs from this keyset and may discard its spent-point records. Under `NUT-02`, omitting the field or setting it to `null` means the keyset does not expire (major libraries such as `cdk` and `cashu-ts` also normalize `0` as absent, though `nutshell` hashes `0` differently—always omit or send `null` on the wire).
+* **`keys`:** A map from each decimal denomination string to its 33-byte compressed `secp256k1` public key (`02` or `03` prefix, 66 hex characters).
+
+Wallets must reject malformed keys—including truncated 64-character hex strings, 65-byte uncompressed `+04...+` keys (both explicitly pinned as invalid in `tests/01-tests.md`), and correctly formatted 66-character `02`/`03` hex strings that do not correspond to a real point on `secp256k1`.
+
+[NOTE]
+.Watch the 64th Denomination: 2^63^ Overflows `i64` and Exceeds JS Safe Integers
+====
+A signed 64-bit integer (`i64`) spends 1 of its 64 bits on a sign bit, leaving a maximum value of `2^63 - 1`.
+A full 64-key power-of-two keyset runs from `1` (`2^0`) up to `9223372036854775808` (`2^63`), which is one greater than `i64::MAX` (`tests/01-tests.md`) and far above JavaScript's `Number.MAX_SAFE_INTEGER` (`2^53 - 1`).
+Always parse and sort denominations with unsigned 64-bit integers (`u64` in Rust) or arbitrary-precision integers (`BigInt` in TypeScript).
+====
+
+=== Why Powers of Two?
+
+Recall from <<ch02_how_cashu_works>> that Cashu decomposes amounts into binary powers of two: `13 = 8 + 4 + 1` (three proofs), and `255 = 128 + 64 + 32 + 16 + 8 + 4 + 2 + 1` (eight proofs).
+Binary denominations solve two competing pressures at once:
+
+1. **Compact keysets:** Just 64 signing keys cover every possible unsigned 64-bit amount, keeping `GET /v1/keys` small enough to fetch in one HTTP response.
+2. **Large anonymity sets:** Because every proof of the same denomination uses the same Mint key `K` (<<ch04_blind_signatures>> called this `A` in `NUT-12` DLEQ notation; from here on we write `K = k · G`), fewer denominations concentrate more users into each key's crowd. If a Mint issued a key for every integer amount, a `137`-sat proof would stand out immediately.
+
+A Mint does not need to publish all 64 powers of two; an educational or low-limit Mint might publish only `1` through `524288` (`2^0` through `2^19`).
+For power-of-two keysets, wallets decompose amounts by greedily picking the largest available denominations that fit (if a Mint ever publishes an arbitrary non-binary denomination set permitted by `NUT-01`, such as `{3, 4}`, wallets need general coin-change logic instead of greedy selection).
+
+=== Deriving Keyset IDs: V1 (`00`) vs. V2 (`01`)
+
+A Keyset ID is not an arbitrary database label—it is a cryptographic fingerprint of the keyset itself.
+Under `NUT-02`, a wallet **SHOULD** recompute each keyset's ID locally from the keys it receives and reject any mismatch or *collision* (two different keysets producing the same fingerprint).
+Cashu has used two hex Keyset ID versions, identified by their leading version byte.
+
+[[fig_v1_vs_v2_keyset_id]]
+.Keyset ID V1 (00, deprecated) vs. Keyset ID V2 (01, current) and compact short IDs (s_id)
+image::images/ch05-v1-vs-v2-keyset-id.svg[Keyset ID V1 vs V2 derivation and short ID prefix,width=100%,align="center"]
+
+==== V1 (`0x00`, Deprecated): Keys Only
+
+A V1 Keyset ID is 8 bytes (16 hex characters): the version byte `00` followed by the first 7 bytes (14 hex characters) of `SHA-256` over the **raw 33-byte binary** compressed public keys, sorted numerically ascending by amount (`1, 2, 4, 8`, never lexicographical string order where `"16"` would sort before `"2"`).
+Here, the *preimage* is the exact byte input fed into the hash, `||` means concatenating bytes end-to-end, and `[0..7]` takes the first 7 bytes of the hash digest:
+
+[source,text]
+----
+preimage_v1 = raw_33_bytes(K_1) || raw_33_bytes(K_2) || ... || raw_33_bytes(K_m)
+id_v1       = "00" || hex(SHA256(preimage_v1)[0..7])
+----
+
+On ``NUT-02``'s four-key test vector (`1`, `2`, `4`, `8` from `tests/02-tests.md`), hashing those `4 × 33 = 132` raw bytes yields `00456a94ab4e1c46`.
+On the 64-key vector (`2^0` through `2^63`), hashing all `64 × 33 = 2,112` raw bytes yields `000f01df73ea149a`.
+
+V1 worked for early Cashu, but two weaknesses forced an upgrade in `NUT-02` Keyset ID V2footnote:[`cashubtc/nuts#182` (Keyset ID V2 and `final_expiry`, covering the expiry design proposed in `cashubtc/nuts#229`).]:
+
+* **Short-prefix collision risk:** Keeping only 7 bytes (56 bits) of the hash leaves a weak collision bound. By the birthday paradox, an attacker needs only about `2^28` (roughly 268 million) candidate keysets—compared to an infeasible `2^128` for a full 32-byte (256-bit) digest—to craft two different keysets with the same V1 ID and serve different keysets to different users under one ID.
+* **Uncommitted metadata:** Because V1 hashes *only* raw public keys, it does not commit to denomination labels, `unit`, `input_fee_ppk`, or `final_expiry`. A Mint could alter a V1 keyset's fee rate without changing its ID, and a wallet verifying the ID would never detect the change.
+
+==== V2 (`0x01`, Current): Keys Plus Metadata
+
+A V2 Keyset ID is 33 bytes (66 hex characters): the version byte `01` followed by the full 32-byte (64-hex-character) `SHA-256` digest of a **UTF-8 text** preimage.
+Notice the encoding switch from V1: V1 hashes raw binary pubkeys, whereas V2 hashes readable UTF-8 text built in exact order (`NUT-02`):
+
+1. Sort all `(amount, pubkey)` entries by numeric amount ascending.
+2. Format each entry as `{amount}:{lowercase_pubkey_hex}` and join with `,`.
+3. Append `|unit:{lowercase_unit}` (lowercased so capitalization differences never invalidate an ID).
+4. If `input_fee_ppk` is non-zero, append `|input_fee_ppk:{n}`. If `input_fee_ppk` is `0`, `null`, or omitted, **leave this segment out**.
+5. If `final_expiry` is specified and non-zero, append `|final_expiry:{n}`. If omitted, `null`, or `0`, leave it out (matching the `NUT-02` reference code, `cdk`, and `cashu-ts`).
+6. Compute `SHA-256` of the UTF-8 bytes, hex-encode all 32 bytes in lowercase, and prepend `01`.
+
+For the same four keys (`1, 2, 4, 8`) with `unit = "sat"`, `input_fee_ppk = 100`, and `final_expiry = 2059210353`, the preimage (pubkeys shortened) is:
+
+[source,text]
+----
+1:03a4...bc,2:03fd...de,4:0264...03,8:02fd...28|unit:sat|input_fee_ppk:100|final_expiry:2059210353
+----
+
+Hashing that 326-byte UTF-8 string produces the official `tests/02-tests.md` V2 Vector 1:
+
+[source,text]
+----
+015ba18a8adcd02e715a58358eb618da4a4b3791151a4bee5e968bb88406ccf76a
+----
+
+To pin the omission rules, `tests/02-tests.md` includes two 64-key vectors with identical keys and `input_fee_ppk = 0`: Vector 2 sets `final_expiry = 2059210353` (`+01ab6aa4...764f+`), while Vector 3 omits `final_expiry` (`+012fbb01...08f8+`).
+
+[cols="2,3,4", options="header"]
+|===
+| Property | Keyset ID V1 (0x00, deprecated) | Keyset ID V2 (0x01, current)
+
+| Total length
+| 8 bytes (16 hex chars)
+| 33 bytes (66 hex chars)
+
+| Preimage format
+| Raw 33-byte binary pubkeys concatenated in ascending amount order
+| UTF-8 text: `+amt:hex,...\|unit:...[\|input_fee_ppk:...][\|final_expiry:...]+`
+
+| Hash digest kept
+| First 7 bytes of `SHA-256` (56 bits)
+| Full 32 bytes of `SHA-256` (256 bits)
+
+| Commits to amounts, unit, fee, expiry?
+| No (only raw pubkeys)
+| Yes (amounts, lowercased `unit`, and non-zero fee and expiry)
+
+| Compact form in tokens
+| Full 8-byte ID
+| Optional 8-byte short ID (`s_id`, first 16 hex chars)
+|===
+
+==== Short Keyset IDs (`s_id`) and Future Curve Versions
+
+Because 33-byte IDs add overhead to compact offline tokens, `NUT-00` defines a **short keyset ID** (`s_id`) consisting of the first 8 bytes (16 hex characters, such as `015ba18a8adcd02e`).
+The Mint itself is unaware of `s_id` on standard endpoints—all Mint HTTP requests use the full keyset ID.
+When a wallet receives a token carrying a short ID, it must resolve `s_id` against the Mint's known keysets and **must fail parsing if two keysets share the same prefix**footnote:[`cashubtc/cashu-ts#1134` (`getDecodedTokenBinary` leaving 16-character short keyset IDs unresolved).].
+
+Prefixing every ID with a version byte also future-proofs the protocol: implementations such as `cashu-ts` already reserve version byte `0x02` for experimental `BLS12-381` (an alternative elliptic curve used in Cashu's experimental v3 protocol), covered in <<ch12_v3_bls_and_transcripts>> and <<ch13_v3_nutroot_and_blinding>>, without disturbing `0x00` or `0x01` keysets.
+
+=== Input Fees (`input_fee_ppk`) and Exact Integer Arithmetic
+
+Every time a user spends a proof, the Mint must record it as spent for as long as the keyset can be redeemed.
+In practice, Mints index spent proofs by their curve point `Y = hash_to_curve(x)` rather than raw `x`, so wallets can later check spent status without exposing the secret `x` (<<ch06_tokens_and_swaps>>).
+Database growth therefore scales with the **number of input proofs**, not their total value: spending one `1,024`-sat proof adds one database row, whereas spending `1,024` one-sat proofs adds `1,024` rows.
+
+That is why `NUT-02` charges fees **per input proof** rather than as a percentage of amountfootnote:[`cashubtc/nuts#126` (introducing `input_fee_ppk` and rejecting percentage-only melt fees that could be bypassed with many 1-sat proofs).].
+With `input_fee_ppk` measured in parts per thousand, `100 ppk` equals `0.1` sat per input proof and `1000 ppk` equals `1` sat per input proof.
+
+To compute the fee for a set of input proofs, look up each proof's own keyset fee rate by `proof.id`, sum those rates, and round up **once** using exact integer division (`//` discards the remainder):
+
+[source,text]
+----
+fees = (sum(input_fee_ppk) + 999) // 1000
+----
+
+Adding `999` before integer division is standard *integer ceiling division*: any partial thousand—even `1 ppk`—gets nudged up to the next whole unit, while an exact multiple like `1000` becomes `1999` and stays at `1`.
+`NUT-02` marks floating-point `ceil(sum / 1000)` as "not recommended": summing per-proof decimal fractions such as `0.1` in binary floating point can drift just above a whole number so `ceil` adds an extra sat, and IEEE 754 doubles lose exact integer precision above `2^53`.
+
+Check the arithmetic on four concrete cases:
+
+* **3 proofs at `100 ppk`:** `(300 + 999) // 1000 = 1299 // 1000 = 1 sat`.
+* **5 proofs at `200 ppk`:** `(1000 + 999) // 1000 = 1999 // 1000 = 1 sat`.
+* **6 proofs at `200 ppk`:** `(1200 + 999) // 1000 = 2199 // 1000 = 2 sat`.
+* **Mixed keysets (2 proofs at `100 ppk` + 1 proof at `250 ppk`):** Sum first (`200 + 250 = 450 ppk`), then round up once: `(450 + 999) // 1000 = 1 sat`. Rounding each proof separately would wrongly charge `3` sats.
+
+In every swap, the Mint enforces the exact balance equation:
+
+[source,text]
+----
+sum(inputs) - fees == sum(outputs)
+----
+
+[WARNING]
+.The Coin-Selection Threshold Trap
+====
+When a wallet selects proofs to pay an amount *plus* input fees, adding one extra proof to cover a 1-sat fee can push `sum(input_fee_ppk)` past the next `1000`-ppk multiple and raise the required fee by another sat—for example, at `200 ppk`, 5 proofs cost `1` sat, but adding a 6th proof pushes the fee to `2` sats.
+Real wallets hit this exact off-by-one bug in productionfootnote:[`cashubtc/cashu-ts#310` (under-selecting proofs when fees cross a threshold) and `cashubtc/cdk#2772` (melt swap underestimating its own input fee).].
+After adding each candidate proof, recompute `fee(selected)`; stop only when `+sum(selected) >= target + fee(selected)+`.
+====
+
+=== Key Rotation, Lifecycle, and Wallet Synchronization
+
+Mints rotate keys periodically to limit the lifetime of online signing keys, change `input_fee_ppk`, or migrate from V1 to V2 keysets.
+Rotation follows a three-stage lifecycle:
+
+[[fig_keyset_lifecycle]]
+.Keyset lifecycle from active issuance through rotation, drain, and optional final expiry
+image::images/ch05-keyset-lifecycle.svg[Keyset lifecycle from active to inactive to expired,width=100%,align="center"]
+
+Four operational rules keep rotation safe for users:
+
+1. **Always keep at least one active keyset:** `NUT-02` requires a Mint to have at least one active keyset. A Mint may also run multiple active keysets simultaneously (for different units or fee tiers). As a wallet convention, `cashu-ts` selects active keysets by highest ID version first, then lowest `input_fee_ppk`, then latest `final_expiry` (preferring no expiry over a finite one); our PoC uses a simplified fee-first policy with the same expiry tie-break.
+2. **Drain inactive keysets gracefully:** Wallets must only request new outputs on active keysets and should prioritize spending or swapping inactive proofs.
+3. **Honor accepted in-flight outputs:** Once a Mint validates and accepts an output-bearing request—recording its inputs as `PENDING`/`SPENT` or incrementing `amount_issued` on the mint quote—those outputs stay bound to that keyset, even if the operator flips `active` to `false` before signing completesfootnote:[`cashubtc/cdk#2447` (change outputs rejected when a keyset rotates mid-melt).].
+4. **Filter expired keysets on both sides:** Mints should reject past-dated `final_expiry` values on rotation and reject expired keysets during verification (error code `12003`), while wallets should exclude expired keysets from coin selectionfootnote:[`cashubtc/cdk#1945` (past `final_expiry` accepted on rotation) and `cashubtc/cdk#2755` (proof selection picking expired keysets).].
+
+==== The Three Key Endpoints and Wallet Sync Flow
+
+`NUT-01` and `NUT-02` split key discovery across three HTTP routes so wallets can poll cheaply without re-downloading every keyset's full key map:
+
+* **`GET /v1/keys` (`NUT-01`):** Returns **only active** keysets, including their full `keys` maps.
+* **`GET /v1/keysets` (`NUT-02`):** Returns **all** keysets (active *and* inactive) with metadata only—no `keys` field.
+* **`GET /v1/keys/{keyset_id}` (`NUT-02`):** Returns the full `keys` map for one specific active or inactive keyset (by full ID; unknown IDs return error code `12001`).
+
+[[fig_wallet_sync]]
+.Wallet discovery and KeyChain synchronization sequence across NUT-06, NUT-02, and NUT-01
+image::images/ch05-wallet-sync-flow.svg[Wallet discovery and KeyChain sync sequence,width=100%,align="center"]
+
+Local verification protects ``V2``'s metadata commitment across polls: while `active` is outside the commitment and may legitimately flip between `true` and `false`, any change to the normalized `unit`, `input_fee_ppk`, or `final_expiry` under a known V2 ID is tampering and must be rejected (for deprecated V1 keysets, metadata is uncommitted, so wallets should warn the user or refuse unexpected fee jumps).
+Rejecting duplicate IDs (after canonicalizing hex case) prevents a Mint from advertising two conflicting rows under one ID, and staging all updates before publishing ensures a failed fetch or verification never leaves the wallet with half-updated state or "ghost" active keysetsfootnote:[`cashubtc/cdk#2702` (ghost keyset staying cached as active and failing with error `12001`).].
+
+=== Mint Information and Capabilities (`NUT-06`: `GET /v1/info`)
+
+Before a wallet interacts with an unfamiliar Mint, it calls `GET /v1/info` (`NUT-06`) to learn who runs the Mint, what limits it enforces, and which optional NUTs it supports.
+Here is an illustrative response from our PoC Mint at this stage of the book:
+
+[source,json]
+----
+{
+  "name": "mastering-cashu-mint",
+  "pubkey": "0377c366f4fd1e0bd2e72dd0536677d594c0b137628bf8bc68be5a8a3d77143db9",
+  "version": "mastering-cashu/0.1.0",
+  "description": "Minimal educational Cashu Mint from Mastering Cashu",
+  "motd": "Educational PoC Mint — do not store real value.",
+  "time": 1725304480,
+  "max_array_length": 1000,
+  "nuts": {
+    "4": { "methods": [], "disabled": true },
+    "5": { "methods": [], "disabled": true },
+    "7": { "supported": false },
+    "12": { "supported": false }
+  }
+}
+----
+
+Every top-level field is optional in `NUT-06` (though in practice `cdk` and `cashu-ts` both require `nuts` when parsing `/v1/info`, while `nutshell` defaults a missing `nuts` field to `None`—always include `"nuts": {}` even on a minimal Mint). Five fields deserve special care:
+
+* **`pubkey`:** A static `secp256k1` public key acting as the Mint's durable identity anchor. Once a wallet already trusts a Mint's `pubkey`, it can recognize that operator across URL or Tor `.onion` migrations. An unsigned `/v1/info` response alone does not authenticate a new endpoint, however, because anyone can copy another Mint's `pubkey` into a fake `/v1/info` response without proving they hold the matching private keyfootnote:[`cashubtc/nuts#238` (Mint identification via `NUT-06` `pubkey`) and `cashubtc/nuts#414` (open proposal to sign `MintInfo`).].
+* **`motd` (Message of the Day):** Operator announcements (such as scheduled maintenance or keyset sunset notices) that wallets display to the user.
+* **`time`:** The Mint's current Unix timestamp in seconds. Wallets should compare this against their local clock when using time-locked spending conditions (<<ch09_spending_conditions>>), because a skewed or cached Mint clock can open or close locktime paths unexpectedlyfootnote:[`cashubtc/nuts#297` (handling skewed Mint clocks in `MintInfo.time`).].
+* **`max_array_length`:** The maximum number of elements the Mint accepts in any request array (`inputs`, `outputs`, or spent-point lists `Ys`). Wallets should stay within this bound (splitting large swaps into independent batches is possible, though each batch rounds fees separately and loses single-swap atomicity).
+* **`nuts`:** The capability map. `NUT-04` (minting) and `NUT-05` (melting) advertise supported payment `methods` (such as `bolt11` Lightning Network invoices), currency ``unit``s, amount bounds, and a `disabled` kill switch; boolean NUTs such as `7` (token state check) and `12` (DLEQ proofs) declare `{"supported": true}` or `false`.
+
+
+=== Contributor Map: Where Keysets and Mint Info Live
+
+Use this map to jump directly to the production implementations of `NUT-01`, `NUT-02`, and `NUT-06`:
+
+[cols="2,3,3,3", options="header"]
+|===
+| Component | cdk (Rust) | cashu-ts (TypeScript) | nutshell (Python)
+
+| V1 / V2 ID derivation & `s_id`
+| `crates/cashu/src/` +
+`nuts/nut02.rs` (`Id::v1_from_keys`, `Id::v2_from_data`, `ShortKeysetId`)
+| `src/utils/core.ts` (`deriveKeysetId`, `mapShortKeysetIds`)
+| `cashu/core/crypto/` +
+`keys.py` (`derive_keyset_id`, `derive_keyset_id_v2`)
+
+| Keyset models & wallet cache
+| `crates/cdk/src/` +
+`wallet/keysets.rs`, +
+`wallet/` +
+`mint_metadata_cache.rs`
+| `src/wallet/` +
+`Keyset.ts`, +
+`src/wallet/` +
+`KeyChain.ts`
+| `cashu/core/base.py`, +
+`cashu/wallet/` +
+`keyset_manager.py`
+
+| Fee calculation
+| `crates/cdk/src/` +
+`fees.rs` (`calculate_fee`)
+| `src/wallet/Wallet.ts` (`getFeesForProofs`)
+| `cashu/mint/` +
+`verification.py`, +
+`cashu/wallet/` +
+`transactions.py`
+
+| Mint HTTP routes (`/v1/info`, `/v1/keys*`)
+| `crates/cdk-axum/src/` +
+`router_handlers.rs`
+| `src/mint/Mint.ts` (HTTP client)
+| `cashu/mint/router.py`
+
+| `NUT-06` `MintInfo` types
+| `crates/cashu/src/` +
+`nuts/nut06.rs`
+| `src/model/` +
+`MintInfo.ts`, +
+`src/model/types/` +
+`NUT06.ts`
+| `cashu/core/models/` +
+`info.py`, +
+`cashu/core/` +
+`mint_info.py`
+|===
+
+=== Minimal Proof-of-Concept: Discovery, Key Exchange, and Fees
+
+We now extend both PoCs with this chapter's milestone: Mint discovery (`GET /v1/info`), keyset exchange (`GET /v1/keys`, `GET /v1/keysets`, `GET /v1/keys/{keyset_id}`), V1/V2 ID verification, short-ID resolution, and exact integer fee calculation.
+Our Mint's `/v1/info` accurately reports `NUT-04`/`05` disabled and `NUT-07`/`12` unsupported over HTTP until we wire up the first client-facing signing and state-check routes in <<ch06_tokens_and_swaps>> and <<ch07_minting_and_melting>>.
+
+==== Rust Mint: `src/keyset.rs`, `src/lib.rs`, and `src/http.rs`
+
+`src/keyset.rs` implements real `secp256k1` denomination key generation, `NUT-02` V1 and V2 ID derivation, checked `u128` ceiling fee arithmetic, and deterministic `NUT-01`/`NUT-02` JSON serialization.
+Notice that storing keys in a `BTreeMap<u64, PublicKey>` guarantees ascending numeric order automatically, including the 64th denomination `2^63` (`9223372036854775808`).
+
+[source,rust,file="rust-mint-poc/src/keyset.rs"]
+----
+use std::collections::BTreeMap;
+
+use secp256k1::{PublicKey, Secp256k1, SecretKey};
+use sha2::{Digest, Sha256};
+
+use crate::http::json_escape;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeysetError {
+    UnknownKeyset(String),
+    FeeOverflow,
+}
+
+/// Derive a deprecated NUT-02 V1 keyset ID (`00` + first 7 bytes of SHA-256
+/// over concatenated raw 33-byte compressed public keys in ascending amount order).
+pub fn derive_keyset_id_v1(keys: &BTreeMap<u64, PublicKey>) -> String {
+    let mut hasher = Sha256::new();
+    for pubkey in keys.values() {
+        hasher.update(pubkey.serialize());
+    }
+    let digest = hasher.finalize();
+    format!("00{}", hex::encode(&digest[..7]))
+}
+
+/// Derive a NUT-02 V2 keyset ID (`01` + full 32-byte SHA-256 over the UTF-8
+/// metadata preimage). Omits `input_fee_ppk` when 0 and `final_expiry` when None/0.
+pub fn derive_keyset_id_v2(
+    keys: &BTreeMap<u64, PublicKey>,
+    unit: &str,
+    input_fee_ppk: u64,
+    final_expiry: Option<u64>,
+) -> String {
+    let mut preimage = String::new();
+    for (idx, (amount, pubkey)) in keys.iter().enumerate() {
+        if idx > 0 {
+            preimage.push(',');
+        }
+        preimage.push_str(&amount.to_string());
+        preimage.push(':');
+        preimage.push_str(&hex::encode(pubkey.serialize()));
+    }
+    preimage.push_str("|unit:");
+    preimage.push_str(&unit.to_ascii_lowercase());
+    if input_fee_ppk > 0 {
+        preimage.push_str("|input_fee_ppk:");
+        preimage.push_str(&input_fee_ppk.to_string());
+    }
+    if let Some(expiry) = final_expiry.filter(|&e| e > 0) {
+        preimage.push_str("|final_expiry:");
+        preimage.push_str(&expiry.to_string());
+    }
+    let digest = Sha256::digest(preimage.as_bytes());
+    format!("01{}", hex::encode(digest))
+}
+
+/// Exact integer input fee formula from NUT-02: `(sum(input_fee_ppk) + 999) / 1000`.
+/// Accumulates in `u128` so valid `u64` rates never overflow.
+pub fn calculate_input_fee(
+    input_keyset_ids: &[&str],
+    fee_lookup: &BTreeMap<String, u64>,
+) -> Result<u64, KeysetError> {
+    let mut sum_ppk: u128 = 0;
+    for &id in input_keyset_ids {
+        let ppk = fee_lookup
+            .get(id)
+            .copied()
+            .ok_or_else(|| KeysetError::UnknownKeyset(id.to_string()))?;
+        sum_ppk = sum_ppk
+            .checked_add(u128::from(ppk))
+            .ok_or(KeysetError::FeeOverflow)?;
+    }
+    if sum_ppk == 0 {
+        return Ok(0);
+    }
+    let fee = sum_ppk
+        .checked_add(999)
+        .map(|v| v / 1000)
+        .ok_or(KeysetError::FeeOverflow)?;
+    u64::try_from(fee).map_err(|_| KeysetError::FeeOverflow)
+}
+
+/// A Mint keyset holding private signing keys and derived compressed public keys.
+#[derive(Debug, Clone)]
+pub struct MintKeyset {
+    pub id: String,
+    pub unit: String,
+    pub active: bool,
+    pub input_fee_ppk: u64,
+    pub final_expiry: Option<u64>,
+    pub private_keys: BTreeMap<u64, SecretKey>,
+    pub public_keys: BTreeMap<u64, PublicKey>,
+}
+
+impl MintKeyset {
+    /// Deterministically derive a power-of-two keyset (`2^0..2^(max_order-1)`)
+    /// from a seed slice and compute its canonical V2 keyset ID.
+    pub fn generate(
+        seed: &[u8],
+        unit: &str,
+        max_order: u32,
+        input_fee_ppk: u64,
+        final_expiry: Option<u64>,
+    ) -> Self {
+        assert!((1..=64).contains(&max_order), "max_order must be in 1..=64");
+        let secp = Secp256k1::new();
+        let unit_lc = unit.to_ascii_lowercase();
+        let norm_expiry = final_expiry.filter(|&e| e > 0);
+        let mut private_keys = BTreeMap::new();
+        let mut public_keys = BTreeMap::new();
+
+        for bit in 0..max_order {
+            let amount = 1u64 << bit;
+            let mut ctr: u32 = 0;
+            let sk = loop {
+                let mut h = Sha256::new();
+                h.update(seed);
+                h.update(b"|");
+                h.update(unit_lc.as_bytes());
+                h.update(b"|");
+                h.update(amount.to_be_bytes());
+                h.update(ctr.to_be_bytes());
+                let digest = h.finalize();
+                if let Ok(key) = SecretKey::from_slice(&digest) {
+                    break key;
+                }
+                ctr = ctr.checked_add(1).expect("key derivation counter overflow");
+            };
+            let pk = PublicKey::from_secret_key(&secp, &sk);
+            private_keys.insert(amount, sk);
+            public_keys.insert(amount, pk);
+        }
+
+        let id = derive_keyset_id_v2(&public_keys, &unit_lc, input_fee_ppk, norm_expiry);
+        Self {
+            id,
+            unit: unit_lc,
+            active: true,
+            input_fee_ppk,
+            final_expiry: norm_expiry,
+            private_keys,
+            public_keys,
+        }
+    }
+
+    pub fn is_expired(&self, now_unix: u64) -> bool {
+        self.final_expiry.map(|exp| exp > 0 && now_unix >= exp).unwrap_or(false)
+    }
+
+    /// Serialize metadata only (for `GET /v1/keysets`).
+    pub fn to_info_json(&self) -> String {
+        let mut out = format!(
+            r#"{{"id":"{}","unit":"{}","active":{},"input_fee_ppk":{}"#,
+            json_escape(&self.id),
+            json_escape(&self.unit),
+            self.active,
+            self.input_fee_ppk,
+        );
+        if let Some(exp) = self.final_expiry.filter(|&e| e > 0) {
+            out.push_str(&format!(r#","final_expiry":{}"#, exp));
+        }
+        out.push('}');
+        out
+    }
+
+    /// Serialize metadata + full compressed pubkey map (for `GET /v1/keys` and `/v1/keys/{id}`).
+    pub fn to_keys_json(&self) -> String {
+        let mut out = format!(
+            r#"{{"id":"{}","unit":"{}","active":{},"input_fee_ppk":{}"#,
+            json_escape(&self.id),
+            json_escape(&self.unit),
+            self.active,
+            self.input_fee_ppk,
+        );
+        if let Some(exp) = self.final_expiry.filter(|&e| e > 0) {
+            out.push_str(&format!(r#","final_expiry":{}"#, exp));
+        }
+        out.push_str(r#","keys":{"#);
+        for (idx, (amount, pk)) in self.public_keys.iter().enumerate() {
+            if idx > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(r#""{}":"{}""#, amount, hex::encode(pk.serialize())));
+        }
+        out.push_str("}}");
+        out
+    }
+}
+----
+
+Next we register `keyset` in `src/lib.rs` and enrich `MintConfig` with `NUT-06` metadata and an initial active `sat` V2 keyset (keeping `MintConfig::default()` backwards-compatible with Chapter 01's `main.rs` and smoke tests):
+
+[source,rust,file="rust-mint-poc/src/lib.rs"]
+----
+pub mod curve;
+pub mod dhke;
+pub mod http;
+pub mod keyset;
+pub mod model;
+
+use keyset::MintKeyset;
+use secp256k1::{PublicKey, Secp256k1, SecretKey};
+use sha2::{Digest, Sha256};
+
+/// Configuration and live keyset set for this minimal Mint instance.
+#[derive(Debug, Clone)]
+pub struct MintConfig {
+    pub name: String,
+    pub pubkey: String,
+    pub version: String,
+    pub description: String,
+    pub motd: Option<String>,
+    pub max_array_length: usize,
+    pub keysets: Vec<MintKeyset>,
+}
+
+fn derive_identity_pubkey(seed: &[u8]) -> String {
+    let secp = Secp256k1::new();
+    let digest = Sha256::digest([seed, b"|mint-identity"].concat());
+    let sk = SecretKey::from_slice(&digest).expect("valid identity scalar");
+    hex::encode(PublicKey::from_secret_key(&secp, &sk).serialize())
+}
+
+impl Default for MintConfig {
+    fn default() -> Self {
+        let seed = b"mastering-cashu-poc-seed-v1";
+        let default_sat = MintKeyset::generate(seed, "sat", 20, 0, None);
+        // Derive the durable NUT-06 identity key independently of rotating keysets.
+        let pubkey = derive_identity_pubkey(seed);
+        Self {
+            name: "mastering-cashu-mint".to_string(),
+            pubkey,
+            version: format!("mastering-cashu/{}", env!("CARGO_PKG_VERSION")),
+            description: "Minimal educational Cashu Mint from Mastering Cashu".to_string(),
+            motd: Some("Educational PoC Mint — do not store real value.".to_string()),
+            max_array_length: 1000,
+            keysets: vec![default_sat],
+        }
+    }
+}
+----
+
+Finally, we upgrade `src/http.rs` so the transport-agnostic `handle_request` router serves `GET /v1/info` (`NUT-06`), `GET /v1/keys` (`NUT-01`, active keysets only), `GET /v1/keysets` (`NUT-02`, all keysets metadata), and `GET /v1/keys/{keyset_id}` (`NUT-02`, full ID lookup, returning `NUT-00` error code `12001` when unknown):
+
+[source,rust,file="rust-mint-poc/src/http.rs"]
+----
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::MintConfig;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpResponse {
+    pub status_code: u16,
+    pub reason: &'static str,
+    pub body: String,
+}
+
+impl HttpResponse {
+    pub fn ok_json(body: String) -> Self {
+        Self { status_code: 200, reason: "OK", body }
+    }
+
+    pub fn nut00_error(
+        status_code: u16,
+        reason: &'static str,
+        code: u32,
+        detail: &str,
+    ) -> Self {
+        let body = format!(
+            r#"{{"detail":"{}","code":{}}}"#,
+            json_escape(detail),
+            code
+        );
+        Self { status_code, reason, body }
+    }
+
+    pub fn to_wire_bytes(&self) -> Vec<u8> {
+        format!(
+            concat!(
+                "HTTP/1.1 {} {}\r\n",
+                "Content-Type: application/json\r\n",
+                "Access-Control-Allow-Origin: *\r\n",
+                "Content-Length: {}\r\n",
+                "Connection: close\r\n\r\n{}"
+            ),
+            self.status_code, self.reason, self.body.len(), self.body
+        )
+        .into_bytes()
+    }
+}
+
+pub fn json_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '"' => out.push_str(r#"\""#),
+            '\\' => out.push_str(r#"\\"#),
+            '\n' => out.push_str(r#"\n"#),
+            '\r' => out.push_str(r#"\r"#),
+            '\t' => out.push_str(r#"\t"#),
+            c if c.is_control() => {
+                out.push_str(&format!(r#"\u{:04x}"#, c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn render_mint_info(config: &MintConfig) -> String {
+    let motd_field = match &config.motd {
+        Some(m) => format!(r#","motd":"{}""#, json_escape(m)),
+        None => String::new(),
+    };
+    format!(
+        concat!(
+            r#"{{"name":"{}","pubkey":"{}","version":"{}","#,
+            r#""description":"{}"{},"time":{},"max_array_length":{},"#,
+            r#""nuts":{{"4":{{"methods":[],"disabled":true}},"#,
+            r#""5":{{"methods":[],"disabled":true}},"#,
+            r#""7":{{"supported":false}},"12":{{"supported":false}}}}}}"#
+        ),
+        json_escape(&config.name),
+        json_escape(&config.pubkey),
+        json_escape(&config.version),
+        json_escape(&config.description),
+        motd_field,
+        unix_now(),
+        config.max_array_length,
+    )
+}
+
+/// Transport-agnostic HTTP router for the minimal Mint.
+pub fn handle_request(
+    config: &MintConfig,
+    method: &str,
+    path: &str,
+    _body: &[u8],
+) -> HttpResponse {
+    let clean_path = path.split('?').next().unwrap_or(path);
+    match (method, clean_path) {
+        ("GET", "/health") => HttpResponse::ok_json(format!(
+            r#"{{"status":"ok","name":"{}","version":"{}"}}"#,
+            json_escape(&config.name),
+            json_escape(&config.version),
+        )),
+        ("GET", "/v1/info") => HttpResponse::ok_json(render_mint_info(config)),
+        ("GET", "/v1/keys") => {
+            let now = unix_now();
+            let items: Vec<String> = config
+                .keysets
+                .iter()
+                .filter(|k| k.active && !k.is_expired(now))
+                .map(|k| k.to_keys_json())
+                .collect();
+            HttpResponse::ok_json(format!(r#"{{"keysets":[{}]}}"#, items.join(",")))
+        }
+        ("GET", "/v1/keysets") => {
+            let items: Vec<String> = config
+                .keysets
+                .iter()
+                .map(|k| k.to_info_json())
+                .collect();
+            HttpResponse::ok_json(format!(r#"{{"keysets":[{}]}}"#, items.join(",")))
+        }
+        ("GET", p) if p.starts_with("/v1/keys/") => {
+            let requested_id = &p["/v1/keys/".len()..];
+            if requested_id.is_empty() || requested_id.contains('/') {
+                return HttpResponse::nut00_error(
+                    400,
+                    "Bad Request",
+                    12001,
+                    "keyset not found",
+                );
+            }
+            match config
+                .keysets
+                .iter()
+                .find(|k| k.id.eq_ignore_ascii_case(requested_id))
+            {
+                Some(ks) => HttpResponse::ok_json(format!(
+                    r#"{{"keysets":[{}]}}"#,
+                    ks.to_keys_json()
+                )),
+                None => HttpResponse::nut00_error(
+                    400,
+                    "Bad Request",
+                    12001,
+                    "keyset not found",
+                ),
+            }
+        }
+        _ => HttpResponse::nut00_error(404, "Not Found", 10000, "route not found"),
+    }
+}
+----
+
+==== TypeScript Wallet: `src/keyset.ts`, `src/mint.ts`, and `src/index.ts`
+
+On the wallet side, `src/keyset.ts` stays 100% zero-dependency and browser-compatible by reusing `sha256`, `bytesToHex`, and `decompressPoint` directly from Chapter 03's `src/curve.ts` (note that our Rust Mint also emits `Access-Control-Allow-Origin: *` so browser clients can query it across origins).
+We build `src/keyset.ts` in three parts: wire types and strict SEC1 validation, ID derivation and exact integer fees, and the atomic `KeyChain` cache.
+
+First, we define the `NUT-01`, `NUT-02`, and `NUT-06` wire types and validate every denomination key as a strict 33-byte compressed `secp256k1` point (`02`/`03` prefix, 66 hex characters, on-curve), parsing denominations with `BigInt` so `2^63` sorts accurately:
+
+[source,typescript,file="ts-wallet-poc/src/keyset.ts"]
+----
+import { bytesToHex, decompressPoint, sha256 } from "./curve.js";
+
+export type KeysetKeys = Record<string, string>;
+
+export interface MintKeysetInfo {
+  id: string;
+  unit: string;
+  active: boolean;
+  input_fee_ppk?: number | null;
+  final_expiry?: number | null;
+}
+
+export interface MintKeysetResponse extends MintKeysetInfo {
+  keys: KeysetKeys;
+}
+
+export interface GetKeysResponse {
+  keysets: MintKeysetResponse[];
+}
+
+export interface GetKeysetsResponse {
+  keysets: MintKeysetInfo[];
+}
+
+export interface MintInfo {
+  name?: string;
+  pubkey?: string;
+  version?: string;
+  description?: string;
+  description_long?: string;
+  contact?: Array<{ method: string; info: string }>;
+  motd?: string;
+  icon_url?: string;
+  urls?: string[];
+  time?: number;
+  tos_url?: string;
+  max_array_length?: number;
+  nuts?: Record<string, unknown>;
+}
+
+export interface KeysetClientLike {
+  readonly mintUrl?: string;
+  getKeysets(): Promise<GetKeysetsResponse>;
+  getKeysById(keysetId: string): Promise<GetKeysResponse>;
+}
+
+const TEXT_ENCODER = new TextEncoder();
+
+function hexToBytes(hex: string): Uint8Array {
+  if (hex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(hex)) {
+    throw new Error(`Invalid hex string: ${hex}`);
+  }
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function validateCompressedPubkeyHex(hex: string): Uint8Array {
+  if (!/^(02|03)[0-9a-fA-F]{64}$/.test(hex)) {
+    throw new Error(`Expected 33-byte compressed SEC1 pubkey hex, got: ${hex}`);
+  }
+  // Verify the point actually lies on secp256k1 (rejects invalid x >= p or off-curve x).
+  decompressPoint(hex.toLowerCase());
+  return hexToBytes(hex);
+}
+
+function sortedValidatedEntries(
+  keys: KeysetKeys
+): Array<[bigint, string, Uint8Array]> {
+  const entries = Object.entries(keys);
+  if (entries.length === 0) {
+    throw new Error("Keyset must contain at least one denomination key");
+  }
+  const seenAmounts = new Set<bigint>();
+  const parsed: Array<[bigint, string, Uint8Array]> = [];
+  for (const [amountStr, pubkeyHex] of entries) {
+    if (!/^[1-9][0-9]*$/.test(amountStr)) {
+      throw new Error(`Invalid denomination amount string: ${amountStr}`);
+    }
+    const amount = BigInt(amountStr);
+    if (seenAmounts.has(amount)) {
+      throw new Error(`Duplicate denomination amount: ${amountStr}`);
+    }
+    seenAmounts.add(amount);
+    const rawBytes = validateCompressedPubkeyHex(pubkeyHex);
+    parsed.push([amount, pubkeyHex.toLowerCase(), rawBytes]);
+  }
+  parsed.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  return parsed;
+}
+
+function normalizeFee(fee?: number | null): number {
+  if (fee === undefined || fee === null) return 0;
+  if (!Number.isSafeInteger(fee) || fee < 0) {
+    throw new Error(`Invalid input_fee_ppk: ${fee}`);
+  }
+  return fee;
+}
+
+function normalizeExpiry(expiry?: number | null): number | null {
+  if (expiry === undefined || expiry === null || expiry === 0) return null;
+  if (!Number.isSafeInteger(expiry) || expiry < 0) {
+    throw new Error(`Invalid final_expiry: ${expiry}`);
+  }
+  return expiry;
+}
+----
+
+Next, we append V1 (`00`) and V2 (`01`) keyset ID derivation, local verification, unambiguous short-ID (`s_id`) resolution, and exact `BigInt` ceiling fee arithmetic:
+
+[source,typescript,file="ts-wallet-poc/src/keyset.ts",mode="append"]
+----
+/** Derive a deprecated NUT-02 V1 keyset ID (`00` + first 7 bytes of SHA-256). */
+export function deriveKeysetIdV1(keys: KeysetKeys): string {
+  const sorted = sortedValidatedEntries(keys);
+  const preimage = new Uint8Array(sorted.length * 33);
+  for (let i = 0; i < sorted.length; i++) {
+    const entry = sorted[i];
+    if (entry !== undefined) {
+      preimage.set(entry[2], i * 33);
+    }
+  }
+  const digest = sha256(preimage);
+  return "00" + bytesToHex(digest.slice(0, 7));
+}
+
+/** Derive a NUT-02 V2 keyset ID (`01` + full 32-byte SHA-256 over UTF-8 metadata). */
+export function deriveKeysetIdV2(
+  keys: KeysetKeys,
+  unit: string,
+  inputFeePpk?: number | null,
+  finalExpiry?: number | null
+): string {
+  const sorted = sortedValidatedEntries(keys);
+  const fee = normalizeFee(inputFeePpk);
+  const expiry = normalizeExpiry(finalExpiry);
+  const parts = sorted.map(([amount, hex]) => `${amount.toString()}:${hex}`);
+  let preimage = `${parts.join(",")}|unit:${unit.toLowerCase()}`;
+  if (fee > 0) {
+    preimage += `|input_fee_ppk:${fee}`;
+  }
+  if (expiry !== null) {
+    preimage += `|final_expiry:${expiry}`;
+  }
+  const digest = sha256(TEXT_ENCODER.encode(preimage));
+  return "01" + bytesToHex(digest);
+}
+
+/** Validate all pubkeys and verify that `keyset.id` matches V1 (`00`) or V2 (`01`). */
+export function verifyKeysetId(keyset: MintKeysetResponse): boolean {
+  const id = keyset.id.toLowerCase();
+  if (id.startsWith("00") && id.length === 16) {
+    return deriveKeysetIdV1(keyset.keys) === id;
+  }
+  if (id.startsWith("01") && id.length === 66) {
+    return (
+      deriveKeysetIdV2(
+        keyset.keys,
+        keyset.unit,
+        keyset.input_fee_ppk,
+        keyset.final_expiry
+      ) === id
+    );
+  }
+  return false;
+}
+
+/**
+ * Resolve a full keyset ID or 16-hex short keyset ID (`s_id`) against known IDs.
+ * Throws if zero or more than one known keyset matches.
+ */
+export function resolveShortKeysetId(
+  idOrShort: string,
+  knownIds: readonly string[]
+): string {
+  const target = idOrShort.toLowerCase();
+  const normalized = knownIds.map((k) => k.toLowerCase());
+  if (normalized.includes(target)) {
+    return target;
+  }
+  if (target.length === 16 && /^[0-9a-f]{16}$/.test(target)) {
+    const matches = normalized.filter((full) => full.startsWith(target));
+    const first = matches[0];
+    if (matches.length === 1 && first !== undefined) {
+      return first;
+    }
+    if (matches.length > 1) {
+      throw new Error(`Ambiguous short keyset ID: ${idOrShort}`);
+    }
+  }
+  throw new Error(`Unknown keyset ID: ${idOrShort}`);
+}
+
+/**
+ * Exact integer input fee formula from NUT-02: `(sum(input_fee_ppk) + 999) / 1000`.
+ * Enforces JavaScript safe-integer bounds (`<= Number.MAX_SAFE_INTEGER`) on inputs and result.
+ */
+export function calculateInputFee(
+  proofKeysetIds: readonly string[],
+  feeLookup: ReadonlyMap<string, number>
+): number {
+  let sumPpk = 0n;
+  for (const rawId of proofKeysetIds) {
+    const id = rawId.toLowerCase();
+    const ppk = feeLookup.get(id);
+    if (ppk === undefined) {
+      throw new Error(`Unknown keyset for fee calculation: ${rawId}`);
+    }
+    if (!Number.isSafeInteger(ppk) || ppk < 0) {
+      throw new Error(`Unsafe or invalid input_fee_ppk for ${rawId}: ${ppk}`);
+    }
+    sumPpk += BigInt(ppk);
+  }
+  if (sumPpk === 0n) return 0;
+  const fee = (sumPpk + 999n) / 1000n;
+  if (fee > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new Error(`Computed input fee exceeds safe integer range: ${fee}`);
+  }
+  return Number(fee);
+}
+----
+
+Finally, we append `KeyChain`, which synchronizes keysets atomically, enforces strict boolean typing on `active` (preventing malformed `"active": "false"` from activating a retired keyset), guards against out-of-order concurrent `sync()` calls with a monotonic generation counter, and returns defensive copies so callers cannot mutate the verified cache:
+
+[source,typescript,file="ts-wallet-poc/src/keyset.ts",mode="append"]
+----
+export interface VerifiedKeyset {
+  id: string;
+  unit: string;
+  active: boolean;
+  input_fee_ppk: number;
+  final_expiry: number | null;
+  keys: KeysetKeys;
+}
+
+function cloneKeyset(ks: VerifiedKeyset): VerifiedKeyset {
+  return { ...ks, keys: { ...ks.keys } };
+}
+
+/** Local verified cache of one Mint's active and inactive keysets. */
+export class KeyChain {
+  private boundMintUrl: string | undefined;
+  private keysets = new Map<string, VerifiedKeyset>();
+  private syncGeneration = 0;
+
+  constructor(mintUrl?: string) {
+    this.boundMintUrl = mintUrl?.replace(/\/+$/, "");
+  }
+
+  /**
+   * Atomically synchronize keysets from one Mint (a single invalid row aborts the sync):
+   * 1. Verify the client matches this KeyChain's bound Mint URL.
+   * 2. Fetch `/v1/keysets`, reject duplicate IDs, non-boolean `active`, and V2 tampering.
+   * 3. Fetch `/v1/keys/{id}` for unknown IDs and cryptographically verify each ID.
+   * 4. Stage updates and publish only if no newer `sync()` superseded this call.
+   */
+  async sync(client: KeysetClientLike): Promise<void> {
+    const clientUrl = client.mintUrl?.replace(/\/+$/, "");
+    if (clientUrl !== undefined) {
+      if (this.boundMintUrl !== undefined && this.boundMintUrl !== clientUrl) {
+        throw new Error(
+          `KeyChain bound to ${this.boundMintUrl}; cannot sync ${clientUrl}`
+        );
+      }
+      this.boundMintUrl = clientUrl;
+    }
+    const gen = ++this.syncGeneration;
+    const { keysets: remoteList } = await client.getKeysets();
+    const seen = new Set<string>();
+    const staged = new Map<string, VerifiedKeyset>();
+
+    for (const [id, existing] of this.keysets) {
+      staged.set(id, { ...cloneKeyset(existing), active: false });
+    }
+
+    for (const info of remoteList) {
+      if (typeof info.active !== "boolean") {
+        throw new Error(`Invalid non-boolean active flag for ${info.id}`);
+      }
+      const id = info.id.toLowerCase();
+      if (seen.has(id)) {
+        throw new Error(`Duplicate keyset ID in /v1/keysets: ${info.id}`);
+      }
+      seen.add(id);
+
+      const unit = info.unit.toLowerCase();
+      const fee = normalizeFee(info.input_fee_ppk);
+      const expiry = normalizeExpiry(info.final_expiry);
+      const existing = this.keysets.get(id);
+
+      if (existing) {
+        if (id.startsWith("01")) {
+          if (
+            existing.unit !== unit ||
+            existing.input_fee_ppk !== fee ||
+            existing.final_expiry !== expiry
+          ) {
+            throw new Error(`V2 keyset metadata tampered for ${id}`);
+          }
+        }
+        // For deprecated V1 keysets, metadata is uncommitted; production wallets
+        // should warn users before accepting an unexpected fee increase.
+        staged.set(id, {
+          ...cloneKeyset(existing),
+          active: info.active,
+          input_fee_ppk: fee,
+          final_expiry: expiry,
+        });
+        continue;
+      }
+
+      const resp = await client.getKeysById(info.id);
+      const entry = resp.keysets.find((k) => k.id.toLowerCase() === id);
+      if (!entry) {
+        throw new Error(`Mint did not return requested keyset ${info.id}`);
+      }
+      const candidate: MintKeysetResponse = {
+        ...entry,
+        id,
+        unit,
+        active: info.active,
+        input_fee_ppk: fee,
+        final_expiry: expiry,
+      };
+      if (!verifyKeysetId(candidate)) {
+        throw new Error(`Keyset ID verification failed for ${info.id}`);
+      }
+      staged.set(id, {
+        id,
+        unit,
+        active: info.active,
+        input_fee_ppk: fee,
+        final_expiry: expiry,
+        keys: { ...entry.keys },
+      });
+    }
+
+    if (gen === this.syncGeneration) {
+      this.keysets = staged;
+    }
+  }
+
+  allKeysets(): VerifiedKeyset[] {
+    return Array.from(this.keysets.values(), cloneKeyset);
+  }
+
+  resolveKeyset(idOrShort: string): VerifiedKeyset {
+    const fullId = resolveShortKeysetId(
+      idOrShort,
+      Array.from(this.keysets.keys())
+    );
+    const ks = this.keysets.get(fullId);
+    if (!ks) {
+      throw new Error(`Unknown keyset ID: ${idOrShort}`);
+    }
+    return cloneKeyset(ks);
+  }
+
+  /**
+   * Select the cheapest active, unexpired keyset for `unit`.
+   * Tie-breaks by latest `final_expiry` (no expiry preferred over finite expiry).
+   */
+  getActiveKeyset(
+    unit: string,
+    nowUnix: number = Math.floor(Date.now() / 1000)
+  ): VerifiedKeyset | undefined {
+    const targetUnit = unit.toLowerCase();
+    const candidates = Array.from(this.keysets.values()).filter(
+      (k) =>
+        k.active &&
+        k.unit === targetUnit &&
+        (k.final_expiry === null || k.final_expiry > nowUnix)
+    );
+    candidates.sort((a, b) => {
+      if (a.input_fee_ppk !== b.input_fee_ppk) {
+        return a.input_fee_ppk - b.input_fee_ppk;
+      }
+      const expA = a.final_expiry ?? Number.MAX_SAFE_INTEGER;
+      const expB = b.final_expiry ?? Number.MAX_SAFE_INTEGER;
+      return expB - expA;
+    });
+    const best = candidates[0];
+    return best ? cloneKeyset(best) : undefined;
+  }
+
+  feeForProofIds(proofKeysetIds: readonly string[]): number {
+    const lookup = new Map<string, number>();
+    for (const [id, ks] of this.keysets) {
+      lookup.set(id, ks.input_fee_ppk);
+    }
+    const resolved = proofKeysetIds.map((id) => this.resolveKeyset(id).id);
+    return calculateInputFee(resolved, lookup);
+  }
+}
+----
+
+Next we update `src/mint.ts` to expose `getKeys()`, `getKeysById(id)`, and `getKeysets()` alongside `checkHealth()` and the full `NUT-06` `getInfo()`, and re-export the new module from `src/index.ts`:
+
+[source,typescript,file="ts-wallet-poc/src/mint.ts"]
+----
+import type {
+  GetKeysResponse,
+  GetKeysetsResponse,
+  MintInfo,
+} from "./keyset.js";
+
+export type FetchFn = typeof fetch;
+
+export interface HealthResponse {
+  status: string;
+  name: string;
+  version: string;
+}
+
+export type MintInfoStub = MintInfo;
+
+export class MintClient {
+  readonly mintUrl: string;
+  private readonly fetchFn: FetchFn;
+
+  constructor(mintUrl: string, fetchFn: FetchFn = fetch) {
+    // Strip trailing slashes (matching NUT-00's token Mint URL rule).
+    this.mintUrl = mintUrl.replace(/\/+$/, "");
+    this.fetchFn = fetchFn;
+  }
+
+  private async getJson<T>(path: string): Promise<T> {
+    const res = await this.fetchFn(`${this.mintUrl}${path}`);
+    if (!res.ok) {
+      throw new Error(`Mint HTTP ${res.status} on GET ${path}`);
+    }
+    return (await res.json()) as T;
+  }
+
+  async checkHealth(): Promise<HealthResponse> {
+    return this.getJson<HealthResponse>("/health");
+  }
+
+  async getInfo(): Promise<MintInfo> {
+    return this.getJson<MintInfo>("/v1/info");
+  }
+
+  async getKeys(): Promise<GetKeysResponse> {
+    return this.getJson<GetKeysResponse>("/v1/keys");
+  }
+
+  async getKeysById(keysetId: string): Promise<GetKeysResponse> {
+    return this.getJson<GetKeysResponse>(
+      `/v1/keys/${encodeURIComponent(keysetId)}`
+    );
+  }
+
+  async getKeysets(): Promise<GetKeysetsResponse> {
+    return this.getJson<GetKeysetsResponse>("/v1/keysets");
+  }
+}
+----
+
+[source,typescript,file="ts-wallet-poc/src/index.ts",mode="append"]
+----
+export {
+  type KeysetKeys,
+  type MintKeysetInfo,
+  type MintKeysetResponse,
+  type GetKeysResponse,
+  type GetKeysetsResponse,
+  type MintInfo,
+  type KeysetClientLike,
+  type VerifiedKeyset,
+  deriveKeysetIdV1,
+  deriveKeysetIdV2,
+  verifyKeysetId,
+  resolveShortKeysetId,
+  calculateInputFee,
+  KeyChain,
+} from "./keyset.js";
+----
+
+=== Hands-On Exercises
+
+1. **V2 preimage construction:** Suppose a Mint publishes two keys (`1` and `2`) for `unit = "SAT"` with `input_fee_ppk = 0` and `final_expiry = null`. Write down the exact UTF-8 preimage string (using placeholders `<k1>` and `<k2>` for the lowercase compressed pubkey hex) before `SHA-256`. Which fields are omitted, and why?
+2. **Crossing a 1,000-ppk fee boundary:** Alice wants to swap proofs from a keyset charging `250 ppk` per input. She initially selects 4 proofs totaling `16` sats. What is the input fee, and what maximum output amount can she request? If she adds a 5th proof of `1` sat so her inputs total `17` sats, does her spendable output amount increase? Explain why.
+3. **Short-ID ambiguity:** A Mint has two cached V2 keysets whose IDs both start with `015ba18a8adcd02e`. Alice receives a compact token carrying that 16-character `s_id`. What must her wallet do, and how can the sender resolve the ambiguity?
+4. **Keyset rotation and tamper detection (coding):** Using our `KeyChain` class in `ts-wallet-poc/src/keyset.ts`, write a test simulating a Mint rotating from an initial `sat` keyset to a second active `sat` keyset (flipping the first keyset's `active` flag to `false` while leaving its fee and expiry intact). Verify that `KeyChain.sync()` succeeds, `getActiveKeyset("sat")` selects the new keyset, `feeForProofIds` still computes fees for proofs from the inactive keyset, and mutating `input_fee_ppk` on a cached V2 keyset causes `sync()` to throw and roll back cleanly.
+
+include::snippets/quiz-ch05.adoc[]
+
+=== What Comes Next
+
+Our wallet can now discover a Mint's capabilities (`GET /v1/info`), synchronize and cryptographically verify its active and inactive keysets (`GET /v1/keysets`, `GET /v1/keys/{keyset_id}`), and compute exact per-input fees.
+In <<ch06_tokens_and_swaps>>, we put those pieces into motion: executing blind swaps (`POST /v1/swap`), checking spent states (`POST /v1/checkstate`), selecting coins accurately under fees, and serializing compact binary V4 (`cashuB`) tokens.

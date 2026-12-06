@@ -1,0 +1,43 @@
+=== Review Questions
+
+Check your intuition before moving on (answers appear in <<appd_answer_key,Appendix D>>).
+
+[%unbreakable]
+--
+*1. In a NUT-00 Token V4 CBOR payload, how are the two "d" map keys distinguished, and how is each proof's secret "s" encoded?*
+
+* <<ans-ch06-q1-A,A. Top-level "d" holds the optional memo text, proof-level "d" holds the optional DLEQ map, and proof "s" stays a UTF-8 text string.>>
+* <<ans-ch06-q1-B,B. Top-level "d" holds the shared DLEQ map, proof-level "d" holds a per-proof memo string, and proof "s" is a 32-byte CBOR byte string.>>
+* <<ans-ch06-q1-C,C. Top-level "d" holds the optional memo text, proof-level "d" holds the keyset ID bytes, and proof "s" is hex-decoded into raw bytes.>>
+* <<ans-ch06-q1-D,D. Top-level "d" holds the currency unit string, proof-level "d" holds the optional DLEQ map, and proof "s" stays a UTF-8 text string.>>
+--
+
+[%unbreakable]
+--
+*2. Why does a Mint reject a POST /v1/swap request if one of its outputs reuses a blinded point B_ that the Mint previously signed (error code 11003), even when the input proofs cover the full amount and fee?*
+
+* <<ans-ch06-q2-A,A. Because re-signing the same B_ under a different denomination would leak the Mint's private key k via DLEQ nonce reuse.>>
+* <<ans-ch06-q2-B,B. Because NUT-09 restore maps each blinded point B_ to one stored blind signature C_, so each B_ must be signed at most once.>>
+* <<ans-ch06-q2-C,C. Because NUT-03 requires every swap output to use a distinct denomination amount so the Mint can detect duplicate change.>>
+* <<ans-ch06-q2-D,D. Because B_ is stored in the proofs table as the spent-coin nullifier instead of Y = hash_to_curve(secret).>>
+--
+
+[%unbreakable]
+--
+*3. Alice hands Carol an offline cashuB token. Carol calls POST /v1/checkstate and receives state "UNSPENT" for every proof's Y. Why is Carol still NOT settled?*
+
+* <<ans-ch06-q3-A,A. Checkstate is read-only: UNSPENT neither verifies signature C nor reserves Y against Alice racing to spend the proofs first.>>
+* <<ans-ch06-q3-B,B. Checkstate verifies signature C but only reserves each proof as PENDING for 60 seconds before releasing it back to Alice.>>
+* <<ans-ch06-q3-C,C. Checkstate validates the token's keyset ID and fee balance, but skips checking proofs belonging to inactive keysets.>>
+* <<ans-ch06-q3-D,D. Checkstate confirms the Mint issued each Y point, but only marks the coins settled once Carol broadcasts them over Nostr.>>
+--
+
+[%unbreakable]
+--
+*4. In a two-transaction swap saga (TX1 reserve -> blind sign -> TX2 finalize), why does the Mint release its database write lock during blind signing instead of holding one lock across the entire swap?*
+
+* <<ans-ch06-q4-A,A. Holding a write lock during signing is forbidden in SQLite WAL mode because concurrent readers cannot verify keysets.>>
+* <<ans-ch06-q4-B,B. PENDING rows from TX1 block concurrent spends of those Ys while letting unrelated swaps avoid stalling on signing or I/O.>>
+* <<ans-ch06-q4-C,C. Releasing the lock allows two concurrent swaps spending the same proof to merge their outputs into a single signature batch.>>
+* <<ans-ch06-q4-D,D. Releasing the lock guarantees that any dropped HTTP response after TX2 automatically rolls back the spent proofs to UNSPENT.>>
+--

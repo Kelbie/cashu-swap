@@ -1,0 +1,2083 @@
+[[ch07_minting_and_melting]]
+== Minting and Melting: Lightning and Quotes
+
+<<ch06_tokens_and_swaps>> built a swap engine and compact `cashuB` tokens, leaving one missing piece: moving value into and out of the Mint.
+To connect a Mint to real Bitcoin liquidity, users rely on **minting** (`NUT-04`, turning incoming Lightning payments into blind-signed proofs) and **melting** (`NUT-05`, burning proofs so the Mint pays an outgoing Lightning invoice).
+
+In this chapter we cover **BOLT11** (`NUT-23`, Lightning's standard single-use invoice format) and **BOLT12** (`NUT-25`, Lightning's newer reusable payment offer format), quote-locking signatures (`NUT-20`), overpaid fee return via blank outputs (`NUT-08`), and asynchronous melts—then implement all six BOLT11 endpoints against a fake Lightning backend in our Rust Mint and TypeScript Wallet.
+
+=== Minting Ecash: Quotes and Accounting (`NUT-04`, `NUT-23`, `NUT-25`)
+
+Minting happens in two phases separated by an external payment (<<fig_mint_quote_flow>>):
+
+1. **Request a quote (`POST /v1/mint/quote/{method}`):** Alice asks the Mint for an invoice (for BOLT11, `method = "bolt11"` with `{amount, unit, description?, pubkey?}`, where `?` marks optional fields). The Mint returns a `quote` ID (recommended: a time-ordered random UUID v7 with 74 random bits) and a Lightning `request` invoice string (`+lnbc...+`).
+2. **Pay and mint (`POST /v1/mint/{method}`):** Once Alice pays the invoice—polling `GET /v1/mint/quote/{method}/{quote_id}` until paid—she submits `{quote, outputs, signature?}` and receives freshly blind-signed `signatures`.
+
+[[fig_mint_quote_flow]]
+.Two-phase minting flow with NUT-20 quote locking
+image::images/ch07-mint-quote-flow.svg[Two-phase minting flow with NUT-20 quote locking,width=100%]
+
+==== Modern Quote Accounting vs. Deprecated `state`
+
+Early Cashu tracked mint quotes with a three-value `state` enum: `UNPAID` -> `PAID` -> `ISSUED`.
+That model breaks down on reusable BOLT12 offers (`NUT-25`), where a single quote can be paid many times and minted in chunks.
+Current `NUT-23` therefore deprecates `state` (and `NUT-04` and `NUT-25` omit it completely) in favor of three integer accounting fieldsfootnote:[`cashubtc/nuts#377` (replacing `state` with `amount_paid`, `amount_issued`, and monotonic `updated_at`).]:
+
+* **`amount_paid`:** Total minor units (e.g., satoshis or cents) received by the Mint on this quote.
+* **`amount_issued`:** Total minor units already blind-signed on this quote. The remaining mintable balance is `amount_paid - amount_issued` (partial minting is legal on multi-payment methods such as BOLT12; `cdk` enforces exact equality on BOLT11).
+* **`updated_at`:** A Unix timestamp that **must** strictly increase on every quote state change (for example, `max(now, previous + 1)` in our PoC); wallets ignore stale responses with a lower `updated_at`.
+
+==== How BOLT12 Minting (`NUT-25`) Differs from BOLT11
+
+Whereas a BOLT11 invoice is single-use and requires a fixed `amount` when creating a mint quote, a BOLT12 offer (`POST /v1/mint/quote/bolt12`) is reusable:
+
+* `amount` is optional on the mint quote request (`null` creates an amountless reusable offer).
+* `pubkey` (`NUT-20`) is **mandatory**—a Mint must refuse to create a BOLT12 mint quote without one (`20009`).
+* Each incoming payment increments `amount_paid`, and Alice can call `POST /v1/mint/bolt12` repeatedly for any amount up to `amount_paid - amount_issued`.
+
+[IMPORTANT]
+.`expiry` Is a Payment Deadline, Not an Issuance Deadline
+====
+The `expiry` timestamp on a mint quote tells the user when the underlying Lightning invoice expires.
+Once the Mint has received payment (`amount_paid > amount_issued`), it **must not** refuse to mint the paid balance just because `expiry` has passedfootnote:[`cashubtc/nuts#427` (clarifying that `expiry` is a payment deadline, not an issuance deadline, after wallets lost access to paid quotes).].
+====
+
+=== Stopping Quote Theft (`NUT-20`)
+
+An unlocked mint quote has a subtle bearer risk: anyone who learns the `quote` ID (for example, through a shared payment link, a proxy log, or a compromised notification server) can call `POST /v1/mint/{method}` and steal the ecash before Alice does.
+That is why `NUT-04` requires `quote` IDs to be computationally infeasible to guess and never derivable from the Lightning invoice.
+
+**`NUT-20`** closes that gap cryptographicallyfootnote:[`cashubtc/nuts#188`, `cashubtc/nuts#281`, and `cashubtc/nuts#373` (introducing `NUT-20` quote-locking signatures, 33-byte compressed pubkey format, and deterministic key derivation).]:
+
+1. When creating the quote, Alice supplies a fresh 33-byte compressed `secp256k1` `pubkey` (one key per quote so the Mint cannot link her quotes; `NUT-20` specifies deriving keys deterministically from a single wallet backup seed on BIP-32 path `+m/129373'/20'/0'/0'/{counter}+`, a separate key branch from the `NUT-13` `+129372'+` coin derivation in <<ch08_wallets_and_recovery>>). Wallet libraries such as `cashu-ts` require a `pubkey` in their typed BOLT11 helper as well.
+2. When calling `POST /v1/mint/{method}`, Alice signs a message that binds the `quote` ID together with every requested output's `(amount, B_)` so no attacker can swap in their own blinded points.
+The message begins with the fixed ASCII domain tag `"Cashu_MintQuoteSig_v1"` (not length-prefixed), which prevents cross-protocol replay so a mint-quote signature can never authorize anything else.
+To remove field-boundary ambiguity (such as distinguishing `"ab" || "c"` from `"a" || "bc"`, where `||` concatenates bytes), every variable field is wrapped with `frame(x) = u32be(byte_length(x)) || x`, where `u32be` is a 4-byte big-endian integer (most-significant byte first, like left-to-right digits).
+Alice signs `SHA-256(msg_to_sign)` with a 64-byte **BIP-340 Schnorr signature** (the same scheme used in Bitcoin Taproot):
++
+[source,text]
+----
+msg_to_sign = "Cashu_MintQuoteSig_v1"
+              || frame(quote_utf8)
+              || for each output i in request order:
+                   frame(minimal_be(amount_i)) || frame(raw_bytes(B_i))
+----
+
+Here `minimal_be(amount)` encodes an integer in the fewest big-endian bytes (`0` encodes as the empty byte string; `1` as `0x01`; `256` as `0x0100`, so `frame(minimal_be(256)) = 00000002 0100`), and `raw_bytes(B_i)` is the 33-byte compressed point (not hex).
+
+On the official `NUT-20` test vector in `+tests/20-test.md+` (secret key `0x01`, quote `0192d3c0-7e8a-7c3d-8e9f-1a2b3c4d5e6f`, two `1`-sat outputs), the signed SHA-256 digest is:
+
+[source,text]
+----
+c164fd384879f74ab6ea2e7cf13d90ed42e6df9d5de607eeb5c9cc7d36fb1c21
+----
+
+If a locked quote is called without a valid signature, the Mint rejects with error `20008` (`20009` is defined by `error_codes.md` for a missing required `pubkey`, and our PoC also returns `20009` for a malformed `pubkey`).
+
+[NOTE]
+.Legacy `NUT-20` Migration Fallback
+====
+Older `NUT-20` implementations signed `+SHA-256(quote || hex(B_0) || ... || hex(B_n))+` without length framing or amounts.
+During the transition, `cdk` accepts both formats and `cashu-ts` retries with the legacy signature if a Mint returns `20008`.
+====
+
+=== Melting Ecash and Async Payments (`NUT-05`, `NUT-23`, `NUT-25`)
+
+Melting reverses the bridge: Alice hands proofs to the Mint so the Mint pays an external Lightning invoice (or BOLT12 offer) on her behalf (<<fig_melt_quote_flow>>).
+
+1. **Request a melt quote (`POST /v1/melt/quote/{method}`):** Alice sends `{request, unit}` (plus optional `options.amountless.amount_msat` in millisatoshis for amountless BOLT11 invoices when advertised, or for amountless BOLT12 offers under `NUT-25`). The Mint inspects the payment request and replies with `{quote, request, amount, unit, method, fee_reserve, state: "UNPAID", expiry, payment_preimage: null}`.
+2. **Execute the melt (`POST /v1/melt/{method}`):** Alice submits `{quote, inputs, outputs?, prefer_async?}` (where optional `outputs` carry empty change slots, detailed next). Her inputs must satisfy:
++
+[source,text]
+----
+sum(inputs) >= quote.amount + quote.fee_reserve + input_fee
+----
++
+Here `input_fee` is the `NUT-02` keyset fee on Alice's proofs (<<ch05_keysets_and_mints>>), and `fee_reserve` is the Mint's upper-bound buffer for Lightning routing fees (typically `max(min_reserve, ceil(pct * amount))`, where `ceil` rounds up).
+3. **Poll if pending or dropped (`GET /v1/melt/quote/{method}/{quote_id}`):** If the melt returns `PENDING` (or the HTTP connection drops), the wallet polls this endpoint for `state`, `payment_preimage` (the 32-byte receipt revealed when a Lightning payment succeeds), and any `NUT-08` `change`. Importantly, after a dropped connection, a `GET` poll can reach the Mint *before* the original `POST` reserves the inputs—so an isolated `UNPAID` read does not prove the melt failed, and the wallet must retain its original inputs and blank-output secrets/blinding factors until the outcome is certain.
+
+[[fig_melt_quote_flow]]
+.Melting flow with NUT-08 blank outputs for change return
+image::images/ch07-melt-quote-flow.svg[Melting flow with NUT-08 blank outputs for change return,width=100%]
+
+<<fig_melt_quote_states>> shows the melt quote lifecycle: a confirmed failed payment releases the reserved inputs and returns the quote to `UNPAID`, whereas a timeout or unknown backend outcome must keep both quote and inputs `PENDING` until reconciliation establishes whether the payment succeeded (<<ch06_tokens_and_swaps>>).
+
+[[fig_melt_quote_states]]
+.Melt quote state machine (NUT-05 / NUT-23)
+image::images/ch07-melt-quote-states.svg[Melt quote state machine,width=100%]
+
+==== Synchronous vs. Asynchronous Melts (`prefer_async`)
+
+Lightning payments can settle in milliseconds—or stay pending for minutes, hours, or even days if a routed Lightning payment hop (an **HTLC**, or Hash Time-Locked Contract) stalls until its timelock expires.
+By default, `POST /v1/melt/{method}` is **synchronous**: the HTTP connection stays open until the payment settles and, on success, returns `state: "PAID"` with `payment_preimage` and any `NUT-08` `change`.
+
+To avoid HTTP timeouts on mobile and web wallets, `NUT-05` also supports **asynchronous melts**.
+An early specification used an HTTP `Prefer: respond-async` header, but browsers block non-standard headers on cross-site requests unless the server explicitly allowlists them (CORS preflight), causing opaque failures against older Mints.
+`NUT-05` replaced the header with a JSON body field `prefer_async: true`, which non-supporting Mints safely ignorefootnote:[`cashubtc/nuts#285` (adding `Prefer: respond-async`) and `cashubtc/nuts#339` (replacing it with `prefer_async: true` in the JSON body).].
+When a Mint honors `prefer_async: true`, it **must commit `PENDING` for both the melt quote and the input proofs (<<fig_proof_state_machine>>) before returning HTTP `200`**, or a polling wallet could read a stale `UNPAID` state and wrongly release proofs that the Mint later spendsfootnote:[`cashubtc/nutshell#1087` (committing `PENDING` before returning the async response).].
+
+[NOTE]
+.Internal Mint Settlement
+====
+When Alice melts an invoice that was issued by the *same* Mint in the same unit, production Mints such as `cdk` skip Lightning altogether and settle internally—incrementing `amount_paid` on the recipient's mint quote and marking the melt quote `PAID` in one database transaction with zero routing fee.
+====
+
+=== Overpaid Fee Return via Blank Outputs (`NUT-08`)
+
+Because Lightning routing fees are unknown before payment, `fee_reserve` is deliberately conservative.
+Without a refund mechanism, Alice would lose the unused reserve on every melt—plus any excess if her proofs exceeded `amount + fee_reserve + input_fee`.
+Why must Alice attach blank outputs *upfront* instead of asking for change afterward?
+Sending blank outputs with the melt request lets the Mint blind-sign the exact leftover change in the same response, settle change even if Alice goes offline during an async melt, and avoid an extra round-trip without ever learning Alice's secrets.
+
+**`NUT-08`** implements this in three stepsfootnote:[`cashubtc/nuts#4`, `cashubtc/nuts#5`, `cashubtc/nuts#146`, `cashubtc/nuts#426`, and `cashubtc/nuts#436` (blank outputs, `ceil(log2(fee_reserve))` sizing, returning total overpayment, `amount: 0`, and signing on deactivated keysets).]:
+
+1. Before calling `POST /v1/melt/{method}`, Alice generates `n` fresh blinded points `+B_0, ..., B_{n-1}+` with `amount: 0` (keeping each secret `x_i` and blinding factor `r_i` locally) and attaches them in `outputs`.
+2. After the Lightning payment settles for `actual_paid = quote.amount + actual_fee`, the Mint computes:
++
+[source,text]
+----
+change = sum(inputs) - actual_paid - input_fee
+----
+3. If `change > 0`, the Mint decomposes `change` into powers of two (e.g., `900 = 4 + 128 + 256 + 512`), imprints each denomination onto the leading blank outputs `+B_0, B_1, ...+`, blind-signs them (with optional `NUT-12` DLEQ, always included by our Rust PoC), and returns **only the non-zero signatures** in `change`, preserving order and omitting unused blanks.
+
+For example, suppose Alice melts a `500`-sat invoice (`fee_reserve = 20`, `input_fee = 1`) using `[512, 16]` (`528` sats total).
+The Lightning payment settles for an actual routing fee of `3` sats (`actual_paid = 503`), so `change = 528 - 503 - 1 = 24` sats—which the Mint splits into `[8, 16]` and signs onto Alice's first two blank outputs.
+
+How many blank outputs are sufficient?
+Each blank output carries one set bit (one power-of-two coin) in the actual change amount, so `n` blanks cover every amount below `2^n` (plus `2^n` itself, since a power of two needs only one coin).
+Rounding up (`ceil`) the base-2 logarithm (`log2`, how many doublings it takes to reach `fee_reserve`) gives a **sufficient** slot count for any change up to the reservefootnote:[It is sufficient rather than minimal for every integer: for `fee_reserve = 5`, it allocates `3` blanks even though `+0..5+` each have at most `2` set bits.].
+For `fee_reserve = 1`, `ceil(log2(1)) = 0` would leave zero blanks, so `NUT-08` specifies:
+
+[source,text]
+----
+n_blanks(0)           = 0
+n_blanks(fee_reserve) = max(ceil(log2(fee_reserve)), 1)   for fee_reserve > 0
+----
+
+Check the formula on concrete values: `0 -> 0`, `1 -> 1`, `2 -> 1`, `3 -> 2`, `4 -> 2`, and `1000 -> 10`.
+Note an important edge case: sizing blanks from `fee_reserve` alone only guarantees enough slots when `+change <= fee_reserve+`.
+If Alice's inputs overfund the melt beyond `amount + fee_reserve + input_fee` (for instance, `fee_reserve = 2` gives `1` blank, which cannot represent `3 = 1 + 2` sats of change), wallets such as `cashu-ts` instead size blanks from the **full overage** `sum(inputs) - quote.amount`, which is always at least `fee_reserve`.
+
+[WARNING]
+.Three Real-World `NUT-08` Change Pitfalls
+====
+* **Omitting blank outputs forfeits change:** If Alice sends `outputs: null` on an overpaid melt, Mints such as `cdk` finalize the melt as `PAID` and keep the leftover sats.
+* **Keyset rotation mid-melt:** Under `NUT-08`, once a Mint accepts blank outputs on an active keyset, it **must** still sign change with that keyset even if the operator deactivates it before the Lightning payment settles, and the wallet must unblind using each signature's `id` without rejecting inactive keysetsfootnote:[`cashubtc/nuts#436` and `cashubtc/cdk#2447` (honoring reserved blank-output keysets after mid-melt rotation).].
+* **Zero-amount signatures:** Mints must omit unused blanks; zero-value change signatures caused `MeltChangeError` crashes on already-paid melts in real walletsfootnote:[`cashubtc/cashu-ts#1079` (zero-value change signatures crashing change reconstruction).], so our TypeScript PoC defensively skips any `+amount <= 0+` signature.
+====
+
+=== Quote Error Code Reference & Production Interoperability
+
+The table below lists the protocol meanings from `error_codes.md` for quote-related error codes across `NUT-04`, `NUT-05`, and `NUT-20`:
+
+[[tbl_quote_errors]]
+.Protocol error codes for minting, melting, and NUT-20 quote locks
+[%unbreakable,cols="1,4", options="header"]
+|===
+| Code | Protocol Meaning
+
+| `20001` / `20002`
+| Quote request is not paid / Quote has already been issued
+
+| `20003` / `20004`
+| Minting is disabled / Lightning payment failed
+
+| `20005` / `20006`
+| Quote is pending / Invoice already paid
+
+| `20007`
+| Quote is expired (payment deadline passed on an unpaid quote)
+
+| `20008` / `20009`
+| `NUT-20` mint signature invalid or missing / `NUT-20` pubkey required for mint quote
+|===
+
+
+=== Contributor Map: Minting & Melting in Production Codebases
+
+[[tbl_ch07_contributor_map]]
+.Where to find minting, melting, NUT-08, and NUT-20 across production Cashu repositories
+[%unbreakable,cols="2,5", options="header"]
+|===
+| Concept | Production Implementations
+
+| Mint quotes & `NUT-04`
+| *`cdk`:* `crates/cdk/src/mint/issue/mod.rs` +
+*`cashu-ts`:* `src/wallet/Wallet.ts` +
+*`nutshell`:* `cashu/mint/ledger.py` +
+*`coco`:* `packages/core/quotes/MintQuoteObservation.ts`
+
+| `NUT-20` quote lock
+| *`cdk`:* `crates/cashu/src/nuts/nut20.rs` +
+*`cashu-ts`:* `src/crypto/NUT20.ts` +
+*`nutshell`:* `cashu/core/nuts/nut20.py` +
+*`coco`:* `packages/core/operations/mint/MintOperationService.ts`
+
+| Melt quotes & async
+| *`cdk`:* `crates/cdk/src/mint/melt/melt_saga/mod.rs` +
+*`cashu-ts`:* `src/mint/Mint.ts` +
+*`nutshell`:* `cashu/mint/ledger.py`, `cashu/wallet/wallet.py` +
+*`coco`:* `packages/core/operations/melt/MeltOperationService.ts`
+
+| `NUT-08` blank change
+| *`cdk`:* `crates/cashu/src/nuts/nut08.rs` +
+*`cashu-ts`:* `src/wallet/Wallet.ts` +
+*`nutshell`:* `cashu/core/split.py` +
+*`coco`:* `packages/core/operations/melt/MeltChange.ts`
+|===
+
+=== Minimal Proof-of-Concept: BOLT11 Mint/Melt, `NUT-08`, and `NUT-20`
+
+We now add all six BOLT11 endpoints (quote create, quote check, and execute—three for minting, three for melting) to our Rust Mint and matching helpers—including a zero-dependency BIP-340 `NUT-20` signer—to our TypeScript Wallet.
+Our Mint's `GET /v1/info` now advertises `NUT-04` (with `options.description: false` since the fake backend ignores descriptions) and `NUT-05` enabled for `bolt11`/`sat`, plus `"8": {"supported": true}` and `"20": {"supported": true}`.
+
+[NOTE%unbreakable]
+.PoC Shortcuts in This Chapter
+====
+* **Predictable fake quote IDs & in-memory storage:** Our fake Lightning backend derives test-only quote IDs by hashing a sequence counter and invoice string. Production Mints must use unguessable IDs independent of the invoice (such as UUID v7). The default `MintConfig` also opens an in-memory SQLite database, so state survives polling within the running process and resets on restart.
+* **Educational variable-time TS signer:** `signNut20Quote` uses the chapter's pure-BigInt `scalarMul` (variable-time on secret bits) so the browser wallet stays zero-dependency; production wallets must use a constant-time BIP-340 library.
+* **Synchronous fake settlement and no mid-flight crash recovery:** Incoming `fake:<sats>:<nonce>` invoices are marked `PAID` immediately, and outgoing ones settle for `actual_fee = 1` sat (so Lightning failure rollback is not exercised). `prefer_async` is parsed on the wire and executes synchronously; `GET /v1/melt/quote/bolt11/{quote_id}` returns the stored `payment_preimage` and `NUT-08` `change` signatures. If an unexpected signing or database error occurs after `commit_mint_issue` or `reserve_melt`, the PoC has no recovery/resume loop (a retry returns `20002` or `20005`).
+* **Simplified error & expiry handling:** The PoC returns `20001` for unknown quote IDs, does not enforce melt quote expiry, and stops signing change (preserving 1-to-1 blank index alignment) if a melt sends fewer blanks than needed or hits an unsupported denomination.
+====
+
+==== Rust Mint: Quote Storage (`rust-mint-poc/src/store.rs`)
+
+We extend `MintStore` with SQLite tables for `mint_quotes` and `melt_quotes`, atomic reservation/finalization for melts, output-claim checks for minting, and monotonic `updated_at` advancement:
+
+[source,rust,file="rust-mint-poc/src/store.rs",mode="append"]
+----
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MintQuoteRecord {
+    pub quote: String,
+    pub request: String,
+    pub amount: u64,
+    pub unit: String,
+    pub amount_paid: u64,
+    pub amount_issued: u64,
+    pub pubkey: Option<String>,
+    pub expiry: u64,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MeltQuoteRecord {
+    pub quote: String,
+    pub request: String,
+    pub amount: u64,
+    pub fee_reserve: u64,
+    pub unit: String,
+    pub state: String,
+    pub expiry: u64,
+    pub payment_preimage: Option<String>,
+    pub change_json: Option<String>,
+}
+
+impl MintStore {
+    fn ensure_quote_tables(conn: &Connection) -> Result<(), StoreError> {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS mint_quotes (
+                quote TEXT PRIMARY KEY,
+                request TEXT NOT NULL,
+                amount INTEGER NOT NULL,
+                unit TEXT NOT NULL,
+                amount_paid INTEGER NOT NULL,
+                amount_issued INTEGER NOT NULL,
+                pubkey TEXT,
+                expiry INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS melt_quotes (
+                quote TEXT PRIMARY KEY,
+                request TEXT NOT NULL,
+                amount INTEGER NOT NULL,
+                fee_reserve INTEGER NOT NULL,
+                unit TEXT NOT NULL,
+                state TEXT NOT NULL,
+                expiry INTEGER NOT NULL,
+                payment_preimage TEXT,
+                change_json TEXT
+             );",
+        )?;
+        Ok(())
+    }
+
+    pub fn insert_mint_quote(&self, q: &MintQuoteRecord) -> Result<(), StoreError> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        Self::ensure_quote_tables(&conn)?;
+        conn.execute(
+            "INSERT INTO mint_quotes
+             (quote, request, amount, unit, amount_paid, amount_issued,
+              pubkey, expiry, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                q.quote,
+                q.request,
+                q.amount as i64,
+                q.unit,
+                q.amount_paid as i64,
+                q.amount_issued as i64,
+                q.pubkey,
+                q.expiry as i64,
+                q.updated_at as i64,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_mint_quote(
+        &self,
+        quote: &str,
+    ) -> Result<Option<MintQuoteRecord>, StoreError> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        Self::ensure_quote_tables(&conn)?;
+        let row = conn
+            .query_row(
+                "SELECT quote, request, amount, unit, amount_paid,
+                        amount_issued, pubkey, expiry, updated_at
+                 FROM mint_quotes WHERE quote = ?1",
+                params![quote],
+                |r| {
+                    Ok(MintQuoteRecord {
+                        quote: r.get(0)?,
+                        request: r.get(1)?,
+                        amount: r.get::<_, i64>(2)? as u64,
+                        unit: r.get(3)?,
+                        amount_paid: r.get::<_, i64>(4)? as u64,
+                        amount_issued: r.get::<_, i64>(5)? as u64,
+                        pubkey: r.get(6)?,
+                        expiry: r.get::<_, i64>(7)? as u64,
+                        updated_at: r.get::<_, i64>(8)? as u64,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Atomically claim blinded outputs and advance `amount_issued` +
+    /// strictly monotonic `updated_at = max(now, prev + 1)`.
+    pub fn commit_mint_issue(
+        &self,
+        quote: &str,
+        issued_delta: u64,
+        blinded_bs: &[String],
+        now: u64,
+    ) -> Result<u64, StoreError> {
+        let mut conn = self.conn.lock().expect("store mutex poisoned");
+        Self::ensure_quote_tables(&conn)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for b_ in blinded_bs {
+            let seen: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM blinded_messages WHERE b_ = ?1",
+                    params![b_],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if seen.is_some() {
+                return Err(StoreError::OutputAlreadySigned);
+            }
+        }
+        let (paid, issued, prev_ts): (i64, i64, i64) = tx.query_row(
+            "SELECT amount_paid, amount_issued, updated_at
+             FROM mint_quotes WHERE quote = ?1",
+            params![quote],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let new_issued = (issued as u64).saturating_add(issued_delta);
+        if new_issued > paid as u64 {
+            return Err(StoreError::Db("mint quote already issued".into()));
+        }
+        let next_ts = now.max((prev_ts as u64).saturating_add(1));
+        for b_ in blinded_bs {
+            tx.execute(
+                "INSERT INTO blinded_messages (b_) VALUES (?1)",
+                params![b_],
+            )?;
+        }
+        tx.execute(
+            "UPDATE mint_quotes SET amount_issued = ?1, updated_at = ?2
+             WHERE quote = ?3",
+            params![new_issued as i64, next_ts as i64, quote],
+        )?;
+        tx.commit()?;
+        Ok(next_ts)
+    }
+
+    pub fn insert_melt_quote(&self, q: &MeltQuoteRecord) -> Result<(), StoreError> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        Self::ensure_quote_tables(&conn)?;
+        conn.execute(
+            "INSERT INTO melt_quotes
+             (quote, request, amount, fee_reserve, unit, state,
+              expiry, payment_preimage, change_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                q.quote,
+                q.request,
+                q.amount as i64,
+                q.fee_reserve as i64,
+                q.unit,
+                q.state,
+                q.expiry as i64,
+                q.payment_preimage,
+                q.change_json,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_melt_quote(
+        &self,
+        quote: &str,
+    ) -> Result<Option<MeltQuoteRecord>, StoreError> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        Self::ensure_quote_tables(&conn)?;
+        let row = conn
+            .query_row(
+                "SELECT quote, request, amount, fee_reserve, unit, state,
+                        expiry, payment_preimage, change_json
+                 FROM melt_quotes WHERE quote = ?1",
+                params![quote],
+                |r| {
+                    Ok(MeltQuoteRecord {
+                        quote: r.get(0)?,
+                        request: r.get(1)?,
+                        amount: r.get::<_, i64>(2)? as u64,
+                        fee_reserve: r.get::<_, i64>(3)? as u64,
+                        unit: r.get(4)?,
+                        state: r.get(5)?,
+                        expiry: r.get::<_, i64>(6)? as u64,
+                        payment_preimage: r.get(7)?,
+                        change_json: r.get(8)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// TX1 for melt: atomically move quote UNPAID -> PENDING and lock inputs.
+    pub fn reserve_melt(
+        &self,
+        quote: &str,
+        ys: &[String],
+        blank_bs: &[String],
+    ) -> Result<(), StoreError> {
+        let mut conn = self.conn.lock().expect("store mutex poisoned");
+        Self::ensure_quote_tables(&conn)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let state: String = tx.query_row(
+            "SELECT state FROM melt_quotes WHERE quote = ?1",
+            params![quote],
+            |r| r.get(0),
+        )?;
+        if state != "UNPAID" {
+            return Err(StoreError::Db(format!("melt quote state is {state}")));
+        }
+        for y in ys {
+            let existing: Option<String> = tx
+                .query_row(
+                    "SELECT state FROM proofs WHERE y = ?1",
+                    params![y],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(st) = existing {
+                return Err(match ProofState::from_db(&st) {
+                    ProofState::Spent => StoreError::AlreadySpent,
+                    ProofState::Pending => StoreError::AlreadyPending,
+                    ProofState::Unspent => StoreError::Db("unexpected UNSPENT".into()),
+                });
+            }
+        }
+        for b_ in blank_bs {
+            let seen: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM blinded_messages WHERE b_ = ?1",
+                    params![b_],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if seen.is_some() {
+                return Err(StoreError::OutputAlreadySigned);
+            }
+        }
+        tx.execute(
+            "UPDATE melt_quotes SET state = 'PENDING' WHERE quote = ?1",
+            params![quote],
+        )?;
+        for y in ys {
+            tx.execute(
+                "INSERT INTO proofs (y, state, witness) VALUES (?1, 'PENDING', NULL)",
+                params![y],
+            )?;
+        }
+        for b_ in blank_bs {
+            tx.execute(
+                "INSERT INTO blinded_messages (b_) VALUES (?1)",
+                params![b_],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// TX2 for melt: mark inputs SPENT, quote PAID, and persist preimage + change.
+    pub fn finalize_melt(
+        &self,
+        quote: &str,
+        ys: &[String],
+        preimage: &str,
+        change_json: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let mut conn = self.conn.lock().expect("store mutex poisoned");
+        Self::ensure_quote_tables(&conn)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for y in ys {
+            tx.execute(
+                "UPDATE proofs SET state = 'SPENT' WHERE y = ?1 AND state = 'PENDING'",
+                params![y],
+            )?;
+        }
+        tx.execute(
+            "UPDATE melt_quotes
+             SET state = 'PAID', payment_preimage = ?1, change_json = ?2
+             WHERE quote = ?3",
+            params![preimage, change_json, quote],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+----
+
+==== Rust Mint: BOLT11 Quotes, `NUT-08`, and `NUT-20` (`rust-mint-poc/src/quotes.rs`)
+
+`src/quotes.rs` implements the `NUT-20` length-framed transcript builder and BIP-340 Schnorr verifier, `NUT-08` blank-output sizing and change splitting, and all six BOLT11 handlers:
+
+[source,rust,file="rust-mint-poc/src/quotes.rs"]
+----
+use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use secp256k1::schnorr::Signature as SchnorrSignature;
+use secp256k1::{Message, PublicKey, SECP256K1};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::curve::{hash_to_curve, parse_compressed_pubkey};
+use crate::dhke::{create_dleq, verify_proof};
+use crate::keyset::{calculate_input_fee, MintKeyset};
+use crate::store::{MeltQuoteRecord, MintQuoteRecord, MintStore, StoreError};
+use crate::swap::{
+    SwapBlindedMessage, SwapError, SwapProof, WireBlindSignature, WireDleq,
+};
+use crate::MintConfig;
+
+static QUOTE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PostMintQuoteBolt11Request {
+    pub amount: u64,
+    pub unit: String,
+    pub description: Option<String>,
+    pub pubkey: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PostMintQuoteBolt11Response {
+    pub quote: String,
+    pub request: String,
+    pub amount: u64,
+    pub unit: String,
+    pub method: String,
+    pub state: String,
+    pub expiry: u64,
+    pub amount_paid: u64,
+    pub amount_issued: u64,
+    pub updated_at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pubkey: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PostMintBolt11Request {
+    pub quote: String,
+    pub outputs: Vec<SwapBlindedMessage>,
+    pub signature: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PostMintBolt11Response {
+    pub signatures: Vec<WireBlindSignature>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PostMeltQuoteBolt11Request {
+    pub request: String,
+    pub unit: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PostMeltQuoteBolt11Response {
+    pub quote: String,
+    pub request: String,
+    pub amount: u64,
+    pub unit: String,
+    pub method: String,
+    pub fee_reserve: u64,
+    pub state: String,
+    pub expiry: u64,
+    pub payment_preimage: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change: Option<Vec<WireBlindSignature>>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PostMeltBolt11Request {
+    pub quote: String,
+    pub inputs: Vec<SwapProof>,
+    pub outputs: Option<Vec<SwapBlindedMessage>>,
+    pub prefer_async: Option<bool>,
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn find_keyset<'a>(config: &'a MintConfig, id: &str) -> Option<&'a MintKeyset> {
+    config
+        .keysets
+        .iter()
+        .find(|k| k.id.eq_ignore_ascii_case(id))
+}
+
+fn push_len32(buf: &mut Vec<u8>, slice: &[u8]) {
+    buf.extend_from_slice(&(slice.len() as u32).to_be_bytes());
+    buf.extend_from_slice(slice);
+}
+
+fn minimal_be_bytes(amount: u64) -> Vec<u8> {
+    if amount == 0 {
+        return Vec::new();
+    }
+    let be = amount.to_be_bytes();
+    let first = be.iter().position(|&b| b != 0).unwrap_or(be.len());
+    be[first..].to_vec()
+}
+
+/// Decompose an integer amount into ascending power-of-two denominations.
+fn split_powers_of_two(amount: u64) -> Vec<u64> {
+    let mut parts = Vec::new();
+    for bit in 0..64 {
+        let denom = 1u64 << bit;
+        if (amount & denom) != 0 {
+            parts.push(denom);
+        }
+    }
+    parts
+}
+
+/// NUT-08 blank output count: 0 for 0, else max(ceil(log2(amount)), 1).
+pub fn calculate_blank_outputs(amount: u64) -> usize {
+    if amount == 0 {
+        return 0;
+    }
+    if amount == 1 {
+        return 1;
+    }
+    (64 - (amount - 1).leading_zeros()) as usize
+}
+
+/// Build the NUT-20 domain-separated, length-framed message bytes.
+pub fn build_nut20_message(
+    quote: &str,
+    outputs: &[SwapBlindedMessage],
+) -> Result<Vec<u8>, SwapError> {
+    let mut msg = Vec::new();
+    msg.extend_from_slice(b"Cashu_MintQuoteSig_v1"); // <1>
+    push_len32(&mut msg, quote.as_bytes()); // <2>
+    for out in outputs {
+        let amt_bytes = minimal_be_bytes(out.amount); // <3>
+        push_len32(&mut msg, &amt_bytes);
+        let b_bytes = hex::decode(&out.b_)
+            .map_err(|_| SwapError::new(20008, "invalid output B_ hex"))?;
+        push_len32(&mut msg, &b_bytes); // <4>
+    }
+    Ok(msg)
+}
+
+/// Verify a NUT-20 BIP-340 Schnorr signature over SHA-256(msg_to_sign).
+pub fn verify_nut20_signature(
+    pubkey_hex: &str,
+    quote: &str,
+    outputs: &[SwapBlindedMessage],
+    signature_hex: &str,
+) -> Result<bool, SwapError> {
+    let pk_bytes = hex::decode(pubkey_hex)
+        .map_err(|_| SwapError::new(20009, "invalid pubkey hex"))?;
+    if pk_bytes.len() != 33 {
+        return Err(SwapError::new(
+            20009,
+            "pubkey must be 33-byte compressed SEC1",
+        ));
+    }
+    let pk = PublicKey::from_slice(&pk_bytes)
+        .map_err(|_| SwapError::new(20009, "invalid secp256k1 pubkey"))?;
+    let (xonly, _) = pk.x_only_public_key(); // <5>
+
+    let sig_bytes = hex::decode(signature_hex)
+        .map_err(|_| SwapError::new(20008, "invalid signature hex"))?;
+    let sig = SchnorrSignature::from_slice(&sig_bytes)
+        .map_err(|_| SwapError::new(20008, "invalid schnorr signature"))?;
+
+    let msg_bytes = build_nut20_message(quote, outputs)?;
+    let digest: [u8; 32] = Sha256::digest(&msg_bytes).into();
+    let msg = Message::from_digest(digest);
+    Ok(SECP256K1.verify_schnorr(&sig, &msg, &xonly).is_ok())
+}
+
+fn parse_fake_invoice(request: &str) -> Result<u64, SwapError> {
+    let parts: Vec<&str> = request.split(':').collect();
+    if parts.len() != 3 || parts[0] != "fake" {
+        return Err(SwapError::new(
+            20004,
+            "expected fake:<sats>:<nonce> invoice",
+        ));
+    }
+    let amt: u64 = parts[1]
+        .parse()
+        .map_err(|_| SwapError::new(20004, "invalid invoice amount"))?;
+    if amt == 0 {
+        return Err(SwapError::new(20004, "invoice amount must be positive"));
+    }
+    Ok(amt)
+}
+
+fn mint_quote_to_response(q: MintQuoteRecord) -> PostMintQuoteBolt11Response {
+    let state = if q.amount_issued >= q.amount && q.amount > 0 {
+        "ISSUED"
+    } else if q.amount_paid >= q.amount && q.amount > 0 {
+        "PAID"
+    } else {
+        "UNPAID"
+    };
+    PostMintQuoteBolt11Response {
+        quote: q.quote,
+        request: q.request,
+        amount: q.amount,
+        unit: q.unit,
+        method: "bolt11".to_string(),
+        state: state.to_string(),
+        expiry: q.expiry,
+        amount_paid: q.amount_paid,
+        amount_issued: q.amount_issued,
+        updated_at: q.updated_at,
+        pubkey: q.pubkey,
+    }
+}
+
+fn melt_quote_to_response(q: MeltQuoteRecord) -> PostMeltQuoteBolt11Response {
+    let change = q
+        .change_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<Vec<WireBlindSignature>>(s).ok());
+    PostMeltQuoteBolt11Response {
+        quote: q.quote,
+        request: q.request,
+        amount: q.amount,
+        unit: q.unit,
+        method: "bolt11".to_string(),
+        fee_reserve: q.fee_reserve,
+        state: q.state,
+        expiry: q.expiry,
+        payment_preimage: q.payment_preimage,
+        change,
+    }
+}
+
+pub fn create_mint_quote_bolt11(
+    config: &MintConfig,
+    store: &MintStore,
+    req: &PostMintQuoteBolt11Request,
+) -> Result<PostMintQuoteBolt11Response, SwapError> {
+    if req.amount == 0 {
+        return Err(SwapError::new(11006, "mint amount outside limit range"));
+    }
+    let unit = req.unit.to_ascii_lowercase();
+    if !config.keysets.iter().any(|k| k.active && k.unit == unit) {
+        return Err(SwapError::new(11013, "unit in request is not supported"));
+    }
+    if let Some(ref pk_hex) = req.pubkey {
+        let pk_bytes = hex::decode(pk_hex)
+            .map_err(|_| SwapError::new(20009, "invalid pubkey hex"))?;
+        if pk_bytes.len() != 33 || PublicKey::from_slice(&pk_bytes).is_err() {
+            return Err(SwapError::new(
+                20009,
+                "pubkey must be 33-byte compressed SEC1",
+            ));
+        }
+    }
+    let seq = QUOTE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let now = unix_now();
+    let request = format!("fake:{}:mint{}", req.amount, seq);
+    let qid_hash = Sha256::digest(format!("mint|{seq}|{request}").as_bytes());
+    let quote = hex::encode(&qid_hash[..16]);
+    let rec = MintQuoteRecord {
+        quote,
+        request,
+        amount: req.amount,
+        unit,
+        amount_paid: req.amount,
+        amount_issued: 0,
+        pubkey: req.pubkey.clone(),
+        expiry: now.saturating_add(3600),
+        updated_at: now,
+    };
+    store
+        .insert_mint_quote(&rec)
+        .map_err(|e| SwapError::new(10000, format!("{e:?}")))?;
+    Ok(mint_quote_to_response(rec))
+}
+
+pub fn get_mint_quote_bolt11(
+    store: &MintStore,
+    quote_id: &str,
+) -> Result<PostMintQuoteBolt11Response, SwapError> {
+    let rec = store
+        .get_mint_quote(quote_id)
+        .map_err(|e| SwapError::new(10000, format!("{e:?}")))?
+        .ok_or_else(|| SwapError::new(20001, "mint quote not found"))?;
+    Ok(mint_quote_to_response(rec))
+}
+
+pub fn process_mint_bolt11(
+    config: &MintConfig,
+    store: &MintStore,
+    req: &PostMintBolt11Request,
+) -> Result<PostMintBolt11Response, SwapError> {
+    if req.outputs.is_empty() {
+        return Err(SwapError::new(11005, "outputs must be non-empty"));
+    }
+    if req.outputs.len() > config.max_array_length {
+        return Err(SwapError::new(11015, "max outputs exceeded"));
+    }
+    let rec = store
+        .get_mint_quote(&req.quote)
+        .map_err(|e| SwapError::new(10000, format!("{e:?}")))?
+        .ok_or_else(|| SwapError::new(20001, "mint quote not found"))?;
+    if rec.amount_paid == 0 {
+        return Err(SwapError::new(20001, "quote has not been paid"));
+    }
+    if rec.amount_issued >= rec.amount_paid {
+        return Err(SwapError::new(20002, "quote has already been issued"));
+    }
+    if let Some(ref pk_hex) = rec.pubkey {
+        let sig = req
+            .signature
+            .as_deref()
+            .ok_or_else(|| SwapError::new(20008, "NUT-20 signature required"))?;
+        if !verify_nut20_signature(pk_hex, &req.quote, &req.outputs, sig)? {
+            return Err(SwapError::new(20008, "invalid NUT-20 signature"));
+        }
+    }
+
+    let now = unix_now();
+    let mut seen_bs = HashSet::new();
+    let mut bs_hex = Vec::with_capacity(req.outputs.len());
+    let mut parsed = Vec::with_capacity(req.outputs.len());
+    let mut sum_outputs: u64 = 0;
+
+    for out in &req.outputs {
+        let ks = find_keyset(config, &out.id)
+            .ok_or_else(|| SwapError::new(12001, "keyset is not known"))?;
+        if !ks.active {
+            return Err(SwapError::new(12002, "keyset is inactive"));
+        }
+        if ks.is_expired(now) {
+            return Err(SwapError::new(12003, "keyset has expired"));
+        }
+        if ks.unit != rec.unit {
+            return Err(SwapError::new(11009, "output unit mismatch"));
+        }
+        if !ks.private_keys.contains_key(&out.amount) {
+            return Err(SwapError::new(12001, "unknown denomination"));
+        }
+        let b_pt = parse_compressed_pubkey(&out.b_)
+            .map_err(|_| SwapError::new(10001, "invalid blinded point"))?;
+        let b_norm = hex::encode(b_pt.serialize());
+        if !seen_bs.insert(b_norm.clone()) {
+            return Err(SwapError::new(11008, "duplicate outputs provided"));
+        }
+        bs_hex.push(b_norm);
+        parsed.push((ks, out.amount, b_pt));
+        sum_outputs = sum_outputs
+            .checked_add(out.amount)
+            .ok_or_else(|| SwapError::new(11005, "output amount overflow"))?;
+    }
+
+    let remaining = rec.amount_paid.saturating_sub(rec.amount_issued);
+    if sum_outputs != remaining {
+        return Err(SwapError::new(11005, "outputs do not match quote amount"));
+    }
+
+    // Claim outputs and mark issued before lock-free DLEQ signing (see PoC Shortcuts).
+    store
+        .commit_mint_issue(&req.quote, sum_outputs, &bs_hex, now)
+        .map_err(|e| match e {
+            StoreError::OutputAlreadySigned => {
+                SwapError::new(11003, "outputs already signed")
+            }
+            other => SwapError::new(20002, format!("{other:?}")),
+        })?;
+
+    let mut signatures = Vec::with_capacity(parsed.len());
+    for (ks, amount, b_pt) in parsed {
+        let sk = ks
+            .private_keys
+            .get(&amount)
+            .ok_or_else(|| SwapError::new(12001, "unknown denomination"))?;
+        let (c_, dleq) = create_dleq(&b_pt, sk)
+            .map_err(|_| SwapError::new(10000, "DLEQ generation failed"))?;
+        signatures.push(WireBlindSignature {
+            amount,
+            id: ks.id.clone(),
+            c_: hex::encode(c_.serialize()),
+            dleq: WireDleq {
+                e: hex::encode(dleq.e),
+                s: hex::encode(dleq.s),
+            },
+        });
+    }
+    Ok(PostMintBolt11Response { signatures })
+}
+
+pub fn create_melt_quote_bolt11(
+    config: &MintConfig,
+    store: &MintStore,
+    req: &PostMeltQuoteBolt11Request,
+) -> Result<PostMeltQuoteBolt11Response, SwapError> {
+    let unit = req.unit.to_ascii_lowercase();
+    if !config.keysets.iter().any(|k| k.active && k.unit == unit) {
+        return Err(SwapError::new(11013, "unit in request is not supported"));
+    }
+    let amount = parse_fake_invoice(&req.request)?;
+    let fee_reserve = amount.div_ceil(100).max(2);
+    let seq = QUOTE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let now = unix_now();
+    let qid_hash = Sha256::digest(format!("melt|{seq}|{}", req.request).as_bytes());
+    let quote = hex::encode(&qid_hash[..16]);
+    let rec = MeltQuoteRecord {
+        quote,
+        request: req.request.clone(),
+        amount,
+        fee_reserve,
+        unit,
+        state: "UNPAID".to_string(),
+        expiry: now.saturating_add(3600),
+        payment_preimage: None,
+        change_json: None,
+    };
+    store
+        .insert_melt_quote(&rec)
+        .map_err(|e| SwapError::new(10000, format!("{e:?}")))?;
+    Ok(melt_quote_to_response(rec))
+}
+
+pub fn get_melt_quote_bolt11(
+    store: &MintStore,
+    quote_id: &str,
+) -> Result<PostMeltQuoteBolt11Response, SwapError> {
+    let rec = store
+        .get_melt_quote(quote_id)
+        .map_err(|e| SwapError::new(10000, format!("{e:?}")))?
+        .ok_or_else(|| SwapError::new(20001, "melt quote not found"))?;
+    Ok(melt_quote_to_response(rec))
+}
+
+pub fn process_melt_bolt11(
+    config: &MintConfig,
+    store: &MintStore,
+    req: &PostMeltBolt11Request,
+) -> Result<PostMeltQuoteBolt11Response, SwapError> {
+    if req.inputs.is_empty() {
+        return Err(SwapError::new(11005, "inputs must be non-empty"));
+    }
+    if req.inputs.len() > config.max_array_length {
+        return Err(SwapError::new(11014, "max inputs exceeded"));
+    }
+    let rec = store
+        .get_melt_quote(&req.quote)
+        .map_err(|e| SwapError::new(10000, format!("{e:?}")))?
+        .ok_or_else(|| SwapError::new(20001, "melt quote not found"))?;
+    if rec.state == "PENDING" {
+        return Err(SwapError::new(20005, "melt quote is pending"));
+    }
+    if rec.state == "PAID" {
+        return Err(SwapError::new(20006, "melt quote already paid"));
+    }
+
+    let now = unix_now();
+    let mut fee_lookup = BTreeMap::new();
+    for ks in &config.keysets {
+        fee_lookup.insert(ks.id.to_ascii_lowercase(), ks.input_fee_ppk);
+    }
+
+    let mut seen_ys = HashSet::new();
+    let mut ys = Vec::with_capacity(req.inputs.len());
+    let mut input_ids = Vec::with_capacity(req.inputs.len());
+    let mut sum_inputs: u64 = 0;
+
+    for proof in &req.inputs {
+        let ks = find_keyset(config, &proof.id)
+            .ok_or_else(|| SwapError::new(12001, "keyset is not known"))?;
+        if ks.is_expired(now) {
+            return Err(SwapError::new(12003, "keyset has expired"));
+        }
+        if ks.unit != rec.unit {
+            return Err(SwapError::new(11009, "input unit mismatch"));
+        }
+        let sk = ks
+            .private_keys
+            .get(&proof.amount)
+            .ok_or_else(|| SwapError::new(12001, "unknown denomination"))?;
+        let y_pt = hash_to_curve(proof.secret.as_bytes())
+            .map_err(|_| SwapError::new(10001, "invalid proof secret"))?;
+        let y_hex = hex::encode(y_pt.serialize());
+        if !seen_ys.insert(y_hex.clone()) {
+            return Err(SwapError::new(11007, "duplicate inputs provided"));
+        }
+        let c_pt = parse_compressed_pubkey(&proof.c)
+            .map_err(|_| SwapError::new(10001, "invalid proof C"))?;
+        let valid = verify_proof(proof.secret.as_bytes(), &c_pt, sk)
+            .map_err(|_| SwapError::new(10001, "proof verification failed"))?;
+        if !valid {
+            return Err(SwapError::new(10001, "proof verification failed"));
+        }
+        ys.push(y_hex);
+        input_ids.push(ks.id.to_ascii_lowercase());
+        sum_inputs = sum_inputs
+            .checked_add(proof.amount)
+            .ok_or_else(|| SwapError::new(11005, "input amount overflow"))?;
+    }
+
+    let id_refs: Vec<&str> = input_ids.iter().map(|s| s.as_str()).collect();
+    let input_fee = calculate_input_fee(&id_refs, &fee_lookup)
+        .map_err(|_| SwapError::new(11005, "fee calculation failed"))?;
+    let required = rec
+        .amount
+        .saturating_add(rec.fee_reserve)
+        .saturating_add(input_fee);
+    if sum_inputs < required {
+        return Err(SwapError::new(11005, "insufficient inputs for melt"));
+    }
+
+    let blanks = req.outputs.as_deref().unwrap_or(&[]);
+    if blanks.len() > config.max_array_length {
+        return Err(SwapError::new(11015, "max outputs exceeded"));
+    }
+    let mut seen_bs = HashSet::new();
+    let mut blank_bs = Vec::with_capacity(blanks.len());
+    let mut parsed_blanks = Vec::with_capacity(blanks.len());
+    for out in blanks {
+        if out.amount != 0 {
+            return Err(SwapError::new(11005, "blank output amount must be 0"));
+        }
+        let ks = find_keyset(config, &out.id)
+            .ok_or_else(|| SwapError::new(12001, "keyset is not known"))?;
+        if !ks.active {
+            return Err(SwapError::new(12002, "keyset is inactive"));
+        }
+        if ks.is_expired(now) {
+            return Err(SwapError::new(12003, "keyset has expired"));
+        }
+        if ks.unit != rec.unit {
+            return Err(SwapError::new(11009, "blank output unit mismatch"));
+        }
+        let b_pt = parse_compressed_pubkey(&out.b_)
+            .map_err(|_| SwapError::new(10001, "invalid blank B_"))?;
+        let b_norm = hex::encode(b_pt.serialize());
+        if !seen_bs.insert(b_norm.clone()) {
+            return Err(SwapError::new(11008, "duplicate blank outputs"));
+        }
+        blank_bs.push(b_norm);
+        parsed_blanks.push((ks, b_pt));
+    }
+
+    store
+        .reserve_melt(&req.quote, &ys, &blank_bs)
+        .map_err(|e| match e {
+            StoreError::AlreadySpent => SwapError::new(11001, "proofs already spent"),
+            StoreError::AlreadyPending => SwapError::new(11002, "proofs pending"),
+            StoreError::OutputAlreadySigned => {
+                SwapError::new(11003, "outputs already signed")
+            }
+            StoreError::Db(msg) => SwapError::new(20005, msg),
+        })?;
+
+    // Simulated Lightning payment: always settles for actual_fee = 1 sat.
+    let actual_paid = rec.amount.saturating_add(1);
+    let preimage = hex::encode(Sha256::digest(
+        format!("preimage|{}|{}", rec.quote, rec.request).as_bytes(),
+    ));
+    let change_amt = sum_inputs
+        .saturating_sub(actual_paid)
+        .saturating_sub(input_fee);
+
+    let mut change_sigs = Vec::new();
+    if change_amt > 0 && !parsed_blanks.is_empty() {
+        for (amt, (ks, b_pt)) in split_powers_of_two(change_amt)
+            .into_iter()
+            .zip(parsed_blanks.into_iter())
+        {
+            let Some(sk) = ks.private_keys.get(&amt) else {
+                break;
+            };
+            let (c_, dleq) = create_dleq(&b_pt, sk)
+                .map_err(|_| SwapError::new(10000, "DLEQ generation failed"))?;
+            change_sigs.push(WireBlindSignature {
+                amount: amt,
+                id: ks.id.clone(),
+                c_: hex::encode(c_.serialize()),
+                dleq: WireDleq {
+                    e: hex::encode(dleq.e),
+                    s: hex::encode(dleq.s),
+                },
+            });
+        }
+    }
+
+    let change_json = if change_sigs.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(&change_sigs).expect("serialize change"))
+    };
+    store
+        .finalize_melt(&req.quote, &ys, &preimage, change_json.as_deref())
+        .map_err(|e| SwapError::new(10000, format!("{e:?}")))?;
+
+    Ok(PostMeltQuoteBolt11Response {
+        quote: rec.quote,
+        request: rec.request,
+        amount: rec.amount,
+        unit: rec.unit,
+        method: "bolt11".to_string(),
+        fee_reserve: rec.fee_reserve,
+        state: "PAID".to_string(),
+        expiry: rec.expiry,
+        payment_preimage: Some(preimage),
+        change: if change_sigs.is_empty() {
+            None
+        } else {
+            Some(change_sigs)
+        },
+    })
+}
+----
+<1> ASCII domain tag (not length-prefixed) prevents cross-protocol signature replay.
+<2> 4-byte big-endian length prefix frames the UTF-8 quote ID.
+<3> Minimal big-endian amount bytes (`0` -> empty slice) bind every output denomination.
+<4> Raw decoded `B_` point bytes bind every blinded output in request order.
+<5> BIP-340 Schnorr drops the 1-byte `02`/`03` prefix and verifies against the 32-byte x-coordinate.
+
+==== Wiring the Module and HTTP Router (`lib.rs`, `http.rs`)
+
+We export `pub mod quotes;` from `src/lib.rs` and wire all six BOLT11 routes plus updated `NUT-04`/`05`/`08`/`20` capabilities in `src/http.rs`:
+
+[source,rust,file="rust-mint-poc/src/lib.rs"]
+----
+pub mod curve;
+pub mod dhke;
+pub mod http;
+pub mod keyset;
+pub mod model;
+pub mod quotes;
+pub mod store;
+pub mod swap;
+
+use std::sync::Arc;
+
+use keyset::MintKeyset;
+use secp256k1::{PublicKey, Secp256k1, SecretKey};
+use sha2::{Digest, Sha256};
+use store::MintStore;
+
+/// Configuration, live keysets, and SQLite state for this minimal Mint.
+#[derive(Debug, Clone)]
+pub struct MintConfig {
+    pub name: String,
+    pub pubkey: String,
+    pub version: String,
+    pub description: String,
+    pub motd: Option<String>,
+    pub max_array_length: usize,
+    pub keysets: Vec<MintKeyset>,
+    pub store: Arc<MintStore>,
+}
+
+fn derive_identity_pubkey(seed: &[u8]) -> String {
+    let secp = Secp256k1::new();
+    let digest = Sha256::digest([seed, b"|mint-identity"].concat());
+    let sk = SecretKey::from_slice(&digest).expect("valid identity scalar");
+    hex::encode(PublicKey::from_secret_key(&secp, &sk).serialize())
+}
+
+impl MintConfig {
+    /// Deactivate existing keysets for `unit` and activate a new V2 keyset.
+    pub fn rotate_keyset(
+        &mut self,
+        seed: &[u8],
+        unit: &str,
+        max_order: u32,
+        input_fee_ppk: u64,
+        final_expiry: Option<u64>,
+    ) -> String {
+        let unit_lc = unit.to_ascii_lowercase();
+        for ks in &mut self.keysets {
+            if ks.unit == unit_lc {
+                ks.active = false;
+            }
+        }
+        let next = MintKeyset::generate(
+            seed,
+            &unit_lc,
+            max_order,
+            input_fee_ppk,
+            final_expiry,
+        );
+        let id = next.id.clone();
+        self.keysets.push(next);
+        id
+    }
+}
+
+impl Default for MintConfig {
+    fn default() -> Self {
+        let seed = b"mastering-cashu-poc-seed-v1";
+        let default_sat = MintKeyset::generate(seed, "sat", 20, 0, None);
+        let pubkey = derive_identity_pubkey(seed);
+        let store = Arc::new(
+            MintStore::in_memory().expect("failed to init in-memory SQLite"),
+        );
+        Self {
+            name: "mastering-cashu-mint".to_string(),
+            pubkey,
+            version: format!("mastering-cashu/{}", env!("CARGO_PKG_VERSION")),
+            description: "Minimal educational Cashu Mint".to_string(),
+            motd: Some("Educational PoC Mint — do not store real value.".into()),
+            max_array_length: 1000,
+            keysets: vec![default_sat],
+            store,
+        }
+    }
+}
+----
+
+[source,rust,file="rust-mint-poc/src/http.rs"]
+----
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::quotes::{
+    create_melt_quote_bolt11, create_mint_quote_bolt11, get_melt_quote_bolt11,
+    get_mint_quote_bolt11, process_melt_bolt11, process_mint_bolt11,
+    PostMeltBolt11Request, PostMeltQuoteBolt11Request, PostMintBolt11Request,
+    PostMintQuoteBolt11Request,
+};
+use crate::swap::{
+    process_checkstate, process_swap, CheckStateRequest, PostSwapRequest,
+};
+use crate::MintConfig;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpResponse {
+    pub status_code: u16,
+    pub reason: &'static str,
+    pub body: String,
+}
+
+impl HttpResponse {
+    pub fn ok_json(body: String) -> Self {
+        Self { status_code: 200, reason: "OK", body }
+    }
+
+    pub fn nut00_error(
+        status_code: u16,
+        reason: &'static str,
+        code: u32,
+        detail: &str,
+    ) -> Self {
+        let body = format!(
+            r#"{{"detail":"{}","code":{}}}"#,
+            json_escape(detail),
+            code
+        );
+        Self { status_code, reason, body }
+    }
+
+    pub fn to_wire_bytes(&self) -> Vec<u8> {
+        format!(
+            concat!(
+                "HTTP/1.1 {} {}\r\n",
+                "Content-Type: application/json\r\n",
+                "Access-Control-Allow-Origin: *\r\n",
+                "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n",
+                "Access-Control-Allow-Headers: Content-Type\r\n",
+                "Content-Length: {}\r\n",
+                "Connection: close\r\n\r\n{}"
+            ),
+            self.status_code, self.reason, self.body.len(), self.body
+        )
+        .into_bytes()
+    }
+}
+
+pub fn json_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '"' => out.push_str(r#"\""#),
+            '\\' => out.push_str(r#"\\"#),
+            '\n' => out.push_str(r#"\n"#),
+            '\r' => out.push_str(r#"\r"#),
+            '\t' => out.push_str(r#"\t"#),
+            c if c.is_control() => {
+                out.push_str(&format!(r#"\u{:04x}"#, c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn render_mint_info(config: &MintConfig) -> String {
+    let motd_field = match &config.motd {
+        Some(m) => format!(r#","motd":"{}""#, json_escape(m)),
+        None => String::new(),
+    };
+    format!(
+        concat!(
+            r#"{{"name":"{}","pubkey":"{}","version":"{}","#,
+            r#""description":"{}"{},"time":{},"max_array_length":{},"#,
+            r#""nuts":{{"4":{{"methods":[{{"method":"bolt11","unit":"sat","#,
+            r#""options":{{"description":false}}}}],"disabled":false}},"#,
+            r#""5":{{"methods":[{{"method":"bolt11","unit":"sat"}}],"#,
+            r#""disabled":false}},"#,
+            r#""7":{{"supported":true}},"8":{{"supported":true}},"#,
+            r#""12":{{"supported":true}},"20":{{"supported":true}}}}}}"#
+        ),
+        json_escape(&config.name),
+        json_escape(&config.pubkey),
+        json_escape(&config.version),
+        json_escape(&config.description),
+        motd_field,
+        unix_now(),
+        config.max_array_length,
+    )
+}
+
+fn json_resp<T: serde::Serialize>(
+    res: Result<T, crate::swap::SwapError>,
+) -> HttpResponse {
+    match res {
+        Ok(v) => HttpResponse::ok_json(
+            serde_json::to_string(&v).expect("serialize JSON response"),
+        ),
+        Err(e) => HttpResponse::nut00_error(400, "Bad Request", e.code, &e.detail),
+    }
+}
+
+/// Transport-agnostic HTTP router for the minimal Mint.
+pub fn handle_request(
+    config: &MintConfig,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> HttpResponse {
+    let clean_path = path.split('?').next().unwrap_or(path);
+    match (method, clean_path) {
+        ("OPTIONS", _) => HttpResponse {
+            status_code: 204,
+            reason: "No Content",
+            body: String::new(),
+        },
+        ("GET", "/health") => HttpResponse::ok_json(format!(
+            r#"{{"status":"ok","name":"{}","version":"{}"}}"#,
+            json_escape(&config.name),
+            json_escape(&config.version),
+        )),
+        ("GET", "/v1/info") => HttpResponse::ok_json(render_mint_info(config)),
+        ("GET", "/v1/keys") => {
+            let now = unix_now();
+            let items: Vec<String> = config
+                .keysets
+                .iter()
+                .filter(|k| k.active && !k.is_expired(now))
+                .map(|k| k.to_keys_json())
+                .collect();
+            HttpResponse::ok_json(format!(r#"{{"keysets":[{}]}}"#, items.join(",")))
+        }
+        ("GET", "/v1/keysets") => {
+            let items: Vec<String> = config
+                .keysets
+                .iter()
+                .map(|k| k.to_info_json())
+                .collect();
+            HttpResponse::ok_json(format!(r#"{{"keysets":[{}]}}"#, items.join(",")))
+        }
+        ("GET", p) if p.starts_with("/v1/keys/") => {
+            let id = &p["/v1/keys/".len()..];
+            if id.is_empty() || id.contains('/') {
+                return HttpResponse::nut00_error(
+                    400, "Bad Request", 12001, "keyset not found",
+                );
+            }
+            match config.keysets.iter().find(|k| k.id.eq_ignore_ascii_case(id)) {
+                Some(ks) => HttpResponse::ok_json(format!(
+                    r#"{{"keysets":[{}]}}"#,
+                    ks.to_keys_json()
+                )),
+                None => HttpResponse::nut00_error(
+                    400, "Bad Request", 12001, "keyset not found",
+                ),
+            }
+        }
+        ("POST", "/v1/swap") => match serde_json::from_slice::<PostSwapRequest>(body) {
+            Ok(req) => json_resp(process_swap(config, &config.store, &req)),
+            Err(_) => HttpResponse::nut00_error(
+                400, "Bad Request", 10000, "invalid swap JSON",
+            ),
+        },
+        ("POST", "/v1/checkstate") => {
+            match serde_json::from_slice::<CheckStateRequest>(body) {
+                Ok(req) => json_resp(process_checkstate(config, &config.store, &req)),
+                Err(_) => HttpResponse::nut00_error(
+                    400, "Bad Request", 10000, "invalid checkstate JSON",
+                ),
+            }
+        }
+        ("POST", "/v1/mint/quote/bolt11") => {
+            match serde_json::from_slice::<PostMintQuoteBolt11Request>(body) {
+                Ok(req) => json_resp(create_mint_quote_bolt11(
+                    config, &config.store, &req,
+                )),
+                Err(_) => HttpResponse::nut00_error(
+                    400, "Bad Request", 10000, "invalid mint quote JSON",
+                ),
+            }
+        }
+        ("GET", p) if p.starts_with("/v1/mint/quote/bolt11/") => {
+            let qid = &p["/v1/mint/quote/bolt11/".len()..];
+            json_resp(get_mint_quote_bolt11(&config.store, qid))
+        }
+        ("POST", "/v1/mint/bolt11") => {
+            match serde_json::from_slice::<PostMintBolt11Request>(body) {
+                Ok(req) => json_resp(process_mint_bolt11(
+                    config, &config.store, &req,
+                )),
+                Err(_) => HttpResponse::nut00_error(
+                    400, "Bad Request", 10000, "invalid mint JSON",
+                ),
+            }
+        }
+        ("POST", "/v1/melt/quote/bolt11") => {
+            match serde_json::from_slice::<PostMeltQuoteBolt11Request>(body) {
+                Ok(req) => json_resp(create_melt_quote_bolt11(
+                    config, &config.store, &req,
+                )),
+                Err(_) => HttpResponse::nut00_error(
+                    400, "Bad Request", 10000, "invalid melt quote JSON",
+                ),
+            }
+        }
+        ("GET", p) if p.starts_with("/v1/melt/quote/bolt11/") => {
+            let qid = &p["/v1/melt/quote/bolt11/".len()..];
+            json_resp(get_melt_quote_bolt11(&config.store, qid))
+        }
+        ("POST", "/v1/melt/bolt11") => {
+            match serde_json::from_slice::<PostMeltBolt11Request>(body) {
+                Ok(req) => json_resp(process_melt_bolt11(
+                    config, &config.store, &req,
+                )),
+                Err(_) => HttpResponse::nut00_error(
+                    400, "Bad Request", 10000, "invalid melt JSON",
+                ),
+            }
+        }
+        _ => HttpResponse::nut00_error(404, "Not Found", 10000, "route not found"),
+    }
+}
+----
+
+==== TypeScript Wallet (`ts-wallet-poc/src/quotes.ts` and `src/mint.ts`)
+
+`src/quotes.ts` stays 100% zero-dependency and browser-native, implementing exact BigInt `calculateBlankOutputCount`, `buildNut20Message` / `nut20MessageDigest`, `createBlankOutputs`, and defensive `unblindMeltChange` (skipping `+amount <= 0+` signatures and looking up inactive keysets by `sig.id`):
+
+[source,typescript,file="ts-wallet-poc/src/quotes.ts"]
+----
+import {
+  bytesToHex,
+  compressPoint,
+  decompressPoint,
+  scalarMul,
+  sha256,
+  SECP256K1_G,
+  SECP256K1_N,
+} from "./curve.js";
+import { blindMessage, unblindSignature, verifyDleq } from "./dhke.js";
+import type { TokenV4Proof } from "./cbor.js";
+import type { VerifiedKeyset } from "./keyset.js";
+import type { SwapBlindSignature, SwapOutputMessage } from "./mint.js";
+
+const NUT20_DOMAIN = new TextEncoder().encode("Cashu_MintQuoteSig_v1");
+
+export interface BlankOutputRecord {
+  secret: string;
+  r: bigint;
+  output: SwapOutputMessage;
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  if (hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) {
+    throw new Error(`Invalid hex string: ${hex}`);
+  }
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function minimalBigEndian(amount: number): Uint8Array {
+  if (!Number.isSafeInteger(amount) || amount < 0) {
+    throw new Error(`Invalid NUT-20 amount: ${amount}`);
+  }
+  if (amount === 0) return new Uint8Array(0);
+  let hex = BigInt(amount).toString(16);
+  if (hex.length % 2 === 1) hex = "0" + hex;
+  return hexToBytes(hex);
+}
+
+function frameBytes(data: Uint8Array): Uint8Array {
+  const out = new Uint8Array(4 + data.length);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, data.length, false);
+  out.set(data, 4);
+  return out;
+}
+
+/**
+ * Build the NUT-20 framed message bytes (`Cashu_MintQuoteSig_v1`).
+ */
+export function buildNut20Message(
+  quote: string,
+  outputs: readonly SwapOutputMessage[]
+): Uint8Array {
+  const parts: Uint8Array[] = [
+    NUT20_DOMAIN,
+    frameBytes(new TextEncoder().encode(quote)),
+  ];
+  for (const out of outputs) {
+    parts.push(frameBytes(minimalBigEndian(out.amount)));
+    parts.push(frameBytes(hexToBytes(out.B_)));
+  }
+  const total = parts.reduce((acc, p) => acc + p.length, 0);
+  const joined = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    joined.set(part, offset);
+    offset += part.length;
+  }
+  return joined;
+}
+
+/**
+ * SHA-256 digest of the NUT-20 framed message ready for BIP-340 signing.
+ */
+export async function nut20MessageDigest(
+  quote: string,
+  outputs: readonly SwapOutputMessage[]
+): Promise<Uint8Array> {
+  return sha256(buildNut20Message(quote, outputs));
+}
+
+function bigIntToBytes32(n: bigint): Uint8Array {
+  return hexToBytes(n.toString(16).padStart(64, "0"));
+}
+
+function bytesToBigInt(bytes: Uint8Array): bigint {
+  let n = 0n;
+  for (const b of bytes) n = (n << 8n) | BigInt(b);
+  return n;
+}
+
+async function taggedHash(tag: string, data: Uint8Array): Promise<Uint8Array> {
+  const tagHash = await sha256(new TextEncoder().encode(tag));
+  const buf = new Uint8Array(64 + data.length);
+  buf.set(tagHash, 0);
+  buf.set(tagHash, 32);
+  buf.set(data, 64);
+  return sha256(buf);
+}
+
+/**
+ * Sign a NUT-20 mint request with a 64-byte BIP-340 Schnorr signature
+ * (100% browser-native, zero external dependencies).
+ */
+export async function signNut20Quote(
+  quote: string,
+  outputs: readonly SwapOutputMessage[],
+  privkeyHex: string,
+  auxRand?: Uint8Array
+): Promise<string> {
+  const skBytes = hexToBytes(privkeyHex);
+  if (skBytes.length !== 32) {
+    throw new Error("NUT-20 private key must be 32 bytes");
+  }
+  const d0 = bytesToBigInt(skBytes);
+  if (d0 <= 0n || d0 >= SECP256K1_N) {
+    throw new Error("NUT-20 private key out of range");
+  }
+  const P = scalarMul(d0, SECP256K1_G);
+  if (!P) throw new Error("Invalid NUT-20 public key");
+  const d = (P.y & 1n) === 0n ? d0 : SECP256K1_N - d0;
+  const px = bigIntToBytes32(P.x);
+  const msg = await nut20MessageDigest(quote, outputs);
+
+  const aux = auxRand ?? crypto.getRandomValues(new Uint8Array(32));
+  if (aux.length !== 32) {
+    throw new Error("BIP-340 auxRand must be 32 bytes");
+  }
+  const auxHash = await taggedHash("BIP0340/aux", aux);
+  const dBytes = bigIntToBytes32(d);
+  const t = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) t[i] = (dBytes[i] ?? 0) ^ (auxHash[i] ?? 0);
+
+  const nonceIn = new Uint8Array(96);
+  nonceIn.set(t, 0);
+  nonceIn.set(px, 32);
+  nonceIn.set(msg, 64);
+  const k0 = bytesToBigInt(await taggedHash("BIP0340/nonce", nonceIn)) % SECP256K1_N;
+  if (k0 === 0n) throw new Error("BIP-340 nonce collapsed to zero");
+
+  const R = scalarMul(k0, SECP256K1_G);
+  if (!R) throw new Error("BIP-340 nonce point collapsed");
+  const k = (R.y & 1n) === 0n ? k0 : SECP256K1_N - k0;
+  const rx = bigIntToBytes32(R.x);
+
+  const chalIn = new Uint8Array(96);
+  chalIn.set(rx, 0);
+  chalIn.set(px, 32);
+  chalIn.set(msg, 64);
+  const e = bytesToBigInt(await taggedHash("BIP0340/challenge", chalIn)) % SECP256K1_N;
+  const s = (k + e * d) % SECP256K1_N;
+
+  const sig = new Uint8Array(64);
+  sig.set(rx, 0);
+  sig.set(bigIntToBytes32(s), 32);
+  return bytesToHex(sig);
+}
+
+/**
+ * NUT-08 blank output count: `0` when `amount == 0`, else
+ * `max(ceil(log2(amount)), 1)` via exact BigInt bit-length arithmetic.
+ */
+export function calculateBlankOutputCount(amount: number): number {
+  if (!Number.isSafeInteger(amount) || amount < 0) {
+    throw new Error(`Invalid blank output basis: ${amount}`);
+  }
+  if (amount === 0) return 0; // <1>
+  if (amount === 1) return 1; // <2>
+  return (BigInt(amount) - 1n).toString(2).length; // <3>
+}
+
+function randomSecretHex(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return bytesToHex(bytes);
+}
+
+function randomScalar(): bigint {
+  const bytes = new Uint8Array(32);
+  while (true) {
+    crypto.getRandomValues(bytes);
+    let n = 0n;
+    for (const b of bytes) n = (n << 8n) | BigInt(b);
+    if (n > 0n && n < SECP256K1_N) return n;
+  }
+}
+
+/**
+ * Generate `count` NUT-08 blank outputs (`amount: 0`) and retain `(secret, r)`.
+ */
+export async function createBlankOutputs(
+  count: number,
+  keysetId: string
+): Promise<BlankOutputRecord[]> {
+  if (!Number.isSafeInteger(count) || count < 0) {
+    throw new Error(`Invalid blank output count: ${count}`);
+  }
+  const records: BlankOutputRecord[] = [];
+  const encoder = new TextEncoder();
+  for (let i = 0; i < count; i++) {
+    const secret = randomSecretHex();
+    const r = randomScalar();
+    const B_ = await blindMessage(encoder.encode(secret), r);
+    records.push({
+      secret,
+      r,
+      output: {
+        amount: 0,
+        id: keysetId,
+        B_: compressPoint(B_),
+      },
+    });
+  }
+  return records;
+}
+
+/**
+ * Unblind NUT-08 melt change signatures, defensively skipping `amount <= 0`
+ * and honoring deactivated keysets by looking up each signature's `id`.
+ */
+export async function unblindMeltChange(
+  blanks: readonly BlankOutputRecord[],
+  changeSigs: readonly SwapBlindSignature[],
+  keysets: ReadonlyMap<string, VerifiedKeyset>
+): Promise<TokenV4Proof[]> {
+  const proofs: TokenV4Proof[] = [];
+  let blankIdx = 0;
+  for (const sig of changeSigs) {
+    if (sig.amount <= 0) {
+      blankIdx += 1;
+      continue;
+    }
+    const blank = blanks[blankIdx];
+    if (!blank) {
+      throw new Error(`Missing blank output record at index ${blankIdx}`);
+    }
+    blankIdx += 1;
+    const ks = keysets.get(sig.id.toLowerCase()) ?? keysets.get(sig.id);
+    if (!ks) {
+      throw new Error(`Unknown keyset ${sig.id} for melt change`);
+    }
+    const pubHex = ks.keys[String(sig.amount)];
+    if (!pubHex) {
+      throw new Error(`Missing pubkey for amount ${sig.amount} in ${sig.id}`);
+    }
+    const A = decompressPoint(pubHex);
+    const C_ = decompressPoint(sig.C_);
+    if (sig.dleq) {
+      const B_ = decompressPoint(blank.output.B_);
+      const ok = await verifyDleq(
+        B_,
+        C_,
+        { e: sig.dleq.e, s: sig.dleq.s },
+        A
+      );
+      if (!ok) {
+        throw new Error(
+          `Invalid NUT-12 DLEQ on melt change at index ${blankIdx - 1}`
+        );
+      }
+    }
+    const C = unblindSignature(C_, blank.r, A);
+    const proof: TokenV4Proof = {
+      amount: sig.amount,
+      id: sig.id,
+      secret: blank.secret,
+      C: compressPoint(C),
+    };
+    if (sig.dleq) {
+      proof.dleq = {
+        e: sig.dleq.e,
+        s: sig.dleq.s,
+        r: blank.r.toString(16).padStart(64, "0"),
+      };
+    }
+    proofs.push(proof);
+  }
+  return proofs;
+}
+----
+<1> Zero reserve requires zero blank outputs.
+<2> Explicit `amount === 1` guard kept for readability (`0n.toString(2).length` is also `1`).
+<3> For `+n >= 2+`, the binary bit length of `n - 1` equals `ceil(log2(n))` (e.g., `4 - 1 = 3 = 0b11` -> `2` bits) with zero floating-point drift.
+
+We add the six BOLT11 client methods to `MintClient` in `src/mint.ts` and export the new symbols from `src/index.ts`:
+
+[source,typescript,file="ts-wallet-poc/src/mint.ts"]
+----
+import type {
+  GetKeysResponse,
+  GetKeysetsResponse,
+  MintInfo,
+} from "./keyset.js";
+
+export type FetchFn = typeof fetch;
+
+export interface HealthResponse {
+  status: string;
+  name: string;
+  version: string;
+}
+
+export type MintInfoStub = MintInfo;
+
+export interface SwapInputProof {
+  amount: number;
+  id: string;
+  secret: string;
+  C: string;
+}
+
+export interface SwapOutputMessage {
+  amount: number;
+  id: string;
+  B_: string;
+}
+
+export interface SwapBlindSignature {
+  amount: number;
+  id: string;
+  C_: string;
+  dleq?: { e: string; s: string };
+}
+
+export interface PostSwapRequest {
+  inputs: SwapInputProof[];
+  outputs: SwapOutputMessage[];
+}
+
+export interface PostSwapResponse {
+  signatures: SwapBlindSignature[];
+}
+
+export interface CheckStateResponse {
+  states: Array<{
+    Y: string;
+    state: "UNSPENT" | "PENDING" | "SPENT";
+    witness: string | null;
+  }>;
+}
+
+export interface MintQuoteBolt11Request {
+  amount: number;
+  unit: string;
+  description?: string;
+  pubkey?: string;
+}
+
+export interface MintQuoteBolt11Response {
+  quote: string;
+  request: string;
+  amount: number;
+  unit: string;
+  method: string;
+  state?: string;
+  expiry: number;
+  amount_paid: number;
+  amount_issued: number;
+  updated_at: number;
+  pubkey?: string;
+}
+
+export interface MintBolt11Request {
+  quote: string;
+  outputs: SwapOutputMessage[];
+  signature?: string;
+}
+
+export interface MeltQuoteBolt11Request {
+  request: string;
+  unit: string;
+}
+
+export interface MeltQuoteBolt11Response {
+  quote: string;
+  request: string;
+  amount: number;
+  unit: string;
+  method: string;
+  fee_reserve: number;
+  state: "UNPAID" | "PENDING" | "PAID";
+  expiry: number;
+  payment_preimage: string | null;
+  change?: SwapBlindSignature[];
+}
+
+export interface MeltBolt11Request {
+  quote: string;
+  inputs: SwapInputProof[];
+  outputs?: SwapOutputMessage[];
+  prefer_async?: boolean;
+}
+
+export class MintHttpError extends Error {
+  readonly status: number;
+  readonly code?: number;
+  constructor(status: number, message: string, code?: number) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export class MintClient {
+  readonly mintUrl: string;
+  private readonly fetchFn: FetchFn;
+
+  constructor(mintUrl: string, fetchFn: FetchFn = fetch) {
+    this.mintUrl = mintUrl.replace(/\/+$/, "");
+    this.fetchFn = fetchFn;
+  }
+
+  private async requestJson<T>(
+    method: "GET" | "POST",
+    path: string,
+    body?: unknown
+  ): Promise<T> {
+    const init: RequestInit =
+      method === "POST"
+        ? {
+            method,
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          }
+        : { method };
+    const res = await this.fetchFn(`${this.mintUrl}${path}`, init);
+    if (!res.ok) {
+      let code: number | undefined;
+      let detail = `Mint HTTP ${res.status} on ${method} ${path}`;
+      try {
+        const err = (await res.json()) as { detail?: string; code?: number };
+        if (typeof err.detail === "string") detail = err.detail;
+        if (typeof err.code === "number") code = err.code;
+      } catch {
+        // non-JSON error body
+      }
+      throw new MintHttpError(res.status, detail, code);
+    }
+    return (await res.json()) as T;
+  }
+
+  async checkHealth(): Promise<HealthResponse> {
+    return this.requestJson<HealthResponse>("GET", "/health");
+  }
+
+  async getInfo(): Promise<MintInfo> {
+    return this.requestJson<MintInfo>("GET", "/v1/info");
+  }
+
+  async getKeys(): Promise<GetKeysResponse> {
+    return this.requestJson<GetKeysResponse>("GET", "/v1/keys");
+  }
+
+  async getKeysById(keysetId: string): Promise<GetKeysResponse> {
+    return this.requestJson<GetKeysResponse>(
+      "GET",
+      `/v1/keys/${encodeURIComponent(keysetId)}`
+    );
+  }
+
+  async getKeysets(): Promise<GetKeysetsResponse> {
+    return this.requestJson<GetKeysetsResponse>("GET", "/v1/keysets");
+  }
+
+  async postSwap(req: PostSwapRequest): Promise<PostSwapResponse> {
+    return this.requestJson<PostSwapResponse>("POST", "/v1/swap", req);
+  }
+
+  async checkState(ys: readonly string[]): Promise<CheckStateResponse> {
+    return this.requestJson<CheckStateResponse>("POST", "/v1/checkstate", {
+      Ys: ys,
+    });
+  }
+
+  async createMintQuoteBolt11(
+    req: MintQuoteBolt11Request
+  ): Promise<MintQuoteBolt11Response> {
+    return this.requestJson("POST", "/v1/mint/quote/bolt11", req);
+  }
+
+  async getMintQuoteBolt11(quoteId: string): Promise<MintQuoteBolt11Response> {
+    return this.requestJson(
+      "GET",
+      `/v1/mint/quote/bolt11/${encodeURIComponent(quoteId)}`
+    );
+  }
+
+  async mintBolt11(req: MintBolt11Request): Promise<PostSwapResponse> {
+    return this.requestJson("POST", "/v1/mint/bolt11", req);
+  }
+
+  async createMeltQuoteBolt11(
+    req: MeltQuoteBolt11Request
+  ): Promise<MeltQuoteBolt11Response> {
+    return this.requestJson("POST", "/v1/melt/quote/bolt11", req);
+  }
+
+  async getMeltQuoteBolt11(quoteId: string): Promise<MeltQuoteBolt11Response> {
+    return this.requestJson(
+      "GET",
+      `/v1/melt/quote/bolt11/${encodeURIComponent(quoteId)}`
+    );
+  }
+
+  async meltBolt11(req: MeltBolt11Request): Promise<MeltQuoteBolt11Response> {
+    return this.requestJson("POST", "/v1/melt/bolt11", req);
+  }
+}
+----
+
+[source,typescript,file="ts-wallet-poc/src/index.ts",mode="append"]
+----
+
+export {
+  type MintQuoteBolt11Request,
+  type MintQuoteBolt11Response,
+  type MintBolt11Request,
+  type MeltQuoteBolt11Request,
+  type MeltQuoteBolt11Response,
+  type MeltBolt11Request,
+} from "./mint.js";
+
+export {
+  type BlankOutputRecord,
+  buildNut20Message,
+  nut20MessageDigest,
+  signNut20Quote,
+  calculateBlankOutputCount,
+  createBlankOutputs,
+  unblindMeltChange,
+} from "./quotes.js";
+----
+
+=== Hands-On Exercises
+
+1. **Blank-output sizing and change split:** A melt quote has `amount = 500`, `fee_reserve = 25`, and Alice's input keyset charges `100 ppk`. She submits a `512`-sat proof and a `32`-sat proof (total `544` sats). What is her input fee? Does her input total satisfy `amount + fee_reserve + input_fee`? How many blank outputs does `NUT-08` require for `fee_reserve = 25` versus full overage (`544 - 500 = 44`), and if the Lightning payment settles for an actual fee of `4` sats, what exact power-of-two denominations are returned in `change`?
+2. **`NUT-20` framing and BOLT12 locks:** Why does `NUT-20` frame every `quote`, `amount`, and `B_` with a 4-byte length (`frame(x)`) instead of simply concatenating them? Write out the exact hex of `frame(minimal_be(1000))`. And why does `NUT-25` (BOLT12) make `pubkey` mandatory on every mint quote?
+3. **Expiry and dropped-melt polling:** Suppose a user pays a BOLT11 mint quote 10 seconds before `expiry`, then loses internet connectivity for an hour before calling `POST /v1/mint/bolt11`. Should the Mint issue the ecash or return `20007`? Now suppose a wallet sends `POST /v1/melt/bolt11`, the connection drops, and an immediate `GET /v1/melt/quote/bolt11/{quote_id}` returns `UNPAID`. Why must the wallet *not* assume the melt failed and release its proofs right away?
+4. **Testing `NUT-20` tampering (coding):** In `rust-mint-poc/src/quotes.rs`, add a unit test that creates a fresh paid, locked mint quote, signs a valid `NUT-20` mint request for two outputs `[16, 4]`, then—before calling `process_mint_bolt11`—replaces the second output's `B_` with a different valid compressed `secp256k1` point, confirming the Mint rejects the tampered request with `code == 20008`.
+
+include::snippets/quiz-ch07.adoc[]
+
+=== What Comes Next
+
+Our Mint and Wallet now support the full lifecycle of ecash: minting from Lightning quotes (`NUT-04`/`20`/`23`), swapping and transferring via `cashuB` (`NUT-00`/`03`/`07`), and melting back to Lightning with `NUT-08` change (`NUT-05`/`08`/`23`).
+Yet one critical vulnerability remains: every proof secret `x` and blinding factor `r` our PoC generated so far was purely random, and our PoC Mint does not persist issued signatures—if Alice's phone dies or drops a mint/swap response, her ecash is gone forever.
+In <<ch08_wallets_and_recovery>>, we replace random proof outputs with BIP-39 seeds and `NUT-13` HMAC-SHA256 (plus legacy BIP-32) derivation, and add Mint-side signature persistence and restoration (`POST /v1/restore`, `NUT-09`), allowing a wallet to recover any seed-derived outputs whose blind signatures the Mint stored.

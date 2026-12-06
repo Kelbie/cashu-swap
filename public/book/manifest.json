@@ -1,0 +1,142 @@
+[
+  {
+    "id": "preface",
+    "kind": "front",
+    "number": "",
+    "title": "Preface",
+    "minutes": 1
+  },
+  {
+    "id": "acknowledgments",
+    "kind": "front",
+    "number": "",
+    "title": "Attribution & Upstream Contributors",
+    "minutes": 3
+  },
+  {
+    "id": "ch01",
+    "kind": "chapter",
+    "number": "1",
+    "title": "Introduction",
+    "minutes": 19
+  },
+  {
+    "id": "ch02",
+    "kind": "chapter",
+    "number": "2",
+    "title": "How Cashu Works",
+    "minutes": 20
+  },
+  {
+    "id": "ch03",
+    "kind": "chapter",
+    "number": "3",
+    "title": "Cryptographic Foundations",
+    "minutes": 22
+  },
+  {
+    "id": "ch04",
+    "kind": "chapter",
+    "number": "4",
+    "title": "Blind Signatures: BDHKE and DLEQ Proofs",
+    "minutes": 21
+  },
+  {
+    "id": "ch05",
+    "kind": "chapter",
+    "number": "5",
+    "title": "Keysets, Denominations, Fees, and Mint Info",
+    "minutes": 34
+  },
+  {
+    "id": "ch06",
+    "kind": "chapter",
+    "number": "6",
+    "title": "Proofs, Tokens, Swaps, and Double-Spend Prevention",
+    "minutes": 45
+  },
+  {
+    "id": "ch07",
+    "kind": "chapter",
+    "number": "7",
+    "title": "Minting and Melting: Lightning and Quotes",
+    "minutes": 47
+  },
+  {
+    "id": "ch08",
+    "kind": "chapter",
+    "number": "8",
+    "title": "Deterministic Wallets, Counters, and Recovery",
+    "minutes": 40
+  },
+  {
+    "id": "ch09",
+    "kind": "chapter",
+    "number": "9",
+    "title": "Spending Conditions: P2PK, Multisig, Timelocks, and HTLCs",
+    "minutes": 50
+  },
+  {
+    "id": "ch10",
+    "kind": "chapter",
+    "number": "10",
+    "title": "Payment Requests, Subscriptions, and Multi-Mint Flows",
+    "minutes": 41
+  },
+  {
+    "id": "ch11",
+    "kind": "chapter",
+    "number": "11",
+    "title": "Authentication, Signatories, and Production Mint Operations",
+    "minutes": 29
+  },
+  {
+    "id": "ch12",
+    "kind": "chapter",
+    "number": "12",
+    "title": "Keysets v3: BLS12-381 Pairings and Whole-Transaction Transcripts",
+    "minutes": 27
+  },
+  {
+    "id": "ch13",
+    "kind": "chapter",
+    "number": "13",
+    "title": "Nutroot and Key Blinding: Private Spending Trees",
+    "minutes": 26
+  },
+  {
+    "id": "ch14",
+    "kind": "chapter",
+    "number": "14",
+    "title": "Security, Threat Models, and Real-World Applications",
+    "minutes": 25
+  },
+  {
+    "id": "appa",
+    "kind": "appendix",
+    "number": "A",
+    "title": "NUTs Specification Index",
+    "minutes": 4
+  },
+  {
+    "id": "appb",
+    "kind": "appendix",
+    "number": "B",
+    "title": "Minimal Proof-of-Concept Architecture",
+    "minutes": 6
+  },
+  {
+    "id": "appd",
+    "kind": "appendix",
+    "number": "C",
+    "title": "Review Question Answer Key",
+    "minutes": 8
+  },
+  {
+    "id": "glossary",
+    "kind": "back",
+    "number": "",
+    "title": "Glossary of Symbols & Terms",
+    "minutes": 15
+  }
+]

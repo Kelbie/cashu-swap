@@ -1,7 +1,7 @@
 // The suite's four tools and where each lives. One path per tool; everything after the path
 // (Debug's #hash) belongs to the tool.
 
-export type ToolId = 'swap' | 'debug' | 'recover' | 'token'
+export type ToolId = 'swap' | 'debug' | 'recover' | 'token' | 'book'
 
 /** What every tool is given: whether it's the one on screen. A tool that isn't must not listen
  *  for pastes, write to the address bar, or leave a dialog open over another tool. */
@@ -63,6 +63,15 @@ export const TOOLS: Tool[] = [
     title: 'Token cleaner & repairer',
     promise: 'Repaired in your browser. Only the token’s own mint is asked about its proofs.',
   },
+  {
+    id: 'book',
+    path: '/book',
+    tab: 'Book',
+    name: 'Mastering Cashu',
+    kind: 'Chaumian Ecash on Bitcoin',
+    title: 'Chaumian Ecash on Bitcoin',
+    promise: 'Read online or download the PDF. Runs entirely in your browser.',
+  },
 ]
 
 export const DEFAULT_TOOL: ToolId = 'swap'
@@ -75,10 +84,16 @@ export const tool = (id: ToolId): Tool => byId[id]
  *  `#/clean-token` is the Token tab. */
 export function resolve(pathname: string, hash: string): { id: ToolId; redirect?: string } {
   if (hash === '#/clean-token') return { id: 'token', redirect: '/token' }
-  const first = `/${pathname.split('/').filter(Boolean)[0] ?? ''}`.toLowerCase()
+  const parts = pathname.split('/').filter(Boolean)
+  const first = `/${parts[0] ?? ''}`.toLowerCase()
   if (first === '/restore') return { id: 'recover', redirect: `/recover${hash === '#/recover' ? '' : hash}` }
   const found = TOOLS.find((t) => t.path === first)
   if (!found) return { id: DEFAULT_TOOL, redirect: tool(DEFAULT_TOOL).path }
+  if (found.id === 'book') {
+    const clean = parts.length > 1 ? `/book/${parts[1]!.toLowerCase()}` : '/book'
+    if (pathname !== clean) return { id: 'book', redirect: `${clean}${hash}` }
+    return { id: 'book' }
+  }
   // Cashu Recovery's own old hash route, and anything below a tool's path, fold onto the path.
   if (pathname !== found.path || hash === '#/recover') return { id: found.id, redirect: `${found.path}${hash === '#/recover' ? '' : hash}` }
   return { id: found.id }

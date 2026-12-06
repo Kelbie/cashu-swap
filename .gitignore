@@ -26,3 +26,13 @@ dist-ssr
 # Playwright
 /test-results/
 /playwright-report/
+
+# Mastering Cashu — private upstream audit findings & local build outputs (never public)
+/book/private/
+/book/UPSTREAM_AUDIT.md
+/book/appc_upstream_findings.adoc
+/book/research/
+/book/code/rust-mint-poc/target/
+/book/code/ts-wallet-poc/dist/
+/book/code/ts-wallet-poc/node_modules/
+/book/tools/__pycache__/

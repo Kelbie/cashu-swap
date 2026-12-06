@@ -1,0 +1,914 @@
+<div class="sect1">
+<h2 id="ch04_blind_signatures">Blind Signatures: BDHKE and DLEQ Proofs</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>With <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">[ch03_cryptographic_foundations]</a>'s real 256-bit <code>secp256k1</code> primitives and <code>hash_to_curve</code> in hand, we now build Cashu&#8217;s full blind-signature protocol (<strong>BDHKE</strong>, <code>NUT-00</code>), then walk through a hand-checkable <strong>DLEQ proof</strong> (<code>NUT-12</code>) that lets wallets verify the Mint signed with the expected denomination key, and wire both directly on top of <code>curve.rs</code> and <code>curve.ts</code>.</p>
+</div>
+<div class="sect2">
+<h3 id="_production_bdhke_on_secp256k1_nut_00">Production BDHKE on <code>secp256k1</code> (<code>NUT-00</code>)</h3>
+<div class="paragraph">
+<p>Every Cashu Mint holds one private scalar <code>k</code> (<code>1 &lt;= k &lt; n</code>) per denomination within a keyset and publishes <code>K = k · G</code>. With <code>secp256k1</code> arithmetic and <code>hash_to_curve</code> from <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">[ch03_cryptographic_foundations]</a>, the four-step BDHKE protocol is complete:</p>
+</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p><strong>Blind (Alice):</strong> Pick a random plain secret string <code>x</code> (recommended: 64-character lowercase hex from 32 random bytes), hash its UTF-8 bytes to a curve point <code>Y = hash_to_curve(utf8(x))</code>, pick a random blinding factor <code>r</code> (<code>1 &lt;= r &lt; n</code>), and compute <code>B_ = Y + r · G</code> (re-sampling <code>r</code> if the astronomically unlikely <code>B_ = O</code> ever occurred). Send <code>B_</code> to Bob.</p>
+</li>
+<li>
+<p><strong>Sign (Bob):</strong> Compute <code>C_ = k · B_</code> and return <code>C_</code> to Alice.</p>
+</li>
+<li>
+<p><strong>Unblind (Alice):</strong> Compute <code>C = C_ - r · K = k · (Y + r · G) - r · (k · G) = k · Y</code>. Store <code>(x, C)</code> inside a <code>Proof</code>.</p>
+</li>
+<li>
+<p><strong>Verify (Bob):</strong> When Carol redeems <code>(x, C)</code>, Bob selects the private key <code>k</code> for the proof&#8217;s keyset <code>id</code> and <code>amount</code>, recomputes <code>Y = hash_to_curve(utf8(x))</code>, checks that <code>Y</code> is not already spent and <code>k · Y == C</code>, and marks <code>Y</code> spent.</p>
+</li>
+</ol>
+</div>
+<div class="admonitionblock important">
+<table>
+<tr>
+<td class="icon">
+<div class="title">Important</div>
+</td>
+<td class="content">
+<div class="paragraph">
+<p><strong>Reject <code>r = 0</code> and out-of-range scalars:</strong> If <code>r = 0</code>, then <code>B_ = Y + 0 · G = Y</code>, sending the unblinded secret point straight to Bob and destroying privacy. Always enforce <code>1 &lt;= r &lt; n</code> before blinding or unblinding.<sup class="footnote">[<a id="_footnoteref_1" class="footnote" href="#_footnotedef_1" title="View footnote.">1</a>]</sup></p>
+</div>
+</td>
+</tr>
+</table>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_why_bdhke_alone_is_not_enough_mismatched_signatures_and_offline_checks">Why BDHKE Alone Is Not Enough: Mismatched Signatures and Offline Checks</h3>
+<div class="paragraph">
+<p>BDHKE leaves two gaps:</p>
+</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p><strong>Undetectable bad or mismatched signatures (silently corrupting <code>C</code> from <a href="/book/ch01#ch01_intro" data-book-nav="ch01">[ch01_intro]</a>):</strong> When Bob returns <code>C_</code>, Alice does not know Bob&#8217;s secret <code>k</code>. If Bob signs Alice&#8217;s <code>B_</code> with a wrong or undisclosed key <code>k' ≠ k</code> instead of the advertised key <code>K = k · G</code>, Alice unblinds with <code>K</code> to obtain a corrupted, worthless <code>C = k' · Y + r · (k' - k) · G</code>—and cannot detect the failure until she tries to spend it later.</p>
+</li>
+<li>
+<p><strong>No offline signature check:</strong> Without knowing <code>k</code>, Carol cannot verify that <code>(x, C)</code> bears a genuine signature under <code>K</code> until she contacts Bob online.</p>
+</li>
+</ol>
+</div>
+<div class="paragraph">
+<p><code>NUT-12</code> is an optional extension that addresses both gaps with a <strong>Discrete Log Equality (DLEQ)</strong> proof (a Chaum-Pedersen zero-knowledge proof) proving that the <strong>same</strong> secret scalar maps <code>G</code> to Bob&#8217;s expected public key and <code>B_</code> to <code>C_</code>, without revealing that scalar. (Whenever a <code>BlindSignature</code> or <code>Proof</code> carries a <code>dleq</code> field—and the wallet has Bob&#8217;s expected denomination key <code>A</code>—the wallet <strong>MUST</strong> verify it; if <code>dleq</code> is absent, no offline signature check is available.)</p>
+</div>
+<div class="admonitionblock note">
+<table>
+<tr>
+<td class="icon">
+<div class="title">Note</div>
+</td>
+<td class="content">
+<div class="paragraph">
+<p><strong>Split-view key distribution:</strong> A DLEQ proof proves Bob signed with the private key behind the public key <code>K</code> Alice was <strong>given</strong>. By itself, DLEQ cannot detect a split-view Mint that advertises a unique public key <code>K' = k' · G</code> exclusively to Alice and proves consistency with <code>K'</code>; verifying keyset-ID integrity (<a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">[ch05_keysets_and_mints]</a>) plus out-of-band comparison across users is required to catch split views.</p>
+</div>
+</td>
+</tr>
+</table>
+</div>
+<div class="admonitionblock note">
+<table>
+<tr>
+<td class="icon">
+<div class="title">Note</div>
+</td>
+<td class="content">
+<div class="paragraph">
+<p><strong>Notation bridge (<code>NUT-00</code> vs. <code>NUT-12</code>):</strong> <code>NUT-12</code> writes Bob&#8217;s key pair as <code>(a, A)</code> instead of <code>(k, K)</code>, and writes <code>B'</code>/<code>C'</code> instead of <code>B_</code>/<code>C_</code>. <code>NUT-12</code> also reuses the letter <code>r</code> for Bob&#8217;s temporary DLEQ nonce, even though <code>NUT-00</code> uses <code>r</code> for Alice&#8217;s blinding factor.<sup class="footnote">[<a id="_footnoteref_2" class="footnote" href="#_footnotedef_2" title="View footnote.">2</a>]</sup> We keep <code>k</code>/<code>K</code>/<code>B_</code>/<code>C_</code> through the hand-checkable walkthrough below, then switch to <code>NUT-12</code>'s <code>a</code>/<code>A</code>/<code>B'</code>/<code>C'</code> from <a href="#ch04_prod_nut12">Production <code>NUT-12</code> Wire Rules and Offline Verification</a> onward—and we write <code>r_dleq</code> for Bob&#8217;s DLEQ nonce and <code>r</code> for Alice&#8217;s blinding factor throughout.</p>
+</div>
+</td>
+</tr>
+</table>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_dleq_intuition_checkable_small_curve_numbers">DLEQ Intuition: Checkable Small-Curve Numbers</h3>
+<div class="paragraph">
+<p>A DLEQ proof follows a three-step <strong>commit → challenge → response</strong> rhythm: Bob commits to a fresh secret <strong>nonce</strong> ("number used once") by computing two commitment points <code>(R1, R2)</code> and locking them into a hash <strong>challenge</strong> <code>e</code>, then replies with a single masked scalar <code>s</code> that proves he knows <code>k</code> without leaking it:</p>
+</div>
+<div class="imageblock">
+<div class="content">
+<img src="/book/images/ch04-dleq-commit-challenge-response.svg" alt="NUT-12 DLEQ Commit-Challenge-Response Flow" width="100%">
+</div>
+</div>
+<div class="paragraph">
+<p>Check every step by hand on our <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">[ch03_cryptographic_foundations]</a> small curve (<code>p = 43</code>, group order <code>n = 31</code>, <code>G = (2, 12)</code>), using Bob&#8217;s key <code>k = 7</code>, <code>K = (25, 18)</code>, Alice&#8217;s <code>Y = (12, 12)</code>, <code>r = 3</code>, <code>B_ = (32, 40)</code>, <code>C_ = (29, 12)</code>, and <code>C = (21, 18)</code>:</p>
+</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p><strong>Commit (<code>r_dleq = 6</code>):</strong> Bob picks a secret one-time nonce <code>r_dleq = 6</code> and multiplies <strong>both</strong> <code>G</code> and <code>B_</code> by <code>6</code>:</p>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code>R1 = 6 · G  = (29, 31)
+R2 = 6 · B_ = (34, 3)</code></pre>
+</div>
+</div>
+</li>
+<li>
+<p><strong>Challenge (<code>e = 4</code>):</strong> In real <code>NUT-12</code>, <code>e</code> is computed by hashing <code>(R1, R2, K, C_)</code> so Bob cannot choose a convenient <code>e</code> after the fact. For our hand check, suppose that hash gives <code>e = 4</code>.</p>
+</li>
+<li>
+<p><strong>Response (<code>s = 3</code>):</strong> Bob blends his nonce <code>r_dleq = 6</code> with his private key <code>k = 7</code> modulo <code>n = 31</code> (the curve&#8217;s group order from <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">[ch03_cryptographic_foundations]</a>):</p>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code>s = (r_dleq + e × k) mod 31
+  = (6 + 4 × 7) mod 31
+  = 34 mod 31 = 3</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Publishing <code>s</code> does not reveal <code>k</code> because the fresh secret nonce <code>r_dleq</code> masks <code>e × k</code> (as before, small order-31 curves are only for teaching). Bob sends <code>{ e: 4, s: 3 }</code> alongside <code>C_</code>.</p>
+</div>
+</li>
+<li>
+<p><strong>Verify:</strong> Alice does not know <code>r_dleq</code> or <code>k</code>, yet she rebuilds <code>R1</code> and <code>R2</code> from <code>s</code>, <code>e</code>, <code>K</code>, and <code>C_</code> (using <code>-25 + 31 = 6 mod 31</code>):</p>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code>R1_chk = s·G  - e·K  = 3·G  - 4·(7·G)  = -25·G  = 6·G  = (29, 31)
+R2_chk = s·B_ - e·C_ = 3·B_ - 4·(7·B_) = -25·B_ = 6·B_ = (34, 3)</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Both commitments match <code>(29, 31)</code> and <code>(34, 3)</code>, so Alice rehashes <code>(R1_chk, R2_chk, K, C_)</code> and confirms the digest equals Bob&#8217;s supplied <code>e</code>. With any mismatched key <code>k' ≠ 7</code>, swapping <code>C_' = k' · B_</code> into this transcript yields <code>R2_chk = (6 + 4 × (7 - k')) · B_ ≠ R2</code>, changing the hash input. Why can&#8217;t a cheating Bob instead build a <strong>fresh</strong> <code>(e', s')</code> for <code>k' ≠ 7</code>? Because <code>e</code> comes from a <strong>Fiat-Shamir hash</strong> (<code>hash_e(R1, R2, K, C_)</code>): once Bob commits to <code>(R1, R2)</code>, the SHA-256 challenge <code>e</code> is unpredictable, and fixing <code>R1_chk == R1</code> under <code>K</code> uniquely pins <code>s</code>—leaving Bob no freedom to also satisfy <code>R2_chk == R2</code> under <code>C_'</code> unless <code>k' == k</code> (forging a matching transcript on 256-bit <code>secp256k1</code> is computationally infeasible).</p>
+</div>
+</li>
+</ol>
+</div>
+<div class="sect3">
+<h4 id="_why_nonce_reuse_leaks_the_mints_private_key">Why Nonce Reuse Leaks the Mint&#8217;s Private Key</h4>
+<div class="paragraph">
+<p>What happens if Bob ever reuses the same nonce <code>r_dleq = 6</code> under the same denomination key <code>k = 7</code> on a second, distinct challenge <code>e2 = 9</code>? His second response is <code>s2 = (6 + 9 × 7) mod 31 = 69 mod 31 = 7</code>. Anyone who sees <code>(e1 = 4, s1 = 3)</code> and <code>(e2 = 9, s2 = 7)</code> subtracts the two equations—canceling <code>r_dleq</code> completely—and solves for <code>k</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code>s2 - s1 ≡ (e2 - e1) × k (mod 31)
+
+k = (s2 - s1) × (e2 - e1)^(-1) mod 31
+  = (7 - 3) × (9 - 4)^(-1) mod 31
+  = 4 × 5^(-1) mod 31
+  = 4 × 25 mod 31        (since 5 × 25 = 125 = 4 × 31 + 1)
+  = 100 mod 31 = 7</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>A single repeated nonce under the same denomination key across two different challenges exposes that key completely—which is why <code>NUT-12</code> specifies deterministic nonce derivation below.</p>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="ch04_prod_nut12">Production <code>NUT-12</code> Wire Rules and Offline Verification</h3>
+<div class="paragraph">
+<p>Using <code>NUT-12</code> notation (<code>a</code>/<code>A</code>, <code>B'</code>/<code>C'</code>) from here on, the scalars <code>e</code>, <code>s</code>, and Alice&#8217;s <code>r</code> (in <code>Proof.dleq</code>) are 32-byte big-endian values encoded in JSON as 64-character lowercase hex strings (and as raw 32-byte values in V4 CBOR tokens).</p>
+</div>
+<div class="sect3">
+<h4 id="_deterministic_nonce_derivation_and_the_hash_e_quirk">Deterministic Nonce Derivation and the <code>hash_e</code> Quirk</h4>
+<div class="paragraph">
+<p>To eliminate random-number-generator (RNG) nonce-reuse bugs, <code>NUT-12</code> derives <code>r_dleq</code> using <strong>HMAC-SHA256</strong> (a keyed hash: only the holder of <code>a</code> can reproduce its output) with <strong>rejection sampling</strong> (<code>0 &lt; r_dleq &lt; n</code>):<sup class="footnote">[<a id="_footnoteref_3" class="footnote" href="#_footnotedef_3" title="View footnote.">3</a>]</sup></p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code>for ctr from 0 to 255 (single byte):
+    digest = HMAC-SHA256(
+        key  = a (32-byte big-endian),
+        data = "Cashu_DLEQ_R_v1" || A_uncomp || B'_uncomp ||
+               C'_uncomp || ctr
+    )
+    r_dleq = big_endian_uint256(digest)
+    if 0 &lt; r_dleq &lt; n:
+        return r_dleq
+error("nonce derivation failed")</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Why use rejection sampling (<code>0 &lt; r_dleq &lt; n</code>) instead of reducing <code>digest mod n</code>? Reducing a uniform integer modulo a non-power-of-two <code>n</code> introduces <strong>modulo bias</strong> in principle (just as mapping a 10-sided die <code>0</code>–<code>9</code> via <code>mod 6</code> makes <code>0</code>–<code>3</code> appear twice as often as <code>4</code>–<code>5</code>). On a 256-bit digest, rejection happens with probability only about <code>1 in 2^128</code> (<code>ctr = 0</code> almost always succeeds), and rejection sampling cleanly excludes <code>0</code> and <code>&gt;= n</code> while guaranteeing identical deterministic bytes across every implementation. (Note that deriving the same deterministic nonce if Alice submits an identical <code>B'</code> twice is safe: both calls produce the exact same challenge <code>e</code> and response <code>s</code>, so <code>e2 - e1 = 0</code> leaks nothing.) Mints <strong>SHOULD</strong> use this deterministic derivation; any Mint using random nonces <strong>MUST</strong> use a cryptographically secure RNG.</p>
+</div>
+<div class="paragraph">
+<p>Be careful with the two different uncompressed-point encodings inside <code>NUT-12</code>:</p>
+</div>
+<div class="imageblock">
+<div class="content">
+<img src="/book/images/ch04-dleq-hash-e-encoding.svg" alt="Two Uncompressed Point Encodings Inside NUT-12" width="100%">
+</div>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><strong>Nonce HMAC input:</strong> hashes <strong>raw 65-byte uncompressed SEC1 points</strong> (<code>0x04 || X || Y</code>) — <code>15 + 3 × 65 + 1 = 211</code> raw bytes.</p>
+</li>
+<li>
+<p><strong>Challenge <code>hash_e(R1, R2, A, C')</code>:</strong> serializes each of the four points as 65-byte uncompressed SEC1, encodes each to <strong>130 lowercase ASCII hex characters</strong>, concatenates all four into a <strong>520-character ASCII string</strong>, and computes <code>SHA256</code> over those 520 ASCII bytes.<sup class="footnote">[<a id="_footnoteref_4" class="footnote" href="#_footnotedef_4" title="View footnote.">4</a>]</sup></p>
+</li>
+</ul>
+</div>
+</div>
+<div class="sect3">
+<h4 id="_alice_online_vs_carol_offline_verification">Alice Online vs. Carol Offline Verification</h4>
+<div class="paragraph">
+<p>Bob&#8217;s receipt <code>{ e, s }</code> was issued for Alice&#8217;s <strong>blinded</strong> coin <code>(B', C')</code>. When Alice passes the unblinded <code>Proof</code> <code>(secret, C)</code> to Carol, Carol uses Alice&#8217;s blinding factor <code>r</code> to temporarily put the blindfold back on—reconstructing <code>(B', C')</code>—and runs the exact same DLEQ check:</p>
+</div>
+<div class="imageblock">
+<div class="content">
+<img src="/book/images/ch04-online-vs-offline-dleq.svg" alt="Online vs. Offline DLEQ Verification and Privacy Stripping" width="100%">
+</div>
+</div>
+<div class="paragraph">
+<p>Carol&#8217;s reblinding works because <code>C + r · A = a · Y + r · (a · G) = a · (Y + r · G) = a · B'</code>, recovering the exact blinded pair Bob proved against.</p>
+</div>
+<div class="paragraph">
+<p>To enable offline verification, Alice <strong>MUST</strong> attach <code>r</code> (<code>Proof.dleq = { e, s, r }</code>) when sending a DLEQ-equipped proof to Carol (<code>NUT-12</code>), and whenever a wallet receives a <code>BlindSignature</code> or <code>Token</code> containing a <code>dleq</code> field, it <strong>MUST</strong> verify it against Bob&#8217;s advertised denomination key <code>A</code> (<a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">[ch05_keysets_and_mints]</a>). Keep the boundary clear: Carol&#8217;s offline DLEQ check proves the <strong>signature</strong> is genuine under <code>A</code>, while checking spent state requires querying the Mint (<code>NUT-07</code>) and settling against double-spends still requires swapping the proof (<code>POST /v1/swap</code>, <a href="/book/ch02#ch02_how_cashu_works" data-book-nav="ch02">[ch02_how_cashu_works]</a>).</p>
+</div>
+<div class="admonitionblock warning">
+<table>
+<tr>
+<td class="icon">
+<div class="title">Warning</div>
+</td>
+<td class="content">
+<div class="paragraph">
+<p><strong>Privacy rule — strip the ENTIRE <code>dleq</code> object before sending a <code>Proof</code> to the Mint:</strong> <code>NUT-12</code> states that wallets <strong>SHOULD</strong> remove the entire <code>dleq</code> field (<code>e</code>, <code>s</code>, and <code>r</code>) before submitting a <code>Proof</code> back to Bob in <code>/v1/swap</code> or <code>/v1/melt/{method}</code> (and <code>cdk</code>, <code>cashu-ts</code>, and <code>nutshell</code> all strip it unconditionally).<sup class="footnote">[<a id="_footnoteref_5" class="footnote" href="#_footnotedef_5" title="View footnote.">5</a>]</sup> Leaving <code>r</code> lets Bob recompute <code>B' = Y + r · G</code> and link issuance to redemption; leaving <code>{ e, s }</code> lets Bob match stored issuance transcripts—or deterministically re-derive <code>(e, s)</code> from any stored <code>(B', C')</code> pair—to link the coin back to issuance.</p>
+</div>
+</td>
+</tr>
+</table>
+</div>
+<div class="admonitionblock note">
+<table>
+<tr>
+<td class="icon">
+<div class="title">Note</div>
+</td>
+<td class="content">
+<div class="paragraph">
+<p><strong>The Carol-is-Bob trade-off:</strong> Because Alice shares <code>r</code> with Carol, passing <code>dleq</code> only preserves unlinkability if Carol is not colluding with Bob. An alternative design ("Stamps") avoided sharing <code>r</code> via an extra mint round trip, but was closed due to timing-correlation risk and added complexity.<sup class="footnote">[<a id="_footnoteref_6" class="footnote" href="#_footnotedef_6" title="View footnote.">6</a>]</sup></p>
+</div>
+</td>
+</tr>
+</table>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_contributor_map_where_bdhke_dleq_live">Contributor Map: Where BDHKE &amp; DLEQ Live</h3>
+<div class="paragraph">
+<p>To inspect or contribute to BDHKE and <code>NUT-12</code> DLEQ in the upstream repositories, start here:</p>
+</div>
+<table class="tableblock frame-all grid-all stretch">
+<colgroup>
+<col style="width: 22%;">
+<col style="width: 32%;">
+<col style="width: 46%;">
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">Repository</th>
+<th class="tableblock halign-left valign-top">Design Highlights</th>
+<th class="tableblock halign-left valign-top">First Files to Open</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>cashubtc/cdk</code> (Rust)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Deterministic HMAC nonce; typed <code>SecretKey</code> fields reject missing <code>r</code> at serde decode; <code>without_dleqs()</code> strips <code>dleq</code> in <code>SwapRequest</code>/<code>MeltRequest</code>.</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>crates/cashu/src/dhke.rs</code><br>
+<code>crates/cashu/src/nuts/nut12.rs</code><br>
+<code>crates/cdk/src/wallet/blind_signature.rs</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>cashubtc/cashu-ts</code> (TypeScript)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Deterministic HMAC nonce; <code>stripWalletFields</code> strips <code>dleq</code> before swap/melt.</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>src/crypto/NUT12.ts</code><br>
+<code>src/crypto/curve_secp.ts</code><br>
+<code>src/utils/verifyProofs.ts</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>cashubtc/nutshell</code> (Python)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Deterministic HMAC nonce (rebuilt on restore; DB columns dropped in <code>m038</code>); allowlist strips <code>dleq</code>.</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>cashu/core/crypto/b_dhke.py</code><br>
+<code>cashu/wallet/wallet.py</code><br>
+<code>cashu/wallet/v1_api.py</code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="sect2">
+<h3 id="_minimal_poc_milestone_bdhke_and_nut_12_dleq">Minimal PoC Milestone: BDHKE and <code>NUT-12</code> DLEQ</h3>
+<div class="paragraph">
+<p>We now add <code>src/dhke.rs</code> to our Rust Mint and <code>src/dhke.ts</code> to our TypeScript Wallet, building directly on <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">[ch03_cryptographic_foundations]</a>'s <code>curve.rs</code> and <code>curve.ts</code> (zero <code>node:crypto</code> dependencies on the TypeScript side!). Both modules operate on in-memory <code>PublicKey</code> / <code>Point</code> values—wiring <code>hash_to_curve</code> into blinding and verification and expanding points to 65-byte uncompressed SEC1 inside <code>derive_dleq_nonce</code> and <code>hash_e</code>—while <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">[ch03_cryptographic_foundations]</a> supplies the 33-byte compressed SEC1 codecs and <a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">[ch05_keysets_and_mints]</a>–<a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">[ch06_tokens_and_swaps]</a> wire these primitives into HTTP endpoints and token serialization. (As in <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">[ch03_cryptographic_foundations]</a>, note that the educational TypeScript <code>BigInt</code> helpers <code>signBlindedMessage</code>, <code>deriveDleqNonce</code>, and <code>createDleq</code> are variable-time and are not for hosting production Mint keys; both Rust and TypeScript also reject the ~<code>1 in 2^128</code> edge cases where <code>e == 0</code>, <code>e &gt;= n</code>, or <code>s == 0</code>, matching <code>cdk</code>.)</p>
+</div>
+<div class="sect3">
+<h4 id="_rust_mint_bdhke_deterministic_dleq_coderust_mint_pocsrcdhke_rs">Rust Mint: BDHKE &amp; Deterministic DLEQ (<code>code/rust-mint-poc/src/dhke.rs</code>)</h4>
+<div class="paragraph">
+<p>First, export <code>pub mod dhke;</code> from <code>src/lib.rs</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="rust"><span class="k">pub</span> <span class="k">mod</span> <span class="n">dhke</span><span class="p">;</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>In the <code>secp256k1</code> crate (paired with the <code>hmac</code> crate from <code>Cargo.toml</code>), <code>mul_tweak</code> multiplies a point by a scalar (or two scalars modulo <code>n</code>), and <code>add_tweak</code> adds two scalars modulo <code>n</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="rust"><span class="k">use</span> <span class="nn">hmac</span><span class="p">::{</span><span class="n">Hmac</span><span class="p">,</span> <span class="n">Mac</span><span class="p">};</span>
+<span class="k">use</span> <span class="nn">secp256k1</span><span class="p">::{</span><span class="n">PublicKey</span><span class="p">,</span> <span class="n">Scalar</span><span class="p">,</span> <span class="n">SecretKey</span><span class="p">,</span> <span class="n">Secp256k1</span><span class="p">};</span>
+<span class="k">use</span> <span class="nn">sha2</span><span class="p">::{</span><span class="n">Digest</span><span class="p">,</span> <span class="n">Sha256</span><span class="p">};</span>
+
+<span class="k">use</span> <span class="k">crate</span><span class="p">::</span><span class="nn">curve</span><span class="p">::</span><span class="n">hash_to_curve</span><span class="p">;</span>
+
+<span class="k">type</span> <span class="n">HmacSha256</span> <span class="o">=</span> <span class="n">Hmac</span><span class="o">&lt;</span><span class="n">Sha256</span><span class="o">&gt;</span><span class="p">;</span>
+<span class="k">const</span> <span class="n">DLEQ_NONCE_DOMAIN</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">]</span> <span class="o">=</span> <span class="s">b"Cashu_DLEQ_R_v1"</span><span class="p">;</span>
+
+<span class="nd">#[derive(Debug,</span> <span class="nd">Clone,</span> <span class="nd">PartialEq,</span> <span class="nd">Eq)]</span>
+<span class="k">pub</span> <span class="k">enum</span> <span class="n">DhkeError</span> <span class="p">{</span>
+    <span class="n">Curve</span><span class="p">,</span>
+    <span class="n">InvalidPoint</span><span class="p">,</span>
+    <span class="n">InvalidScalar</span><span class="p">,</span>
+    <span class="n">NonceDerivationFailed</span><span class="p">,</span>
+<span class="p">}</span>
+
+<span class="nd">#[derive(Debug,</span> <span class="nd">Clone,</span> <span class="nd">PartialEq,</span> <span class="nd">Eq)]</span>
+<span class="k">pub</span> <span class="k">struct</span> <span class="n">BlindSignatureDleq</span> <span class="p">{</span>
+    <span class="k">pub</span> <span class="n">e</span><span class="p">:</span> <span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">],</span>
+    <span class="k">pub</span> <span class="n">s</span><span class="p">:</span> <span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">],</span>
+<span class="p">}</span>
+
+<span class="nd">#[derive(Debug,</span> <span class="nd">Clone,</span> <span class="nd">PartialEq,</span> <span class="nd">Eq)]</span>
+<span class="k">pub</span> <span class="k">struct</span> <span class="n">ProofDleq</span> <span class="p">{</span>
+    <span class="k">pub</span> <span class="n">e</span><span class="p">:</span> <span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">],</span>
+    <span class="k">pub</span> <span class="n">s</span><span class="p">:</span> <span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">],</span>
+    <span class="k">pub</span> <span class="n">r</span><span class="p">:</span> <span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">],</span>
+<span class="p">}</span>
+
+<span class="cd">/// NUT-12 hash_e: SHA256 over 520 lowercase ASCII hex chars of 4 points.</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">hash_e</span><span class="p">(</span><span class="n">points</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="n">PublicKey</span><span class="p">;</span> <span class="mi">4</span><span class="p">])</span> <span class="k">-&gt;</span> <span class="p">[</span><span class="nb">u8</span><span class="p">;</span> <span class="mi">32</span><span class="p">]</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="k">mut</span> <span class="n">concat</span> <span class="o">=</span> <span class="nn">String</span><span class="p">::</span><span class="nf">with_capacity</span><span class="p">(</span><span class="mi">520</span><span class="p">);</span>
+    <span class="k">for</span> <span class="n">pt</span> <span class="k">in</span> <span class="n">points</span> <span class="p">{</span>
+        <span class="n">concat</span><span class="nf">.push_str</span><span class="p">(</span><span class="o">&amp;</span><span class="nn">hex</span><span class="p">::</span><span class="nf">encode</span><span class="p">(</span><span class="n">pt</span><span class="nf">.serialize_uncompressed</span><span class="p">()));</span>
+    <span class="p">}</span>
+    <span class="nn">Sha256</span><span class="p">::</span><span class="nf">digest</span><span class="p">(</span><span class="n">concat</span><span class="nf">.as_bytes</span><span class="p">())</span><span class="nf">.into</span><span class="p">()</span>
+<span class="p">}</span>
+
+<span class="cd">/// NUT-12 deterministic HMAC-SHA256 nonce with rejection sampling.</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">derive_dleq_nonce</span><span class="p">(</span>
+    <span class="n">mint_key</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">SecretKey</span><span class="p">,</span>
+    <span class="n">a_pub</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">PublicKey</span><span class="p">,</span>
+    <span class="n">b_blind</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">PublicKey</span><span class="p">,</span>
+    <span class="n">c_blind</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">PublicKey</span><span class="p">,</span>
+<span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="n">SecretKey</span><span class="p">,</span> <span class="n">DhkeError</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="n">a_u</span> <span class="o">=</span> <span class="n">a_pub</span><span class="nf">.serialize_uncompressed</span><span class="p">();</span>
+    <span class="k">let</span> <span class="n">b_u</span> <span class="o">=</span> <span class="n">b_blind</span><span class="nf">.serialize_uncompressed</span><span class="p">();</span>
+    <span class="k">let</span> <span class="n">c_u</span> <span class="o">=</span> <span class="n">c_blind</span><span class="nf">.serialize_uncompressed</span><span class="p">();</span>
+    <span class="k">for</span> <span class="n">ctr</span> <span class="k">in</span> <span class="mi">0u8</span><span class="o">..=</span><span class="nn">u8</span><span class="p">::</span><span class="n">MAX</span> <span class="p">{</span>
+        <span class="k">let</span> <span class="k">mut</span> <span class="n">mac</span> <span class="o">=</span> <span class="nn">HmacSha256</span><span class="p">::</span><span class="nf">new_from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="n">mint_key</span><span class="nf">.secret_bytes</span><span class="p">())</span>
+            <span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">DhkeError</span><span class="p">::</span><span class="n">InvalidScalar</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+        <span class="n">mac</span><span class="nf">.update</span><span class="p">(</span><span class="n">DLEQ_NONCE_DOMAIN</span><span class="p">);</span>
+        <span class="n">mac</span><span class="nf">.update</span><span class="p">(</span><span class="o">&amp;</span><span class="n">a_u</span><span class="p">);</span>
+        <span class="n">mac</span><span class="nf">.update</span><span class="p">(</span><span class="o">&amp;</span><span class="n">b_u</span><span class="p">);</span>
+        <span class="n">mac</span><span class="nf">.update</span><span class="p">(</span><span class="o">&amp;</span><span class="n">c_u</span><span class="p">);</span>
+        <span class="n">mac</span><span class="nf">.update</span><span class="p">(</span><span class="o">&amp;</span><span class="p">[</span><span class="n">ctr</span><span class="p">]);</span>
+        <span class="k">let</span> <span class="n">digest</span> <span class="o">=</span> <span class="n">mac</span><span class="nf">.finalize</span><span class="p">()</span><span class="nf">.into_bytes</span><span class="p">();</span>
+        <span class="k">if</span> <span class="k">let</span> <span class="nf">Ok</span><span class="p">(</span><span class="n">sk</span><span class="p">)</span> <span class="o">=</span> <span class="nn">SecretKey</span><span class="p">::</span><span class="nf">from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="n">digest</span><span class="p">)</span> <span class="p">{</span>
+            <span class="k">return</span> <span class="nf">Ok</span><span class="p">(</span><span class="n">sk</span><span class="p">);</span>
+        <span class="p">}</span>
+    <span class="p">}</span>
+    <span class="nf">Err</span><span class="p">(</span><span class="nn">DhkeError</span><span class="p">::</span><span class="n">NonceDerivationFailed</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="cd">/// Alice Step 1: B_ = hash_to_curve(secret_bytes) + r * G.</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">blind_message</span><span class="p">(</span>
+    <span class="n">secret_bytes</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">],</span>
+    <span class="n">r</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">SecretKey</span><span class="p">,</span>
+<span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="n">PublicKey</span><span class="p">,</span> <span class="n">DhkeError</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="n">secp</span> <span class="o">=</span> <span class="nn">Secp256k1</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="k">let</span> <span class="n">y</span> <span class="o">=</span> <span class="nf">hash_to_curve</span><span class="p">(</span><span class="n">secret_bytes</span><span class="p">)</span><span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">DhkeError</span><span class="p">::</span><span class="n">Curve</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="k">let</span> <span class="n">r_g</span> <span class="o">=</span> <span class="nn">PublicKey</span><span class="p">::</span><span class="nf">from_secret_key</span><span class="p">(</span><span class="o">&amp;</span><span class="n">secp</span><span class="p">,</span> <span class="n">r</span><span class="p">);</span>
+    <span class="n">y</span><span class="nf">.combine</span><span class="p">(</span><span class="o">&amp;</span><span class="n">r_g</span><span class="p">)</span><span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">DhkeError</span><span class="p">::</span><span class="n">InvalidPoint</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="cd">/// Bob Step 2: C_ = k * B_.</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">sign_blinded_message</span><span class="p">(</span>
+    <span class="n">b_blind</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">PublicKey</span><span class="p">,</span>
+    <span class="n">mint_key</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">SecretKey</span><span class="p">,</span>
+<span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="n">PublicKey</span><span class="p">,</span> <span class="n">DhkeError</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="n">secp</span> <span class="o">=</span> <span class="nn">Secp256k1</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="n">b_blind</span>
+        <span class="nf">.mul_tweak</span><span class="p">(</span><span class="o">&amp;</span><span class="n">secp</span><span class="p">,</span> <span class="o">&amp;</span><span class="nn">Scalar</span><span class="p">::</span><span class="nf">from</span><span class="p">(</span><span class="o">*</span><span class="n">mint_key</span><span class="p">))</span>
+        <span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">DhkeError</span><span class="p">::</span><span class="n">InvalidPoint</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="cd">/// Alice Step 3: C = C_ - r * K.</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">unblind_signature</span><span class="p">(</span>
+    <span class="n">c_blind</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">PublicKey</span><span class="p">,</span>
+    <span class="n">r</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">SecretKey</span><span class="p">,</span>
+    <span class="n">mint_pub</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">PublicKey</span><span class="p">,</span>
+<span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="n">PublicKey</span><span class="p">,</span> <span class="n">DhkeError</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="n">secp</span> <span class="o">=</span> <span class="nn">Secp256k1</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="k">let</span> <span class="n">r_k</span> <span class="o">=</span> <span class="n">mint_pub</span>
+        <span class="nf">.mul_tweak</span><span class="p">(</span><span class="o">&amp;</span><span class="n">secp</span><span class="p">,</span> <span class="o">&amp;</span><span class="nn">Scalar</span><span class="p">::</span><span class="nf">from</span><span class="p">(</span><span class="o">*</span><span class="n">r</span><span class="p">))</span>
+        <span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">DhkeError</span><span class="p">::</span><span class="n">InvalidPoint</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="n">c_blind</span>
+        <span class="nf">.combine</span><span class="p">(</span><span class="o">&amp;</span><span class="n">r_k</span><span class="nf">.negate</span><span class="p">(</span><span class="o">&amp;</span><span class="n">secp</span><span class="p">))</span>
+        <span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">DhkeError</span><span class="p">::</span><span class="n">InvalidPoint</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="cd">/// Bob Step 4: Verify C == k * hash_to_curve(secret_bytes).</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">verify_proof</span><span class="p">(</span>
+    <span class="n">secret_bytes</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">],</span>
+    <span class="n">c</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">PublicKey</span><span class="p">,</span>
+    <span class="n">mint_key</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">SecretKey</span><span class="p">,</span>
+<span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="nb">bool</span><span class="p">,</span> <span class="n">DhkeError</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="n">secp</span> <span class="o">=</span> <span class="nn">Secp256k1</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="k">let</span> <span class="n">y</span> <span class="o">=</span> <span class="nf">hash_to_curve</span><span class="p">(</span><span class="n">secret_bytes</span><span class="p">)</span><span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">DhkeError</span><span class="p">::</span><span class="n">Curve</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="k">let</span> <span class="n">expected</span> <span class="o">=</span> <span class="n">y</span>
+        <span class="nf">.mul_tweak</span><span class="p">(</span><span class="o">&amp;</span><span class="n">secp</span><span class="p">,</span> <span class="o">&amp;</span><span class="nn">Scalar</span><span class="p">::</span><span class="nf">from</span><span class="p">(</span><span class="o">*</span><span class="n">mint_key</span><span class="p">))</span>
+        <span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">DhkeError</span><span class="p">::</span><span class="n">InvalidPoint</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="nf">Ok</span><span class="p">(</span><span class="o">&amp;</span><span class="n">expected</span> <span class="o">==</span> <span class="n">c</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="cd">/// Bob: Sign B' and produce a NUT-12 deterministic DLEQ proof { e, s }.</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">create_dleq</span><span class="p">(</span>
+    <span class="n">b_blind</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">PublicKey</span><span class="p">,</span>
+    <span class="n">mint_key</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">SecretKey</span><span class="p">,</span>
+<span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">Result</span><span class="o">&lt;</span><span class="p">(</span><span class="n">PublicKey</span><span class="p">,</span> <span class="n">BlindSignatureDleq</span><span class="p">),</span> <span class="n">DhkeError</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="n">secp</span> <span class="o">=</span> <span class="nn">Secp256k1</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="k">let</span> <span class="n">a_pub</span> <span class="o">=</span> <span class="nn">PublicKey</span><span class="p">::</span><span class="nf">from_secret_key</span><span class="p">(</span><span class="o">&amp;</span><span class="n">secp</span><span class="p">,</span> <span class="n">mint_key</span><span class="p">);</span>
+    <span class="k">let</span> <span class="n">c_blind</span> <span class="o">=</span> <span class="nf">sign_blinded_message</span><span class="p">(</span><span class="n">b_blind</span><span class="p">,</span> <span class="n">mint_key</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="k">let</span> <span class="n">r_dleq</span> <span class="o">=</span> <span class="nf">derive_dleq_nonce</span><span class="p">(</span><span class="n">mint_key</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">a_pub</span><span class="p">,</span> <span class="n">b_blind</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">c_blind</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="k">let</span> <span class="n">r1</span> <span class="o">=</span> <span class="nn">PublicKey</span><span class="p">::</span><span class="nf">from_secret_key</span><span class="p">(</span><span class="o">&amp;</span><span class="n">secp</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">r_dleq</span><span class="p">);</span>
+    <span class="k">let</span> <span class="n">r2</span> <span class="o">=</span> <span class="n">b_blind</span>
+        <span class="nf">.mul_tweak</span><span class="p">(</span><span class="o">&amp;</span><span class="n">secp</span><span class="p">,</span> <span class="o">&amp;</span><span class="nn">Scalar</span><span class="p">::</span><span class="nf">from</span><span class="p">(</span><span class="n">r_dleq</span><span class="p">))</span>
+        <span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">DhkeError</span><span class="p">::</span><span class="n">InvalidPoint</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="k">let</span> <span class="n">e</span> <span class="o">=</span> <span class="nf">hash_e</span><span class="p">(</span><span class="o">&amp;</span><span class="p">[</span><span class="n">r1</span><span class="p">,</span> <span class="n">r2</span><span class="p">,</span> <span class="n">a_pub</span><span class="p">,</span> <span class="n">c_blind</span><span class="p">]);</span>
+    <span class="k">let</span> <span class="n">e_sk</span> <span class="o">=</span>
+        <span class="nn">SecretKey</span><span class="p">::</span><span class="nf">from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="n">e</span><span class="p">)</span><span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">DhkeError</span><span class="p">::</span><span class="n">InvalidScalar</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="k">let</span> <span class="n">e_a</span> <span class="o">=</span> <span class="n">e_sk</span>
+        <span class="nf">.mul_tweak</span><span class="p">(</span><span class="o">&amp;</span><span class="nn">Scalar</span><span class="p">::</span><span class="nf">from</span><span class="p">(</span><span class="o">*</span><span class="n">mint_key</span><span class="p">))</span>
+        <span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">DhkeError</span><span class="p">::</span><span class="n">InvalidScalar</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="k">let</span> <span class="n">s_sk</span> <span class="o">=</span> <span class="n">r_dleq</span>
+        <span class="nf">.add_tweak</span><span class="p">(</span><span class="o">&amp;</span><span class="nn">Scalar</span><span class="p">::</span><span class="nf">from</span><span class="p">(</span><span class="n">e_a</span><span class="p">))</span>
+        <span class="nf">.map_err</span><span class="p">(|</span><span class="n">_</span><span class="p">|</span> <span class="nn">DhkeError</span><span class="p">::</span><span class="n">InvalidScalar</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="nf">Ok</span><span class="p">((</span>
+        <span class="n">c_blind</span><span class="p">,</span>
+        <span class="n">BlindSignatureDleq</span> <span class="p">{</span> <span class="n">e</span><span class="p">,</span> <span class="n">s</span><span class="p">:</span> <span class="n">s_sk</span><span class="nf">.secret_bytes</span><span class="p">()</span> <span class="p">},</span>
+    <span class="p">))</span>
+<span class="p">}</span>
+
+<span class="cd">/// Alice: Verify BlindSignature DLEQ { e, s } against B', C', and A.</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">verify_dleq</span><span class="p">(</span>
+    <span class="n">b_blind</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">PublicKey</span><span class="p">,</span>
+    <span class="n">c_blind</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">PublicKey</span><span class="p">,</span>
+    <span class="n">dleq</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">BlindSignatureDleq</span><span class="p">,</span>
+    <span class="n">mint_pub</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">PublicKey</span><span class="p">,</span>
+<span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">bool</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="n">secp</span> <span class="o">=</span> <span class="nn">Secp256k1</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="k">let</span> <span class="nf">Ok</span><span class="p">(</span><span class="n">e_sk</span><span class="p">)</span> <span class="o">=</span> <span class="nn">SecretKey</span><span class="p">::</span><span class="nf">from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="n">dleq</span><span class="py">.e</span><span class="p">)</span> <span class="k">else</span> <span class="p">{</span> <span class="k">return</span> <span class="k">false</span> <span class="p">};</span>
+    <span class="k">let</span> <span class="nf">Ok</span><span class="p">(</span><span class="n">s_sk</span><span class="p">)</span> <span class="o">=</span> <span class="nn">SecretKey</span><span class="p">::</span><span class="nf">from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="n">dleq</span><span class="py">.s</span><span class="p">)</span> <span class="k">else</span> <span class="p">{</span> <span class="k">return</span> <span class="k">false</span> <span class="p">};</span>
+    <span class="k">let</span> <span class="n">s_g</span> <span class="o">=</span> <span class="nn">PublicKey</span><span class="p">::</span><span class="nf">from_secret_key</span><span class="p">(</span><span class="o">&amp;</span><span class="n">secp</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">s_sk</span><span class="p">);</span>
+    <span class="k">let</span> <span class="nf">Ok</span><span class="p">(</span><span class="n">e_a</span><span class="p">)</span> <span class="o">=</span> <span class="n">mint_pub</span><span class="nf">.mul_tweak</span><span class="p">(</span><span class="o">&amp;</span><span class="n">secp</span><span class="p">,</span> <span class="o">&amp;</span><span class="nn">Scalar</span><span class="p">::</span><span class="nf">from</span><span class="p">(</span><span class="n">e_sk</span><span class="p">))</span> <span class="k">else</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="k">false</span><span class="p">;</span>
+    <span class="p">};</span>
+    <span class="k">let</span> <span class="nf">Ok</span><span class="p">(</span><span class="n">r1</span><span class="p">)</span> <span class="o">=</span> <span class="n">s_g</span><span class="nf">.combine</span><span class="p">(</span><span class="o">&amp;</span><span class="n">e_a</span><span class="nf">.negate</span><span class="p">(</span><span class="o">&amp;</span><span class="n">secp</span><span class="p">))</span> <span class="k">else</span> <span class="p">{</span> <span class="k">return</span> <span class="k">false</span> <span class="p">};</span>
+    <span class="k">let</span> <span class="nf">Ok</span><span class="p">(</span><span class="n">s_b</span><span class="p">)</span> <span class="o">=</span> <span class="n">b_blind</span><span class="nf">.mul_tweak</span><span class="p">(</span><span class="o">&amp;</span><span class="n">secp</span><span class="p">,</span> <span class="o">&amp;</span><span class="nn">Scalar</span><span class="p">::</span><span class="nf">from</span><span class="p">(</span><span class="n">s_sk</span><span class="p">))</span> <span class="k">else</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="k">false</span><span class="p">;</span>
+    <span class="p">};</span>
+    <span class="k">let</span> <span class="nf">Ok</span><span class="p">(</span><span class="n">e_c</span><span class="p">)</span> <span class="o">=</span> <span class="n">c_blind</span><span class="nf">.mul_tweak</span><span class="p">(</span><span class="o">&amp;</span><span class="n">secp</span><span class="p">,</span> <span class="o">&amp;</span><span class="nn">Scalar</span><span class="p">::</span><span class="nf">from</span><span class="p">(</span><span class="n">e_sk</span><span class="p">))</span> <span class="k">else</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="k">false</span><span class="p">;</span>
+    <span class="p">};</span>
+    <span class="k">let</span> <span class="nf">Ok</span><span class="p">(</span><span class="n">r2</span><span class="p">)</span> <span class="o">=</span> <span class="n">s_b</span><span class="nf">.combine</span><span class="p">(</span><span class="o">&amp;</span><span class="n">e_c</span><span class="nf">.negate</span><span class="p">(</span><span class="o">&amp;</span><span class="n">secp</span><span class="p">))</span> <span class="k">else</span> <span class="p">{</span> <span class="k">return</span> <span class="k">false</span> <span class="p">};</span>
+    <span class="nf">hash_e</span><span class="p">(</span><span class="o">&amp;</span><span class="p">[</span><span class="n">r1</span><span class="p">,</span> <span class="n">r2</span><span class="p">,</span> <span class="o">*</span><span class="n">mint_pub</span><span class="p">,</span> <span class="o">*</span><span class="n">c_blind</span><span class="p">])</span> <span class="o">==</span> <span class="n">dleq</span><span class="py">.e</span>
+<span class="p">}</span>
+
+<span class="cd">/// Carol: Reblind (secret_bytes, C) with r and verify offline Proof DLEQ.</span>
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">verify_proof_dleq</span><span class="p">(</span>
+    <span class="n">secret_bytes</span><span class="p">:</span> <span class="o">&amp;</span><span class="p">[</span><span class="nb">u8</span><span class="p">],</span>
+    <span class="n">c</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">PublicKey</span><span class="p">,</span>
+    <span class="n">dleq</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">ProofDleq</span><span class="p">,</span>
+    <span class="n">mint_pub</span><span class="p">:</span> <span class="o">&amp;</span><span class="n">PublicKey</span><span class="p">,</span>
+<span class="p">)</span> <span class="k">-&gt;</span> <span class="nb">bool</span> <span class="p">{</span>
+    <span class="k">let</span> <span class="n">secp</span> <span class="o">=</span> <span class="nn">Secp256k1</span><span class="p">::</span><span class="nf">new</span><span class="p">();</span>
+    <span class="k">let</span> <span class="nf">Ok</span><span class="p">(</span><span class="n">r_sk</span><span class="p">)</span> <span class="o">=</span> <span class="nn">SecretKey</span><span class="p">::</span><span class="nf">from_slice</span><span class="p">(</span><span class="o">&amp;</span><span class="n">dleq</span><span class="py">.r</span><span class="p">)</span> <span class="k">else</span> <span class="p">{</span> <span class="k">return</span> <span class="k">false</span> <span class="p">};</span>
+    <span class="k">let</span> <span class="nf">Ok</span><span class="p">(</span><span class="n">b_blind</span><span class="p">)</span> <span class="o">=</span> <span class="nf">blind_message</span><span class="p">(</span><span class="n">secret_bytes</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">r_sk</span><span class="p">)</span> <span class="k">else</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="k">false</span><span class="p">;</span>
+    <span class="p">};</span>
+    <span class="k">let</span> <span class="nf">Ok</span><span class="p">(</span><span class="n">r_a</span><span class="p">)</span> <span class="o">=</span> <span class="n">mint_pub</span><span class="nf">.mul_tweak</span><span class="p">(</span><span class="o">&amp;</span><span class="n">secp</span><span class="p">,</span> <span class="o">&amp;</span><span class="nn">Scalar</span><span class="p">::</span><span class="nf">from</span><span class="p">(</span><span class="n">r_sk</span><span class="p">))</span> <span class="k">else</span> <span class="p">{</span>
+        <span class="k">return</span> <span class="k">false</span><span class="p">;</span>
+    <span class="p">};</span>
+    <span class="k">let</span> <span class="nf">Ok</span><span class="p">(</span><span class="n">c_blind</span><span class="p">)</span> <span class="o">=</span> <span class="n">c</span><span class="nf">.combine</span><span class="p">(</span><span class="o">&amp;</span><span class="n">r_a</span><span class="p">)</span> <span class="k">else</span> <span class="p">{</span> <span class="k">return</span> <span class="k">false</span> <span class="p">};</span>
+    <span class="nf">verify_dleq</span><span class="p">(</span>
+        <span class="o">&amp;</span><span class="n">b_blind</span><span class="p">,</span>
+        <span class="o">&amp;</span><span class="n">c_blind</span><span class="p">,</span>
+        <span class="o">&amp;</span><span class="n">BlindSignatureDleq</span> <span class="p">{</span> <span class="n">e</span><span class="p">:</span> <span class="n">dleq</span><span class="py">.e</span><span class="p">,</span> <span class="n">s</span><span class="p">:</span> <span class="n">dleq</span><span class="py">.s</span> <span class="p">},</span>
+        <span class="n">mint_pub</span><span class="p">,</span>
+    <span class="p">)</span>
+<span class="p">}</span></code></pre>
+</div>
+</div>
+</div>
+<div class="sect3">
+<h4 id="_typescript_wallet_bdhke_dleq_codets_wallet_pocsrcdhke_ts">TypeScript Wallet: BDHKE &amp; DLEQ (<code>code/ts-wallet-poc/src/dhke.ts</code>)</h4>
+<div class="paragraph">
+<p>Our TypeScript module imports directly from <code>./curve.js</code> (zero external or Node-only dependencies!), adds a minimal 10-line <code>hmacSha256</code> built on <code>sha256</code>, validates that every input <code>Point</code> lies canonically on <code>secp256k1</code> (<code>0 &lt;= x, y &lt; p</code> and <code>y² ≡ x³ + 7 (mod p)</code>), and enforces 64-character hex and <code>1 &lt;= scalar &lt; n</code> range checks on <code>e</code>, <code>s</code>, and <code>r</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="typescript"><span class="k">import</span> <span class="p">{</span>
+  <span class="nx">SECP256K1_G</span><span class="p">,</span>
+  <span class="nx">SECP256K1_N</span><span class="p">,</span>
+  <span class="nx">SECP256K1_P</span><span class="p">,</span>
+  <span class="kd">type</span> <span class="nx">Point</span><span class="p">,</span>
+  <span class="nx">bytesToHex</span><span class="p">,</span>
+  <span class="nx">hashToCurve</span><span class="p">,</span>
+  <span class="nx">modP</span><span class="p">,</span>
+  <span class="nx">modPow</span><span class="p">,</span>
+  <span class="nx">pointAdd</span><span class="p">,</span>
+  <span class="nx">pointNegate</span><span class="p">,</span>
+  <span class="nx">scalarMul</span><span class="p">,</span>
+  <span class="nx">sha256</span><span class="p">,</span>
+<span class="p">}</span> <span class="k">from</span> <span class="dl">"</span><span class="s2">./curve.js</span><span class="dl">"</span><span class="p">;</span>
+
+<span class="k">export</span> <span class="kr">interface</span> <span class="nx">BlindSignatureDleq</span> <span class="p">{</span>
+  <span class="nl">e</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+  <span class="nl">s</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kr">interface</span> <span class="nx">ProofDleq</span> <span class="kd">extends</span> <span class="nx">BlindSignatureDleq</span> <span class="p">{</span>
+  <span class="nl">r</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="kd">const</span> <span class="nx">DLEQ_NONCE_DOMAIN</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">TextEncoder</span><span class="p">().</span><span class="nf">encode</span><span class="p">(</span><span class="dl">"</span><span class="s2">Cashu_DLEQ_R_v1</span><span class="dl">"</span><span class="p">);</span>
+
+<span class="kd">function</span> <span class="nf">hmacSha256</span><span class="p">(</span><span class="nx">key</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">,</span> <span class="nx">data</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">):</span> <span class="nb">Uint8Array</span> <span class="p">{</span>
+  <span class="kd">const</span> <span class="nx">k</span> <span class="o">=</span> <span class="nx">key</span><span class="p">.</span><span class="nx">length</span> <span class="o">&gt;</span> <span class="mi">64</span> <span class="p">?</span> <span class="nf">sha256</span><span class="p">(</span><span class="nx">key</span><span class="p">)</span> <span class="p">:</span> <span class="nx">key</span><span class="p">;</span>
+  <span class="kd">const</span> <span class="nx">ipad</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">Uint8Array</span><span class="p">(</span><span class="mi">64</span><span class="p">).</span><span class="nf">fill</span><span class="p">(</span><span class="mh">0x36</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">opad</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">Uint8Array</span><span class="p">(</span><span class="mi">64</span><span class="p">).</span><span class="nf">fill</span><span class="p">(</span><span class="mh">0x5c</span><span class="p">);</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">let</span> <span class="nx">i</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span> <span class="nx">i</span> <span class="o">&lt;</span> <span class="nx">k</span><span class="p">.</span><span class="nx">length</span><span class="p">;</span> <span class="nx">i</span><span class="o">++</span><span class="p">)</span> <span class="p">{</span>
+    <span class="nx">ipad</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span> <span class="o">=</span> <span class="nx">ipad</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span><span class="o">!</span> <span class="o">^</span> <span class="nx">k</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span><span class="o">!</span><span class="p">;</span>
+    <span class="nx">opad</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span> <span class="o">=</span> <span class="nx">opad</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span><span class="o">!</span> <span class="o">^</span> <span class="nx">k</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span><span class="o">!</span><span class="p">;</span>
+  <span class="p">}</span>
+  <span class="k">return</span> <span class="nf">sha256</span><span class="p">(</span><span class="nx">opad</span><span class="p">,</span> <span class="nf">sha256</span><span class="p">(</span><span class="nx">ipad</span><span class="p">,</span> <span class="nx">data</span><span class="p">));</span>
+<span class="p">}</span>
+
+<span class="kd">function</span> <span class="nf">assertValidScalar</span><span class="p">(</span><span class="nx">v</span><span class="p">:</span> <span class="nx">bigint</span><span class="p">,</span> <span class="nx">name</span><span class="p">:</span> <span class="kr">string</span><span class="p">):</span> <span class="k">void</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">v</span> <span class="o">&lt;=</span> <span class="mi">0</span><span class="nx">n</span> <span class="o">||</span> <span class="nx">v</span> <span class="o">&gt;=</span> <span class="nx">SECP256K1_N</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">RangeError</span><span class="p">(</span><span class="s2">`Invalid </span><span class="p">${</span><span class="nx">name</span><span class="p">}</span><span class="s2"> scalar`</span><span class="p">);</span>
+  <span class="p">}</span>
+<span class="p">}</span>
+
+<span class="kd">function</span> <span class="nf">assertOnCurve</span><span class="p">(</span><span class="nx">pt</span><span class="p">:</span> <span class="nx">Point</span><span class="p">):</span> <span class="k">void</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span>
+    <span class="nx">pt</span><span class="p">.</span><span class="nx">x</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="nx">n</span> <span class="o">||</span>
+    <span class="nx">pt</span><span class="p">.</span><span class="nx">x</span> <span class="o">&gt;=</span> <span class="nx">SECP256K1_P</span> <span class="o">||</span>
+    <span class="nx">pt</span><span class="p">.</span><span class="nx">y</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="nx">n</span> <span class="o">||</span>
+    <span class="nx">pt</span><span class="p">.</span><span class="nx">y</span> <span class="o">&gt;=</span> <span class="nx">SECP256K1_P</span> <span class="o">||</span>
+    <span class="nf">modP</span><span class="p">(</span><span class="nx">pt</span><span class="p">.</span><span class="nx">y</span> <span class="o">*</span> <span class="nx">pt</span><span class="p">.</span><span class="nx">y</span><span class="p">)</span> <span class="o">!==</span> <span class="nf">modP</span><span class="p">(</span><span class="nf">modPow</span><span class="p">(</span><span class="nx">pt</span><span class="p">.</span><span class="nx">x</span><span class="p">,</span> <span class="mi">3</span><span class="nx">n</span><span class="p">,</span> <span class="nx">SECP256K1_P</span><span class="p">)</span> <span class="o">+</span> <span class="mi">7</span><span class="nx">n</span><span class="p">)</span>
+  <span class="p">)</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Point is not canonically on secp256k1</span><span class="dl">"</span><span class="p">);</span>
+  <span class="p">}</span>
+<span class="p">}</span>
+
+<span class="kd">function</span> <span class="nf">parseScalarHex</span><span class="p">(</span><span class="nx">hex</span><span class="p">:</span> <span class="kr">string</span><span class="p">,</span> <span class="nx">name</span><span class="p">:</span> <span class="kr">string</span><span class="p">):</span> <span class="nx">bigint</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="sr">/^</span><span class="se">[</span><span class="sr">0-9a-fA-F</span><span class="se">]{64}</span><span class="sr">$/</span><span class="p">.</span><span class="nf">test</span><span class="p">(</span><span class="nx">hex</span><span class="p">))</span> <span class="p">{</span>
+    <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="s2">`Expected 64-char hex scalar for </span><span class="p">${</span><span class="nx">name</span><span class="p">}</span><span class="s2">`</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="kd">const</span> <span class="nx">v</span> <span class="o">=</span> <span class="nc">BigInt</span><span class="p">(</span><span class="dl">"</span><span class="s2">0x</span><span class="dl">"</span> <span class="o">+</span> <span class="nx">hex</span><span class="p">);</span>
+  <span class="nf">assertValidScalar</span><span class="p">(</span><span class="nx">v</span><span class="p">,</span> <span class="nx">name</span><span class="p">);</span>
+  <span class="k">return</span> <span class="nx">v</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="kd">function</span> <span class="nf">scalarToBytes32</span><span class="p">(</span><span class="nx">v</span><span class="p">:</span> <span class="nx">bigint</span><span class="p">):</span> <span class="nb">Uint8Array</span> <span class="p">{</span>
+  <span class="kd">const</span> <span class="nx">hex</span> <span class="o">=</span> <span class="nx">v</span><span class="p">.</span><span class="nf">toString</span><span class="p">(</span><span class="mi">16</span><span class="p">).</span><span class="nf">padStart</span><span class="p">(</span><span class="mi">64</span><span class="p">,</span> <span class="dl">"</span><span class="s2">0</span><span class="dl">"</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">out</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">Uint8Array</span><span class="p">(</span><span class="mi">32</span><span class="p">);</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">let</span> <span class="nx">i</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span> <span class="nx">i</span> <span class="o">&lt;</span> <span class="mi">32</span><span class="p">;</span> <span class="nx">i</span><span class="o">++</span><span class="p">)</span> <span class="p">{</span>
+    <span class="nx">out</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span> <span class="o">=</span> <span class="nf">parseInt</span><span class="p">(</span><span class="nx">hex</span><span class="p">.</span><span class="nf">slice</span><span class="p">(</span><span class="nx">i</span> <span class="o">*</span> <span class="mi">2</span><span class="p">,</span> <span class="nx">i</span> <span class="o">*</span> <span class="mi">2</span> <span class="o">+</span> <span class="mi">2</span><span class="p">),</span> <span class="mi">16</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="k">return</span> <span class="nx">out</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">uncompressedHex</span><span class="p">(</span><span class="nx">pt</span><span class="p">:</span> <span class="nx">Point</span><span class="p">):</span> <span class="kr">string</span> <span class="p">{</span>
+  <span class="nf">assertOnCurve</span><span class="p">(</span><span class="nx">pt</span><span class="p">);</span>
+  <span class="k">return </span><span class="p">(</span>
+    <span class="dl">"</span><span class="s2">04</span><span class="dl">"</span> <span class="o">+</span>
+    <span class="nx">pt</span><span class="p">.</span><span class="nx">x</span><span class="p">.</span><span class="nf">toString</span><span class="p">(</span><span class="mi">16</span><span class="p">).</span><span class="nf">padStart</span><span class="p">(</span><span class="mi">64</span><span class="p">,</span> <span class="dl">"</span><span class="s2">0</span><span class="dl">"</span><span class="p">)</span> <span class="o">+</span>
+    <span class="nx">pt</span><span class="p">.</span><span class="nx">y</span><span class="p">.</span><span class="nf">toString</span><span class="p">(</span><span class="mi">16</span><span class="p">).</span><span class="nf">padStart</span><span class="p">(</span><span class="mi">64</span><span class="p">,</span> <span class="dl">"</span><span class="s2">0</span><span class="dl">"</span><span class="p">)</span>
+  <span class="p">);</span>
+<span class="p">}</span>
+
+<span class="kd">function</span> <span class="nf">uncompressedBytes</span><span class="p">(</span><span class="nx">pt</span><span class="p">:</span> <span class="nx">Point</span><span class="p">):</span> <span class="nb">Uint8Array</span> <span class="p">{</span>
+  <span class="kd">const</span> <span class="nx">hex</span> <span class="o">=</span> <span class="nf">uncompressedHex</span><span class="p">(</span><span class="nx">pt</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">out</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">Uint8Array</span><span class="p">(</span><span class="mi">65</span><span class="p">);</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">let</span> <span class="nx">i</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span> <span class="nx">i</span> <span class="o">&lt;</span> <span class="mi">65</span><span class="p">;</span> <span class="nx">i</span><span class="o">++</span><span class="p">)</span> <span class="p">{</span>
+    <span class="nx">out</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span> <span class="o">=</span> <span class="nf">parseInt</span><span class="p">(</span><span class="nx">hex</span><span class="p">.</span><span class="nf">slice</span><span class="p">(</span><span class="nx">i</span> <span class="o">*</span> <span class="mi">2</span><span class="p">,</span> <span class="nx">i</span> <span class="o">*</span> <span class="mi">2</span> <span class="o">+</span> <span class="mi">2</span><span class="p">),</span> <span class="mi">16</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="k">return</span> <span class="nx">out</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">hashE</span><span class="p">(</span>
+  <span class="nx">points</span><span class="p">:</span> <span class="k">readonly</span> <span class="p">[</span><span class="nx">Point</span><span class="p">,</span> <span class="nx">Point</span><span class="p">,</span> <span class="nx">Point</span><span class="p">,</span> <span class="nx">Point</span><span class="p">]</span>
+<span class="p">):</span> <span class="kr">string</span> <span class="p">{</span>
+  <span class="kd">const</span> <span class="nx">concat</span> <span class="o">=</span> <span class="nx">points</span><span class="p">.</span><span class="nf">map</span><span class="p">(</span><span class="nx">uncompressedHex</span><span class="p">).</span><span class="nf">join</span><span class="p">(</span><span class="dl">""</span><span class="p">);</span>
+  <span class="k">return</span> <span class="nf">bytesToHex</span><span class="p">(</span><span class="nf">sha256</span><span class="p">(</span><span class="k">new</span> <span class="nc">TextEncoder</span><span class="p">().</span><span class="nf">encode</span><span class="p">(</span><span class="nx">concat</span><span class="p">)));</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">deriveDleqNonce</span><span class="p">(</span>
+  <span class="nx">a</span><span class="p">:</span> <span class="nx">bigint</span><span class="p">,</span>
+  <span class="nx">A</span><span class="p">:</span> <span class="nx">Point</span><span class="p">,</span>
+  <span class="nx">B_</span><span class="p">:</span> <span class="nx">Point</span><span class="p">,</span>
+  <span class="nx">C_</span><span class="p">:</span> <span class="nx">Point</span>
+<span class="p">):</span> <span class="nx">bigint</span> <span class="p">{</span>
+  <span class="nf">assertValidScalar</span><span class="p">(</span><span class="nx">a</span><span class="p">,</span> <span class="dl">"</span><span class="s2">a</span><span class="dl">"</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">key</span> <span class="o">=</span> <span class="nf">scalarToBytes32</span><span class="p">(</span><span class="nx">a</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">prefix</span> <span class="o">=</span> <span class="k">new</span> <span class="nc">Uint8Array</span><span class="p">(</span><span class="nx">DLEQ_NONCE_DOMAIN</span><span class="p">.</span><span class="nx">length</span> <span class="o">+</span> <span class="mi">195</span> <span class="o">+</span> <span class="mi">1</span><span class="p">);</span>
+  <span class="nx">prefix</span><span class="p">.</span><span class="nf">set</span><span class="p">(</span><span class="nx">DLEQ_NONCE_DOMAIN</span><span class="p">,</span> <span class="mi">0</span><span class="p">);</span>
+  <span class="nx">prefix</span><span class="p">.</span><span class="nf">set</span><span class="p">(</span><span class="nf">uncompressedBytes</span><span class="p">(</span><span class="nx">A</span><span class="p">),</span> <span class="nx">DLEQ_NONCE_DOMAIN</span><span class="p">.</span><span class="nx">length</span><span class="p">);</span>
+  <span class="nx">prefix</span><span class="p">.</span><span class="nf">set</span><span class="p">(</span><span class="nf">uncompressedBytes</span><span class="p">(</span><span class="nx">B_</span><span class="p">),</span> <span class="nx">DLEQ_NONCE_DOMAIN</span><span class="p">.</span><span class="nx">length</span> <span class="o">+</span> <span class="mi">65</span><span class="p">);</span>
+  <span class="nx">prefix</span><span class="p">.</span><span class="nf">set</span><span class="p">(</span><span class="nf">uncompressedBytes</span><span class="p">(</span><span class="nx">C_</span><span class="p">),</span> <span class="nx">DLEQ_NONCE_DOMAIN</span><span class="p">.</span><span class="nx">length</span> <span class="o">+</span> <span class="mi">130</span><span class="p">);</span>
+  <span class="k">for </span><span class="p">(</span><span class="kd">let</span> <span class="nx">ctr</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span> <span class="nx">ctr</span> <span class="o">&lt;</span> <span class="mi">256</span><span class="p">;</span> <span class="nx">ctr</span><span class="o">++</span><span class="p">)</span> <span class="p">{</span>
+    <span class="nx">prefix</span><span class="p">[</span><span class="nx">prefix</span><span class="p">.</span><span class="nx">length</span> <span class="o">-</span> <span class="mi">1</span><span class="p">]</span> <span class="o">=</span> <span class="nx">ctr</span><span class="p">;</span>
+    <span class="kd">const</span> <span class="nx">r</span> <span class="o">=</span> <span class="nc">BigInt</span><span class="p">(</span><span class="dl">"</span><span class="s2">0x</span><span class="dl">"</span> <span class="o">+</span> <span class="nf">bytesToHex</span><span class="p">(</span><span class="nf">hmacSha256</span><span class="p">(</span><span class="nx">key</span><span class="p">,</span> <span class="nx">prefix</span><span class="p">)));</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">r</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="nx">n</span> <span class="o">&amp;&amp;</span> <span class="nx">r</span> <span class="o">&lt;</span> <span class="nx">SECP256K1_N</span><span class="p">)</span> <span class="k">return</span> <span class="nx">r</span><span class="p">;</span>
+  <span class="p">}</span>
+  <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">DLEQ nonce derivation failed</span><span class="dl">"</span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">blindMessage</span><span class="p">(</span><span class="nx">secretBytes</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">,</span> <span class="nx">r</span><span class="p">:</span> <span class="nx">bigint</span><span class="p">):</span> <span class="nx">Point</span> <span class="p">{</span>
+  <span class="nf">assertValidScalar</span><span class="p">(</span><span class="nx">r</span><span class="p">,</span> <span class="dl">"</span><span class="s2">r</span><span class="dl">"</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">Y</span> <span class="o">=</span> <span class="nf">hashToCurve</span><span class="p">(</span><span class="nx">secretBytes</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">B_</span> <span class="o">=</span> <span class="nf">pointAdd</span><span class="p">(</span><span class="nx">Y</span><span class="p">,</span> <span class="nf">scalarMul</span><span class="p">(</span><span class="nx">r</span><span class="p">,</span> <span class="nx">SECP256K1_G</span><span class="p">));</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">B_</span> <span class="o">===</span> <span class="kc">null</span><span class="p">)</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Blinded point is infinity</span><span class="dl">"</span><span class="p">);</span>
+  <span class="k">return</span> <span class="nx">B_</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">signBlindedMessage</span><span class="p">(</span><span class="nx">B_</span><span class="p">:</span> <span class="nx">Point</span><span class="p">,</span> <span class="nx">a</span><span class="p">:</span> <span class="nx">bigint</span><span class="p">):</span> <span class="nx">Point</span> <span class="p">{</span>
+  <span class="nf">assertValidScalar</span><span class="p">(</span><span class="nx">a</span><span class="p">,</span> <span class="dl">"</span><span class="s2">a</span><span class="dl">"</span><span class="p">);</span>
+  <span class="nf">assertOnCurve</span><span class="p">(</span><span class="nx">B_</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">C_</span> <span class="o">=</span> <span class="nf">scalarMul</span><span class="p">(</span><span class="nx">a</span><span class="p">,</span> <span class="nx">B_</span><span class="p">);</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">C_</span> <span class="o">===</span> <span class="kc">null</span><span class="p">)</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Signed point is infinity</span><span class="dl">"</span><span class="p">);</span>
+  <span class="k">return</span> <span class="nx">C_</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">unblindSignature</span><span class="p">(</span><span class="nx">C_</span><span class="p">:</span> <span class="nx">Point</span><span class="p">,</span> <span class="nx">r</span><span class="p">:</span> <span class="nx">bigint</span><span class="p">,</span> <span class="nx">A</span><span class="p">:</span> <span class="nx">Point</span><span class="p">):</span> <span class="nx">Point</span> <span class="p">{</span>
+  <span class="nf">assertValidScalar</span><span class="p">(</span><span class="nx">r</span><span class="p">,</span> <span class="dl">"</span><span class="s2">r</span><span class="dl">"</span><span class="p">);</span>
+  <span class="nf">assertOnCurve</span><span class="p">(</span><span class="nx">C_</span><span class="p">);</span>
+  <span class="nf">assertOnCurve</span><span class="p">(</span><span class="nx">A</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">C</span> <span class="o">=</span> <span class="nf">pointAdd</span><span class="p">(</span><span class="nx">C_</span><span class="p">,</span> <span class="nf">pointNegate</span><span class="p">(</span><span class="nf">scalarMul</span><span class="p">(</span><span class="nx">r</span><span class="p">,</span> <span class="nx">A</span><span class="p">)));</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">C</span> <span class="o">===</span> <span class="kc">null</span><span class="p">)</span> <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Unblinded point is infinity</span><span class="dl">"</span><span class="p">);</span>
+  <span class="k">return</span> <span class="nx">C</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">createDleq</span><span class="p">(</span>
+  <span class="nx">B_</span><span class="p">:</span> <span class="nx">Point</span><span class="p">,</span>
+  <span class="nx">a</span><span class="p">:</span> <span class="nx">bigint</span>
+<span class="p">):</span> <span class="p">{</span> <span class="nl">C_</span><span class="p">:</span> <span class="nx">Point</span><span class="p">;</span> <span class="nl">dleq</span><span class="p">:</span> <span class="nx">BlindSignatureDleq</span> <span class="p">}</span> <span class="p">{</span>
+  <span class="nf">assertValidScalar</span><span class="p">(</span><span class="nx">a</span><span class="p">,</span> <span class="dl">"</span><span class="s2">a</span><span class="dl">"</span><span class="p">);</span>
+  <span class="nf">assertOnCurve</span><span class="p">(</span><span class="nx">B_</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">A</span> <span class="o">=</span> <span class="nf">scalarMul</span><span class="p">(</span><span class="nx">a</span><span class="p">,</span> <span class="nx">SECP256K1_G</span><span class="p">)</span><span class="o">!</span><span class="p">;</span>
+  <span class="kd">const</span> <span class="nx">C_</span> <span class="o">=</span> <span class="nf">signBlindedMessage</span><span class="p">(</span><span class="nx">B_</span><span class="p">,</span> <span class="nx">a</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">rDleq</span> <span class="o">=</span> <span class="nf">deriveDleqNonce</span><span class="p">(</span><span class="nx">a</span><span class="p">,</span> <span class="nx">A</span><span class="p">,</span> <span class="nx">B_</span><span class="p">,</span> <span class="nx">C_</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">R1</span> <span class="o">=</span> <span class="nf">scalarMul</span><span class="p">(</span><span class="nx">rDleq</span><span class="p">,</span> <span class="nx">SECP256K1_G</span><span class="p">)</span><span class="o">!</span><span class="p">;</span>
+  <span class="kd">const</span> <span class="nx">R2</span> <span class="o">=</span> <span class="nf">scalarMul</span><span class="p">(</span><span class="nx">rDleq</span><span class="p">,</span> <span class="nx">B_</span><span class="p">)</span><span class="o">!</span><span class="p">;</span>
+  <span class="kd">const</span> <span class="nx">eHex</span> <span class="o">=</span> <span class="nf">hashE</span><span class="p">([</span><span class="nx">R1</span><span class="p">,</span> <span class="nx">R2</span><span class="p">,</span> <span class="nx">A</span><span class="p">,</span> <span class="nx">C_</span><span class="p">]);</span>
+  <span class="kd">const</span> <span class="nx">e</span> <span class="o">=</span> <span class="nf">parseScalarHex</span><span class="p">(</span><span class="nx">eHex</span><span class="p">,</span> <span class="dl">"</span><span class="s2">e</span><span class="dl">"</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">s</span> <span class="o">=</span> <span class="p">(</span><span class="nx">rDleq</span> <span class="o">+</span> <span class="nx">e</span> <span class="o">*</span> <span class="nx">a</span><span class="p">)</span> <span class="o">%</span> <span class="nx">SECP256K1_N</span><span class="p">;</span>
+  <span class="nf">assertValidScalar</span><span class="p">(</span><span class="nx">s</span><span class="p">,</span> <span class="dl">"</span><span class="s2">s</span><span class="dl">"</span><span class="p">);</span>
+  <span class="k">return</span> <span class="p">{</span>
+    <span class="nx">C_</span><span class="p">,</span>
+    <span class="na">dleq</span><span class="p">:</span> <span class="p">{</span> <span class="na">e</span><span class="p">:</span> <span class="nx">eHex</span><span class="p">,</span> <span class="na">s</span><span class="p">:</span> <span class="nx">s</span><span class="p">.</span><span class="nf">toString</span><span class="p">(</span><span class="mi">16</span><span class="p">).</span><span class="nf">padStart</span><span class="p">(</span><span class="mi">64</span><span class="p">,</span> <span class="dl">"</span><span class="s2">0</span><span class="dl">"</span><span class="p">)</span> <span class="p">},</span>
+  <span class="p">};</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">verifyDleq</span><span class="p">(</span>
+  <span class="nx">B_</span><span class="p">:</span> <span class="nx">Point</span><span class="p">,</span>
+  <span class="nx">C_</span><span class="p">:</span> <span class="nx">Point</span><span class="p">,</span>
+  <span class="nx">dleq</span><span class="p">:</span> <span class="nx">BlindSignatureDleq</span><span class="p">,</span>
+  <span class="nx">A</span><span class="p">:</span> <span class="nx">Point</span>
+<span class="p">):</span> <span class="nx">boolean</span> <span class="p">{</span>
+  <span class="k">try</span> <span class="p">{</span>
+    <span class="nf">assertOnCurve</span><span class="p">(</span><span class="nx">B_</span><span class="p">);</span>
+    <span class="nf">assertOnCurve</span><span class="p">(</span><span class="nx">C_</span><span class="p">);</span>
+    <span class="nf">assertOnCurve</span><span class="p">(</span><span class="nx">A</span><span class="p">);</span>
+    <span class="kd">const</span> <span class="nx">e</span> <span class="o">=</span> <span class="nf">parseScalarHex</span><span class="p">(</span><span class="nx">dleq</span><span class="p">.</span><span class="nx">e</span><span class="p">,</span> <span class="dl">"</span><span class="s2">e</span><span class="dl">"</span><span class="p">);</span>
+    <span class="kd">const</span> <span class="nx">s</span> <span class="o">=</span> <span class="nf">parseScalarHex</span><span class="p">(</span><span class="nx">dleq</span><span class="p">.</span><span class="nx">s</span><span class="p">,</span> <span class="dl">"</span><span class="s2">s</span><span class="dl">"</span><span class="p">);</span>
+    <span class="kd">const</span> <span class="nx">R1</span> <span class="o">=</span> <span class="nf">pointAdd</span><span class="p">(</span>
+      <span class="nf">scalarMul</span><span class="p">(</span><span class="nx">s</span><span class="p">,</span> <span class="nx">SECP256K1_G</span><span class="p">),</span>
+      <span class="nf">pointNegate</span><span class="p">(</span><span class="nf">scalarMul</span><span class="p">(</span><span class="nx">e</span><span class="p">,</span> <span class="nx">A</span><span class="p">))</span>
+    <span class="p">);</span>
+    <span class="kd">const</span> <span class="nx">R2</span> <span class="o">=</span> <span class="nf">pointAdd</span><span class="p">(</span><span class="nf">scalarMul</span><span class="p">(</span><span class="nx">s</span><span class="p">,</span> <span class="nx">B_</span><span class="p">),</span> <span class="nf">pointNegate</span><span class="p">(</span><span class="nf">scalarMul</span><span class="p">(</span><span class="nx">e</span><span class="p">,</span> <span class="nx">C_</span><span class="p">)));</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">R1</span> <span class="o">===</span> <span class="kc">null</span> <span class="o">||</span> <span class="nx">R2</span> <span class="o">===</span> <span class="kc">null</span><span class="p">)</span> <span class="k">return</span> <span class="kc">false</span><span class="p">;</span>
+    <span class="k">return</span> <span class="nf">hashE</span><span class="p">([</span><span class="nx">R1</span><span class="p">,</span> <span class="nx">R2</span><span class="p">,</span> <span class="nx">A</span><span class="p">,</span> <span class="nx">C_</span><span class="p">])</span> <span class="o">===</span> <span class="nx">dleq</span><span class="p">.</span><span class="nx">e</span><span class="p">.</span><span class="nf">toLowerCase</span><span class="p">();</span>
+  <span class="p">}</span> <span class="k">catch</span> <span class="p">{</span>
+    <span class="k">return</span> <span class="kc">false</span><span class="p">;</span>
+  <span class="p">}</span>
+<span class="p">}</span>
+
+<span class="k">export</span> <span class="kd">function</span> <span class="nf">verifyProofDleq</span><span class="p">(</span>
+  <span class="nx">secretBytes</span><span class="p">:</span> <span class="nb">Uint8Array</span><span class="p">,</span>
+  <span class="nx">C</span><span class="p">:</span> <span class="nx">Point</span><span class="p">,</span>
+  <span class="nx">dleq</span><span class="p">:</span> <span class="nx">ProofDleq</span><span class="p">,</span>
+  <span class="nx">A</span><span class="p">:</span> <span class="nx">Point</span>
+<span class="p">):</span> <span class="nx">boolean</span> <span class="p">{</span>
+  <span class="k">try</span> <span class="p">{</span>
+    <span class="nf">assertOnCurve</span><span class="p">(</span><span class="nx">C</span><span class="p">);</span>
+    <span class="nf">assertOnCurve</span><span class="p">(</span><span class="nx">A</span><span class="p">);</span>
+    <span class="kd">const</span> <span class="nx">r</span> <span class="o">=</span> <span class="nf">parseScalarHex</span><span class="p">(</span><span class="nx">dleq</span><span class="p">.</span><span class="nx">r</span><span class="p">,</span> <span class="dl">"</span><span class="s2">r</span><span class="dl">"</span><span class="p">);</span>
+    <span class="kd">const</span> <span class="nx">B_</span> <span class="o">=</span> <span class="nf">blindMessage</span><span class="p">(</span><span class="nx">secretBytes</span><span class="p">,</span> <span class="nx">r</span><span class="p">);</span>
+    <span class="kd">const</span> <span class="nx">C_</span> <span class="o">=</span> <span class="nf">pointAdd</span><span class="p">(</span><span class="nx">C</span><span class="p">,</span> <span class="nf">scalarMul</span><span class="p">(</span><span class="nx">r</span><span class="p">,</span> <span class="nx">A</span><span class="p">));</span>
+    <span class="k">if </span><span class="p">(</span><span class="nx">C_</span> <span class="o">===</span> <span class="kc">null</span><span class="p">)</span> <span class="k">return</span> <span class="kc">false</span><span class="p">;</span>
+    <span class="k">return</span> <span class="nf">verifyDleq</span><span class="p">(</span><span class="nx">B_</span><span class="p">,</span> <span class="nx">C_</span><span class="p">,</span> <span class="p">{</span> <span class="na">e</span><span class="p">:</span> <span class="nx">dleq</span><span class="p">.</span><span class="nx">e</span><span class="p">,</span> <span class="na">s</span><span class="p">:</span> <span class="nx">dleq</span><span class="p">.</span><span class="nx">s</span> <span class="p">},</span> <span class="nx">A</span><span class="p">);</span>
+  <span class="p">}</span> <span class="k">catch</span> <span class="p">{</span>
+    <span class="k">return</span> <span class="kc">false</span><span class="p">;</span>
+  <span class="p">}</span>
+<span class="p">}</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Re-export the new BDHKE and DLEQ helpers from <code>ts-wallet-poc/src/index.ts</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="typescript"><span class="k">export</span> <span class="p">{</span>
+  <span class="kd">type</span> <span class="nx">BlindSignatureDleq</span><span class="p">,</span>
+  <span class="kd">type</span> <span class="nx">ProofDleq</span><span class="p">,</span>
+  <span class="nx">uncompressedHex</span><span class="p">,</span>
+  <span class="nx">hashE</span><span class="p">,</span>
+  <span class="nx">deriveDleqNonce</span><span class="p">,</span>
+  <span class="nx">blindMessage</span><span class="p">,</span>
+  <span class="nx">signBlindedMessage</span><span class="p">,</span>
+  <span class="nx">unblindSignature</span><span class="p">,</span>
+  <span class="nx">createDleq</span><span class="p">,</span>
+  <span class="nx">verifyDleq</span><span class="p">,</span>
+  <span class="nx">verifyProofDleq</span><span class="p">,</span>
+<span class="p">}</span> <span class="k">from</span> <span class="dl">"</span><span class="s2">./dhke.js</span><span class="dl">"</span><span class="p">;</span></code></pre>
+</div>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_real_world_dleq_footguns">Real-World DLEQ Footguns</h3>
+<div class="ulist">
+<ul>
+<li>
+<p><strong>Incomplete <code>{ e, s }</code> proofs without <code>r</code>:</strong> Some early wallets sent <code>{ e, s }</code> without <code>r</code> on proofs, and one workaround padded missing <code>r</code> with <code>0</code>—which asserts the coin was never blinded at all.<sup class="footnote">[<a id="_footnoteref_7" class="footnote" href="#_footnotedef_7" title="View footnote.">7</a>]</sup> A receiving wallet must reject any received <code>Proof</code> whose supplied <code>dleq</code> is incomplete rather than silently stripping <code>dleq</code> and bypassing <code>NUT-12</code> verification.</p>
+</li>
+<li>
+<p><strong>Early-return verification bug:</strong> When verifying a batch of proofs where some lack optional DLEQ fields, returning early on the first DLEQ-less proof skips checking all remaining proofs in the array—allowing a forged DLEQ later in the batch to slip through.<sup class="footnote">[<a id="_footnoteref_8" class="footnote" href="#_footnotedef_8" title="View footnote.">8</a>]</sup> Always iterate through every proof in the batch.</p>
+</li>
+</ul>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_hands_on_exercises">Hands-On Exercises</h3>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p><strong>Verify the key-tagging defense on the small curve:</strong> Using our <code>p = 43, n = 31</code> DLEQ example (<code>G = (2, 12)</code>, <code>K = (25, 18)</code>, <code>B_ = (32, 40)</code>), suppose Bob secretly signs with <code>k' = 9</code> instead of <code>k = 7</code> and returns <code>C_' = 9 · B_</code>. Compute <code>R2_chk = 3 · B_ - 4 · C_'</code> and confirm it does not equal <code>R2 = (34, 3)</code>.</p>
+</li>
+<li>
+<p><strong>Extract a reused-nonce private key:</strong> Suppose Bob signs two challenges <code>e1 = 2</code> and <code>e2 = 5</code> using the same nonce <code>r_dleq</code> modulo <code>n = 31</code>, returning <code>s1 = 10</code> and <code>s2 = 28</code>. Recover Bob&#8217;s secret key <code>k</code> using <code>k = (s2 - s1) × (e2 - e1)^(-1) mod 31</code>. (Hint: <code>3^(-1) ≡ 21 (mod 31)</code>.)</p>
+</li>
+<li>
+<p><strong>Verify official <code>NUT-12</code> vectors:</strong> Run <code>createDleq</code> / <code>create_dleq</code> on the <code>a = 2</code> deterministic nonce vector (<code>B_ = 02a9acc1…107ba2</code>) and confirm both Rust and TypeScript reproduce the exact <code>e = 2a16ffee…d7b3</code> and <code>s = 9df27731…2dab</code> from <code>tests/12-tests.md</code>.</p>
+</li>
+</ol>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_review_questions">Review Questions</h3>
+<div class="paragraph">
+<p>Check your intuition before moving on (answers appear in <a href="/book/appd#appd_answer_key" data-book-nav="appd">Appendix D</a>).</p>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p><strong>1. Why does reusing the same DLEQ nonce r_dleq under the same denomination key k across two transcripts with distinct challenges (e1 != e2 mod n) compromise Bob&#8217;s Mint?</strong></p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><a href="/book/appd#ans-ch04-q1-A" data-book-nav="appd">A. Both proofs produce identical R1 points, which lets Alice link Carol&#8217;s later spend to issuance.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch04-q1-B">B. Subtracting s2 - s1 cancels r_dleq and lets anyone solve for Bob&#8217;s private key k modulo n.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch04-q1-C">C. Reusing r_dleq causes hash_e to return zero, making every wallet reject Bob&#8217;s blind signatures.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch04-q1-D">D. It exposes Alice&#8217;s blinding factor r so Bob can unblind C_ and read Alice&#8217;s secret x.</a></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p><strong>2. Before submitting a Proof back to Bob in POST /v1/swap or POST /v1/melt/{method}, why does NUT-12 say wallets SHOULD strip the entire dleq object ({ e, s, r }) rather than only removing r?</strong></p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><a href="/book/appd#ans-ch04-q2-A" data-book-nav="appd">A. Mints reject any swap input that contains extra JSON fields beyond amount, id, secret, and C.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch04-q2-B">B. Removing r without removing e and s breaks the Mint&#8217;s C == k * Y signature verification check.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch04-q2-C">C. Even without r, keeping { e, s } lets Bob match or re-derive issued proofs to link the coin.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch04-q2-D">D. Keeping { e, s } inflates the NUT-02 input fee because fees scale with each proof&#8217;s byte length.</a></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p><strong>3. How does NUT-12&#8217;s challenge function hash_e(R1, R2, A, C') encode its four secp256k1 points before running SHA-256?</strong></p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><a href="/book/appd#ans-ch04-q3-A" data-book-nav="appd">A. As 520 ASCII bytes: four 130-character lowercase hex strings of 65-byte uncompressed SEC1 points.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch04-q3-B">B. As 132 raw bytes: four 33-byte compressed SEC1 points (0x02 or 0x03 || x) concatenated directly.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch04-q3-C">C. As 260 raw bytes: four 65-byte uncompressed SEC1 points (0x04 || x || y) concatenated directly.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch04-q3-D">D. As 264 ASCII bytes: four 66-character lowercase hex strings of 33-byte compressed SEC1 points.</a></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+<div class="openblock">
+<div class="content">
+<div class="paragraph">
+<p><strong>4. Carol receives a Proof with a valid NUT-12 dleq ({ e, s, r }) and her wallet&#8217;s offline verifyProofDleq check returns true against Bob&#8217;s key A. What has Carol actually proved?</strong></p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><a href="/book/appd#ans-ch04-q4-A" data-book-nav="appd">A. Both that Bob signed the coin under key A and that Alice has not already double-spent it.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch04-q4-B">B. That Bob never showed Alice a different split-view keyset than the one other users received.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch04-q4-C">C. That Carol can safely skip swapping the coin at Bob because r locks the proof to her wallet.</a></p>
+</li>
+<li>
+<p><a href="#ans-ch04-q4-D">D. That the signature C is genuine under key A, while settling against double-spends still requires a swap.</a></p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_what_comes_next">What Comes Next</h3>
+<div class="paragraph">
+<p>Both our Rust Mint and TypeScript Wallet now provide a single-key signing and verification engine for 256-bit <code>secp256k1</code> <code>hash_to_curve</code>, BDHKE, and <code>NUT-12</code> DLEQ proofs against official test vectors. Right now, however, our Mint has no keysets or HTTP key discovery. In <a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">[ch05_keysets_and_mints]</a>, we organize denomination keys into <strong>keysets</strong> (<code>NUT-01</code>/<code>02</code>), derive V1 and V2 Keyset IDs, rotate keys safely, compute input fees, and wire up <code>/v1/keys</code>, <code>/v1/keysets</code>, and full <code>/v1/info</code> (<code>NUT-06</code>).</p>
+</div>
+</div>
+</div>
+</div>
+<div id="footnotes">
+<hr>
+<div class="footnote" id="_footnotedef_1">
+<a href="#_footnoteref_1">1</a>. <code>cashubtc/cashu-ts#572</code>.
+</div>
+<div class="footnote" id="_footnotedef_2">
+<a href="#_footnoteref_2">2</a>. <code>cashubtc/nuts#311</code>.
+</div>
+<div class="footnote" id="_footnotedef_3">
+<a href="#_footnoteref_3">3</a>. <code>cashubtc/nuts#368</code>.
+</div>
+<div class="footnote" id="_footnotedef_4">
+<a href="#_footnoteref_4">4</a>. This is a historical format carried over from the first <code>nutshell</code> implementation (<code>cashubtc/nutshell#175</code>); a raw-byte v2 proposal (<code>cashubtc/nuts#369</code>) was closed to avoid a breaking change.
+</div>
+<div class="footnote" id="_footnotedef_5">
+<a href="#_footnoteref_5">5</a>. <code>cashubtc/nuts#444</code>.
+</div>
+<div class="footnote" id="_footnotedef_6">
+<a href="#_footnoteref_6">6</a>. <code>cashubtc/nutshell#295</code>.
+</div>
+<div class="footnote" id="_footnotedef_7">
+<a href="#_footnoteref_7">7</a>. <code>cashubtc/cashu-ts#1130</code> and <code>#1135</code>.
+</div>
+<div class="footnote" id="_footnotedef_8">
+<a href="#_footnoteref_8">8</a>. <code>cashubtc/nutshell#922</code> and <code>#1238</code>.
+</div>
+</div>

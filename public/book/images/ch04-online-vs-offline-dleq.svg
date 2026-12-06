@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 264" width="640" height="264">
+  <!-- Title -->
+  <text x="16" y="22" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="13" font-weight="bold" fill="#111111">Online vs. Offline DLEQ Verification (and the Privacy Stripping Rule)</text>
+  <text x="16" y="38" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" fill="#4A4A4A">Carol uses Alice's blinding factor r to temporarily reblind (secret, C) into (B', C') and run the exact same check.</text>
+
+  <!-- Left card: Alice Online -->
+  <rect x="16" y="50" width="296" height="156" rx="6" fill="#FAFAFA" stroke="#1A1A1A" stroke-width="1.4"/>
+  <text x="28" y="70" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#111111">Alice: Online Check (BlindSignature)</text>
+  <text x="28" y="88" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" font-weight="bold" fill="#1D4ED8">Receives: { C_, dleq: { e, s } }</text>
+  <text x="28" y="108" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10" fill="#333333">Already holds B' and Mint key A (C' = C_):</text>
+  <text x="28" y="130" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#111111">R1 = s * G  - e * A</text>
+  <text x="28" y="146" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" fill="#111111">R2 = s * B' - e * C'</text>
+  <text x="28" y="168" font-family="DejaVu Sans Mono, Courier, monospace" font-size="10" font-weight="bold" fill="#92400E">Check: e == hash_e(R1, R2, A, C')</text>
+  <text x="28" y="192" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="9.5" fill="#4A4A4A">Detects mismatched signing key immediately.</text>
+
+  <!-- Right card: Carol Offline -->
+  <rect x="328" y="50" width="296" height="156" rx="6" fill="#FEF3C7" stroke="#B45309" stroke-width="1.5"/>
+  <text x="340" y="70" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#92400E">Carol: Offline Check (Proof)</text>
+  <text x="340" y="88" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#111111">Receives: { secret, C, dleq:{e,s,r} }</text>
+  <text x="340" y="108" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#111111">Y  = hash_to_curve(utf8(secret))</text>
+  <text x="340" y="123" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#111111">B' = Y + r*G;  C' = C + r*A</text>
+  <text x="340" y="143" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" fill="#111111">R1 = s*G - e*A; R2 = s*B' - e*C'</text>
+  <text x="340" y="168" font-family="DejaVu Sans Mono, Courier, monospace" font-size="9.5" font-weight="bold" fill="#92400E">Check: e == hash_e(R1, R2, A, C')</text>
+  <text x="340" y="192" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="9.5" fill="#4A4A4A">Proves genuine signature (NOT unspent state).</text>
+
+  <!-- Bottom Privacy Banner -->
+  <rect x="16" y="216" width="608" height="38" rx="5" fill="#111111"/>
+  <text x="320" y="233" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#FEF08A" text-anchor="middle">PRIVACY RULE (NUT-12): Strip the ENTIRE dleq object ({ e, s, r }) before sending a Proof to the Mint.</text>
+  <text x="320" y="247" font-family="Noto Sans, Helvetica, Arial, sans-serif" font-size="9.5" fill="#E5E5E5" text-anchor="middle">Keeping r lets Bob rebuild B' = Y + r*G; keeping {e, s} lets Bob match or re-derive issued proofs.</text>
+</svg>

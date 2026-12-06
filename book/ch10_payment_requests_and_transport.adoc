@@ -1,0 +1,1551 @@
+[[ch10_payment_requests_and_transport]]
+== Payment Requests, Subscriptions, and Multi-Mint Flows
+
+Copying and pasting a raw `cashuB` token works between two friends in a chat app, but it falls apart at a café counter.
+Carol, the café owner, needs a way to tell Alice which Mint she trusts, what amount she expects after fees, whether she requires a `NUT-10` spending lock, and where Alice's wallet should deliver the proofs.
+Meanwhile, Alice's wallet needs real-time payment updates without polling the Mint every second, safe retries when a mobile connection drops mid-swap, and a way to pay a large Lightning invoice using balances split across multiple Mints.
+
+This chapter builds the transport and UX layer that turns raw ecash proofs into responsive real-world payments: structured payment requests (`NUT-18` `creqA` and `NUT-26` `creqB`), real-time WebSocket subscriptions (`NUT-17`), cached responses for safe retries (`NUT-19`), and partial multi-path payments (`NUT-15`).
+
+=== Structured Payment Requests (`NUT-18` `creqA`)
+
+Instead of waiting for Alice to guess what Carol wants, Carol generates a **payment request**—a compact, machine-readable invoice telling Alice's wallet *how much* to pay, *which Mints* Carol accepts, *how* to deliver the proofs, and whether to attach a `NUT-10` spending condition (<<ch09_spending_conditions>>).
+
+[[fig_ch10_payment_request_flow]]
+.NUT-18 / NUT-26 payment request lifecycle from QR display to Mint settlement
+image::images/ch10-payment-request-flow.svg[Payment request lifecycle,width=100%]
+
+In `NUT-18`, a payment request is a CBOR map (<<ch06_tokens_and_swaps>>) encoded as URL-safe Base64 and prefixed with `"creqA"` (the spec is silent on Base64url padding—`+tests/18-tests.md+` includes both padded and unpadded strings—so our PoC emits unpadded Base64url and decodes both).
+Every field is optional, though `u` becomes mandatory once `a` or `sm` is set:
+
+[cols="1,2,5",options="header"]
+|===
+|Key |Type |Meaning
+
+|`i` |string |Payment ID, echoed back in the delivery payload (`id`).
+|`a` |integer |Requested amount, **net of input fees**.
+|`u` |string |Currency unit (required whenever `a` or `sm` is set).
+|`s` |boolean |Advisory `single_use` flag (hints to the payer's wallet not to pay twice, though the protocol cannot enforce it).
+|`m` |string[] |List of Mint URLs Carol accepts.
+|`mp` |boolean |`mint_preferred`: `false` or omitted means `m` is **strict**; `true` means `m` is advisory/preferred (ignored when `m` is absent).
+|`sm` |array |Supported melt methods `[{mn, mf?}]` (checked for unit `u` even on listed Mints; unlisted Mints also owe `mf`): `mn` is the method name (`"bolt11"`, `"onchain"`) and `mf` is an optional per-method fee (defaults to `0`).
+|`d` |string |Human-readable description (e.g., `"Espresso"`).
+|`t` |array |Delivery transports **sorted by preference** `[{t, a, g?}]`: inner `t` is `"post"` (HTTP URL) or `"nostr"`, `a` is the URL or Nostr `nprofile`, and `g` is optional multi-value tag tuples `+[["n","17"], ...]+` (Nostr NIP-17 encrypted DMs).
+|`nut10` |object |Required spending lock `{k, d, t?}` (`k` = kind such as `"P2PK"`, `d` = data payload, `t` = optional lock tags).
+|===
+
+When `t` is absent or empty, delivery is **in-band**—meaning Alice returns the payment directly inside the same channel (for example, attaching a token to an HTTP `X-Cashu` header on a web request, covered in <<ch14_security_and_applications>>).
+
+==== Concrete Café Example
+
+Carol rings up a 500-sat espresso and displays a `creqA` QR code.
+Suppose Mint A's active keyset charges `input_fee_ppk = 100` (1 sat per swap on 1–10 proofs).
+Because `NUT-18` has no change mechanism, Alice can either swap beforehand for exact proofs summing to `501` sats (`256+128+64+32+16+4+1`, netting Carol `500` sats), or skip the extra swap and send a single `512`-sat proof—leaving Carol `511` sats after the 1-sat fee (an 11-sat tip):
+
+[source%unbreakable,text]
+----
+// Decoded creqA request (Carol's register)
+{
+  "i": "cafe-42", "a": 500, "u": "sat",
+  "m": ["https://mintA.example"],
+  "d": "Espresso",
+  "t": [{"t": "post", "a": "https://cafe.example/pay"}]
+}
+
+// PaymentRequestPayload POSTed by Alice to t[0].a (memo is optional)
+{
+  "id": "cafe-42",
+  "memo": "Oat milk please",
+  "mint": "https://mintA.example",
+  "unit": "sat",
+  "proofs": [{"id": "015ba18a...", "amount": 512, "secret": "...", "C": "02..."}]
+}
+----
+
+==== Mint Lists, Net-of-Fee Amounts, and Delivery Rules
+
+Five rules prevent silent payment failures in `NUT-18`:
+
+1. **Strict vs. preferred Mint lists:** When `m` is present and `mp` is omitted or `false`, the Mint list is **strict**—Alice *must* pay from one of the listed Mints, and Carol's wallet should ignore proofs from any other Mint. Setting `mp: true` softens `m` into a preference list so Alice can pay from another Mint if she wishes (when `m` is absent, `mp` has no effect).
+2. **Supported melt methods (`sm`) and method fees (`mf`):** When `mp: true` or `m` is absent and Alice pays from an unlisted Mint, Carol may need to melt those proofs out via a supported method (`bolt11`, `bolt12`, or `onchain`), incurring a per-method fee (`mf`). Whenever `sm` is present, Alice's Mint must support at least one listed method for unit `u` (even if her Mint is in `m`). Membership in `m` waives `mf`; if Alice pays from an unlisted Mint (or when `m` is absent), she owes the **lowest** `mf` among the listed methods her Mint supports for `u`.
+3. **Amount `a` is net of input fees:** Because Carol must swap incoming proofs at the Mint to settle them, Alice must cover the Mint's `input_fee_ppk` (<<ch05_keysets_and_mints>>) plus any applicable `mf`:
++
+[source%unbreakable,text]
+----
+sum(proofs) - input_fee(proofs) >= a + applicable_mf
+----
++
+Forgetting input fees is a classic wallet bug: sending `50` sats on a keyset with a 1-sat swap fee leaves Carol with only `49` sats after redemption.
+4. **Payee verification:** Alice delivers the `PaymentRequestPayload` JSON to the first supported transport in `t` (ordered by preference). Carol must never trust delivery alone: her wallet must check `id`, the Mint list (normalizing trailing slashes and host case), unit, `sm`/`mf`, net amount, DLEQ proofs (<<ch04_blind_signatures>>), and any `nut10` lock (including verifying `locktime` is far enough in the future), then swap the proofs at the Mint before marking `cafe-42` paid.
+5. **Payer timeout recovery:** If Alice's HTTP `POST` times out after she already built the proofs, resending the *exact same* proofs cannot cause a Mint double-spend (a Mint never redeems the same proof twice), and Carol's server should deduplicate deliveries per order (`id`). Never construct *fresh* proofs for the same order without first resolving the original attempt. Checking `POST /v1/checkstate` (`NUT-07`) gives only a point-in-time snapshot: if the old proofs still show `UNSPENT`, Alice must confirm with Carol that the order was not received or **reclaim the old proofs by swapping them back to herself first** (which only works if she can satisfy their spending condition—a proof locked to Carol's key requires Carol's confirmation or locktime expiry).
+
+=== Compact Bech32m Payment Requests (`NUT-26` `creqB`)
+
+`creqA` is easy to implement with any CBOR library, but mixed-case Base64url forces QR codes into dense *byte mode* and has no built-in error-detecting checksum.
+**NUT-26** introduces an optional alternative format, **`creqB`**, built on **Bech32m** (BIP-350, the same checksummed encoding used by Taproot Bitcoin addresses) over compact **TLV** (Type-Length-Value) records (<<fig_ch10_creqb_tlv_layout>>).
+
+[[fig_ch10_creqb_tlv_layout]]
+.NUT-26 (creqB) Bech32m and TLV binary record layout
+image::images/ch10-creqb-tlv-layout.svg[NUT-26 creqB Bech32m TLV layout,width=100%]
+
+Each TLV record is `type (1 byte) || length (2 bytes, big-endian) || value`.
+Because every record declares its exact byte length, a wallet encountering an unknown future tag skips straight past it.
+The complete top-level `NUT-26` tag table (`0x01`–`0x0a`) maps directly onto `NUT-18`:
+
+[cols="1,2,5",options="header"]
+|===
+|Tag |Field |Wire Encoding
+
+|`0x01` |`i` (payment ID) |UTF-8 string.
+|`0x02` |`a` (amount) |8-byte unsigned big-endian integer (`u64 BE`).
+|`0x03` |`u` (unit) |Single byte `0x00` for `"sat"`, otherwise UTF-8 string.
+|`0x04` |`s` (`single_use`) |Single byte: `0x00` (`false`) or `0x01` (`true`).
+|`0x05` |`m` (mint URL) |Repeatable UTF-8 string (one TLV per Mint URL).
+|`0x06` |`d` (description) |UTF-8 string.
+|`0x07` |`t` (transport) |Repeatable nested sub-TLV: `0x01` kind (`0x00` Nostr, `0x01` POST), `0x02` target (32 raw x-only bytes for Nostr, UTF-8 URL for POST), `0x03` repeatable tag tuple (`u8 key_len \|\| key \|\| (u8 val_len \|\| val)*`; Nostr uses `"r"` relay and `"n"` DM standard tuples to rebuild an `nprofile`).
+|`0x08` |`nut10` (lock) |Nested sub-TLV: `0x01` kind (`0x00` P2PK, `0x01` HTLC), `0x02` data (UTF-8), `0x03` repeatable tag tuple.
+|`0x09` |`mp` (`mint_preferred`) |Single byte: `0x00` (`false`) or `0x01` (`true`).
+|`0x0a` |`sm` (supported method) |Repeatable nested sub-TLV: `0x01` method name (`mn`, UTF-8), `0x02` optional method fee (`mf`, `u64 BE`).
+|===
+
+Why does `creqB` shine for QR codes and unified Bitcoin URIs?
+
+* **QR alphanumeric mode & BIP-321:** `NUT-26` specifies that encoders `SHOULD` emit uppercase `+CREQB1...+` so QR codes can use compact alphanumeric mode—and `creqB` embeds cleanly inside **BIP-321** unified Bitcoin QR URIs (`+bitcoin:?creq=CREQB1...+` alongside `lightning=` or `lno=`). Decoders `MUST` accept all-uppercase or all-lowercase strings and reject mixed case per BIP-350, verifying that the Bech32m HRP is *exactly* `"creqb"`.
+* **Built-in checksum:** Bech32m's 6-character checksum catches typos and truncated pastes before any TLV bytes are parsed.
+* **Forward compatibility:** `NUT-26` requires decoders to **ignore unknown TLV tags**. As a defensive policy, our PoC also **rejects duplicate singular tags** (matching `cdk`, `cashu-ts`, and `nutshell`) and enforces strict 1-byte `0x00`/`0x01` widths on `0x04` and `0x09` (matching `nutshell`).
+
+[NOTE%unbreakable]
+====
+`NUT-18` specifies NIP-17 encrypted direct messages for Nostr transport (`["n","17"]`), whereas `NUT-26`'s transport prose still mentions NIP-04—a known upstream spec discrepancy. Wallet authors should follow `NUT-18` (`["n","17"]`). Also note that while `NUT-26` suggests case-insensitive `creqA` prefix detection, Base64url payloads are case-sensitive and both `cdk` and `nutshell` require exact `"creqA"`.
+====
+
+=== Real-Time Subscriptions (`NUT-17` WebSockets)
+
+Polling `GET /v1/mint/quote/bolt11/{id}` or `POST /v1/checkstate` every two seconds wastes bandwidth and adds lag at checkout.
+**NUT-17** layers **JSON-RPC 2.0** over a persistent `/v1/ws` WebSocket so the Mint pushes updates the instant a state changes.
+
+A Mint advertises WebSocket support in `GET /v1/info` under `nuts["17"].supported` as an array of `{ method, unit, commands }` objects (`bolt11_mint_quote`, `bolt11_melt_quote`, `bolt12_mint_quote`, `bolt12_melt_quote`, `proof_state`).
+Alice's wallet sends a `subscribe` request with an **incrementing integer `id`** and a unique wallet-generated **UUIDv7 `subId`** (and later closes it with `unsubscribe`, which returns the same `+{ "status": "OK", "subId": ... }+` acknowledgement):
+
+[source%unbreakable,text]
+----
+// Client -> Mint (subscribe)
+{"jsonrpc":"2.0","method":"subscribe","params":{"kind":"proof_state","subId":"0193a8b2-...","filters":["02aaaa..."]},"id":1}
+
+// Mint -> Client (acknowledgement)
+{"jsonrpc":"2.0","result":{"status":"OK","subId":"0193a8b2-..."},"id":1}
+
+// Mint -> Client (notification: initial snapshot or live transition — NO "id")
+{"jsonrpc":"2.0","method":"subscribe","params":{"subId":"0193a8b2-...","payload":{"Y":"02aaaa...","state":"SPENT","witness":null}}}
+
+// Mint -> Client (JSON-RPC 2.0 error; id is null on parse/invalid-request errors)
+{"jsonrpc":"2.0","error":{"code":-32602,"message":"Duplicate subId"},"id":1}
+
+// Client -> Mint (unsubscribe)
+{"jsonrpc":"2.0","method":"unsubscribe","params":{"subId":"0193a8b2-..."},"id":2}
+----
+
+Three rules govern `NUT-17` subscriptions:
+
+1. **Acknowledge, then replay initial state:** Upon accepting a subscription, the Mint sends the `OK` acknowledgement first and immediately pushes the current state of every matching filter before streaming live transitions. Both swaps and melts publish `PENDING` before `SPENT` (`UNSPENT -> PENDING -> SPENT`).
+2. **Error codes & notifications:** Standard JSON-RPC 2.0 errors apply (`-32700` parse error, `-32600` invalid request, `-32601` method not found, `-32602` invalid params / duplicate `subId`, `-32603` internal error). Notifications always omit `id`, reuse `"method": "subscribe"`, and route by `params.subId`.
+3. **Never rely on WebSockets alone:** Mobile connections drop silently, server-side subscriber channels can overflow under load, and an initial state replay can race with a live transition. Production wallets treat `NUT-17` as a latency optimization while keeping an HTTP polling fallback and re-querying full state after every reconnect.
+
+=== Idempotent Retries via Cached Responses (`NUT-19`)
+
+If Alice's phone submits `POST /v1/swap` on a flaky subway connection and the connection drops right after the Mint signs her new outputs, `NUT-13` + `NUT-09` restore (<<ch08_wallets_and_recovery>>) can recover her outputs, but a full restore scan is heavy for a routine network hiccup.
+
+**NUT-19** adds **idempotency** via a Mint response cache.
+A Mint advertises `nuts["19"] = { ttl, cached_endpoints }` in `GET /v1/info`, where `ttl` is the cache window in seconds (or explicit `null` for indefinite caching) and `cached_endpoints` is an array of `+{ "method": "POST", "path": "/v1/..." }+` objects (such as `/v1/mint/bolt11`, `/v1/swap`, and `/v1/melt/bolt11`).
+
+When an advertised endpoint succeeds with **HTTP 200**, the Mint caches the response under a key derived from `(method, path, payload)` for `ttl` seconds (in practice, `cdk` and `nutshell` hash re-serialized typed requests, while our PoC hashes raw `(method, path, body)` bytes).
+Error responses (`4xx`/`5xx`) are never cached.
+If Alice's wallet persisted the exact request payload before sending and hits an ambiguous network drop within `ttl`, replaying the *identical* request—with no special idempotency header—returns the cached `200 OK` response (provided the entry has not been evicted by capacity limits or a Mint restart) instead of `11001` ("Proofs already spent") or `11003` ("Outputs already signed").
+If the cache misses—or if a request carried a single-use blind-auth token that must not be blindly re-spent—the wallet reconciles state via quote status (`+GET /v1/mint/quote/...+` / `+GET /v1/melt/quote/...+`), `NUT-07` `/v1/checkstate`, or `NUT-09` `/v1/restore`.
+
+[WARNING%unbreakable]
+.Three Sharp `NUT-19` Rules
+====
+* **Replay only on ambiguous failures:** Never blindly replay after receiving an HTTP error, and remember that a cached `200 OK` replays the original snapshot (which can be stale for an async `PENDING` melt).
+* **Verify authentication before checking cache:** A Mint must enforce `NUT-21`/`NUT-22` authentication (<<ch11_authentication_and_ops>>) *before* serving a cached hit, and wallets must not automatically burn a *new* single-use blind-auth token on retry.
+* **Keep serialized swap/mint/melt bodies private:** Anyone who captures an exact previously successful request body can replay it within `ttl`. For swaps and mints the signatures remain blinded (`C_`), but a replay can expose melt response fields (`payment_preimage`) or link retries. Never log raw swap, mint, or melt request bodies.
+====
+
+=== Partial Multi-Path Payments (`NUT-15` MPP)
+
+Later that afternoon, Carol needs to pay a `100,000`-sat Lightning invoice to her coffee roaster, but she holds `62,000` sats on Mint A and `45,000` sats on Mint B.
+Neither Mint alone can cover the invoice, yet together she has `107,000` sats—enough for the `100,000`-sat payment plus each Mint's routing `fee_reserve` and ecash input fees.
+
+**NUT-15** leverages Lightning's **Multi-Path Payments (MPP)**—splitting one Lightning payment into all-or-nothing HTLC shards that settle only once the receiver holds the full amount—so Carol's wallet can coordinate both Mints simultaneously without the Mints ever talking to each other (<<fig_ch10_mpp_multi_mint>>).
+
+[[fig_ch10_mpp_multi_mint]]
+.NUT-15 Partial Multi-Path Payment coordinating Mint A and Mint B without Mint-to-Mint communication
+image::images/ch10-mpp-multi-mint.svg[NUT-15 multi-mint MPP flow,width=100%]
+
+A Mint advertises MPP support in `GET /v1/info` under `nuts["15"] = { methods: [{ method: "bolt11", unit: "sat" }] }`.
+Carol requests a partial melt quote from each Mint by passing `options.mpp.amount` in `POST /v1/melt/quote/bolt11`:
+
+[source%unbreakable,text]
+----
+// Mint A (60,000 sats = 60,000,000 msat; leaves 2,000 sats for fees)
+POST /v1/melt/quote/bolt11
+{"request": "lnbc1m1...", "unit": "sat", "options": {"mpp": {"amount": 60000000}}}
+
+// Mint B (40,000 sats = 40,000,000 msat; leaves 5,000 sats for fees)
+POST /v1/melt/quote/bolt11
+{"request": "lnbc1m1...", "unit": "sat", "options": {"mpp": {"amount": 40000000}}}
+----
+
+[IMPORTANT%unbreakable]
+.The Millisat Footgun
+====
+`options.mpp.amount` is **always specified in millisatoshis (`msat`)**, even when `unit` is `"sat"`. Passing `60000` instead of `60000000` asks for `60` sats—1,000× too small. Production Mints such as `cdk` (`InternalMultiPartMeltQuote`) also reject MPP quotes targeting their own internal invoices.
+====
+
+Once both Mints return their partial melt quotes (each with its own `fee_reserve`), Carol's wallet persists both quote IDs and fires both `POST /v1/melt/bolt11` calls **concurrently**.
+Neither Mint's HTLC settles until the Lightning receiver holds all `100,000` sats; if one shard fails to route, the remaining shards fail or expire, and Carol's wallet reconciles each Mint's quote state (`UNPAID -> PENDING -> PAID|UNPAID`) and recovers any `NUT-08` change per Mint.
+
+
+=== Contributor Map: Transport & Multi-Mint Flows in Production Codebases
+
+Use the map below to navigate `NUT-15`, `NUT-17`, `NUT-18`, `NUT-19`, and `NUT-26` across the four production repositories:
+
+[[tbl_ch10_contributor_map]]
+.Where to find NUT-18/26 payment requests, NUT-17 WebSockets, NUT-19 caching, and NUT-15 MPP across production Cashu repositories
+[%unbreakable,cols="2,5", options="header"]
+|===
+| Concept | Production Implementations
+
+| `NUT-18` `creqA` & `NUT-26` `creqB`
+| *`cdk`:* `crates/cashu/src/nuts/nut18/payment_request.rs`, `nut26/encoding.rs` +
+*`cashu-ts`:* `src/model/PaymentRequest.ts`, `src/utils/tlv.ts`, `src/utils/bech32m.ts` +
+*`nutshell`:* `cashu/core/nuts/nut18.py`, `cashu/core/nuts/nut26.py` +
+*`coco`:* `packages/core/services/PaymentRequestService.ts` (delegates `creqB` to `@cashu/cashu-ts`)
+
+| `NUT-17` WebSockets
+| *`cdk`:* `crates/cdk-axum/src/ws/mod.rs`, `subscribe.rs`, `unsubscribe.rs` +
+*`cashu-ts`:* `src/transport/WSConnection.ts` +
+*`nutshell`:* `cashu/mint/events/client.py`, `cashu/wallet/subscriptions.py` +
+*`coco`:* `packages/core/infra/SubscriptionManager.ts`, `WsConnectionManager.ts`
+
+| `NUT-19` response cache
+| *`cdk`:* `crates/cdk-axum/src/cache/mod.rs`, `router_handlers.rs` +
+*`cashu-ts`:* `src/model/types/NUT19.ts`, `src/mint/Mint.ts` +
+*`nutshell`:* `cashu/mint/cache.py`, `cashu/mint/features.py` +
+*`coco`:* not implemented
+
+| `NUT-15` MPP melts
+| *`cdk`:* `crates/cashu/src/nuts/nut15.rs`, `crates/cdk/src/mint/melt/mod.rs` +
+*`cashu-ts`:* `src/wallet/Wallet.ts`, `src/mint/Mint.ts` +
+*`nutshell`:* `cashu/core/models/melt_quote.py`, `cashu/mint/ledger.py` +
+*`coco`:* not implemented
+|===
+
+=== Minimal Proof of Concept: Rust Mint and Browser-Native TypeScript Wallet
+
+In `rust-mint-poc`, we add three standalone library modules without reprinting unchanged earlier files—`src/cache.rs` (`NUT-19` 200-only response cache with `max_entries`), `src/ws.rs` (`NUT-17` JSON-RPC 2.0 subscription router with duplicate-`subId` rejection and leak-free cleanup), and `src/mpp.rs` (`NUT-15` msat validation and internal-invoice rejection)—declared via a 3-line append to `src/lib.rs`.
+In `ts-wallet-poc`, we add zero-dependency `src/payment_request.ts` covering `creqA` (reusing `src/cbor.ts`), `creqB` Bech32m + TLV (`0x01`–`0x0a`, using raw 32-byte hex for Nostr targets), payload/fee/lock validation, RFC 9562 UUIDv7 + `NUT-17` JSON-RPC framing, and a single-shard `NUT-15` msat request builder.
+
+==== Rust Mint: `NUT-19` Cache, `NUT-17` Router, and `NUT-15` MPP
+
+.rust-mint-poc/src/cache.rs
+[source,rust,file="rust-mint-poc/src/cache.rs"]
+----
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use sha2::{Digest, Sha256};
+
+use crate::http::HttpResponse;
+
+#[derive(Debug, Clone)]
+struct CacheEntry {
+    response: HttpResponse,
+    stored_at: u64,
+}
+
+/// NUT-19 in-memory response cache keyed by `(method, path, exact_body)`.
+/// Only HTTP 200 responses are cached; errors (4xx/5xx) are never stored.
+pub struct ResponseCache {
+    pub ttl_secs: Option<u64>,
+    pub max_entries: usize,
+    entries: Mutex<HashMap<[u8; 32], CacheEntry>>,
+}
+
+impl ResponseCache {
+    pub fn new(ttl_secs: Option<u64>, max_entries: usize) -> Self {
+        Self {
+            ttl_secs,
+            max_entries: max_entries.max(1),
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn cache_key(method: &str, path: &str, body: &str) -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(method.as_bytes());
+        h.update([0u8]);
+        h.update(path.as_bytes());
+        h.update([0u8]);
+        h.update(body.as_bytes());
+        h.finalize().into()
+    }
+
+    pub fn get(
+        &self,
+        method: &str,
+        path: &str,
+        body: &str,
+        now_unix: u64,
+    ) -> Option<HttpResponse> {
+        let key = Self::cache_key(method, path, body);
+        let mut map = self.entries.lock().expect("cache mutex poisoned");
+        let entry = map.get(&key)?;
+        if let Some(ttl) = self.ttl_secs { // <1>
+            if now_unix.saturating_sub(entry.stored_at) > ttl {
+                map.remove(&key);
+                return None;
+            }
+        }
+        Some(entry.response.clone())
+    }
+
+    /// Store `response` only if its HTTP status is 200 OK.
+    pub fn put(
+        &self,
+        method: &str,
+        path: &str,
+        body: &str,
+        response: &HttpResponse,
+        now_unix: u64,
+    ) {
+        if response.status_code != 200 { // <2>
+            return;
+        }
+        let key = Self::cache_key(method, path, body);
+        let mut map = self.entries.lock().expect("cache mutex poisoned");
+        if let Some(ttl) = self.ttl_secs {
+            map.retain(|_, v| now_unix.saturating_sub(v.stored_at) <= ttl);
+        }
+        if map.len() >= self.max_entries && !map.contains_key(&key) {
+            if let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, v)| v.stored_at)
+                .map(|(k, _)| *k)
+            {
+                map.remove(&oldest);
+            }
+        }
+        map.insert(
+            key,
+            CacheEntry {
+                response: response.clone(),
+                stored_at: now_unix,
+            },
+        );
+    }
+}
+----
+<1> Entries older than `ttl` seconds are evicted on read; `None` represents explicit `ttl: null` (indefinite).
+<2> Non-200 error responses are never cached, and writes sweep expired entries before enforcing `max_entries`.
+
+.rust-mint-poc/src/ws.rs
+[source,rust,file="rust-mint-poc/src/ws.rs"]
+----
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::store::MintStore;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct JsonRpcRequest {
+    pub jsonrpc: String,
+    pub method: String,
+    pub params: Value,
+    pub id: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SubscribeParams {
+    kind: String,
+    sub_id: String,
+    filters: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UnsubscribeParams {
+    sub_id: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Subscription {
+    pub kind: String,
+    pub filters: Vec<String>,
+}
+
+/// NUT-17 JSON-RPC 2.0 subscription router for `/v1/ws`.
+#[derive(Debug)]
+pub struct WsSession {
+    max_subscriptions: usize,
+    subs: HashMap<String, Subscription>,
+}
+
+impl Default for WsSession {
+    fn default() -> Self {
+        Self::new(64)
+    }
+}
+
+impl WsSession {
+    pub fn new(max_subscriptions: usize) -> Self {
+        Self {
+            max_subscriptions: max_subscriptions.max(1),
+            subs: HashMap::new(),
+        }
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.subs.len()
+    }
+
+    /// Process one incoming JSON-RPC 2.0 text frame.
+    /// Returns the JSON-RPC response plus any initial-state NUT-17 notifications.
+    pub fn handle_message(&mut self, raw: &str, store: &MintStore) -> Vec<String> {
+        let val = match serde_json::from_str::<Value>(raw) {
+            Ok(v) => v,
+            Err(_) => {
+                return vec![json!({
+                    "jsonrpc": "2.0",
+                    "error": { "code": -32700, "message": "Parse error" },
+                    "id": null
+                })
+                .to_string()];
+            }
+        };
+        let req = match serde_json::from_value::<JsonRpcRequest>(val) {
+            Ok(r) if r.jsonrpc == "2.0" => r,
+            _ => {
+                return vec![json!({
+                    "jsonrpc": "2.0",
+                    "error": { "code": -32600, "message": "Invalid Request" },
+                    "id": null
+                })
+                .to_string()];
+            }
+        };
+
+        match req.method.as_str() {
+            "subscribe" => {
+                let Ok(params) = serde_json::from_value::<SubscribeParams>(req.params) else {
+                    return vec![json!({
+                        "jsonrpc": "2.0",
+                        "error": { "code": -32602, "message": "Invalid params" },
+                        "id": req.id
+                    })
+                    .to_string()];
+                };
+                if !matches!(
+                    params.kind.as_str(),
+                    "proof_state" | "bolt11_mint_quote" | "bolt11_melt_quote"
+                ) {
+                    return vec![json!({
+                        "jsonrpc": "2.0",
+                        "error": { "code": -32602, "message": "Unsupported kind" },
+                        "id": req.id
+                    })
+                    .to_string()];
+                }
+                if self.subs.contains_key(&params.sub_id) { // <1>
+                    return vec![json!({
+                        "jsonrpc": "2.0",
+                        "error": { "code": -32602, "message": "Duplicate subId" },
+                        "id": req.id
+                    })
+                    .to_string()];
+                }
+                if self.subs.len() >= self.max_subscriptions {
+                    return vec![json!({
+                        "jsonrpc": "2.0",
+                        "error": { "code": -32602, "message": "Max subscriptions reached" },
+                        "id": req.id
+                    })
+                    .to_string()];
+                }
+
+                let sub_id = params.sub_id;
+                let kind = params.kind;
+                let filters = params.filters;
+                self.subs.insert(
+                    sub_id.clone(),
+                    Subscription {
+                        kind: kind.clone(),
+                        filters: filters.clone(),
+                    },
+                );
+
+                // 1. Send JSON-RPC OK acknowledgement first.
+                let mut frames = vec![json!({
+                    "jsonrpc": "2.0",
+                    "result": { "status": "OK", "subId": sub_id },
+                    "id": req.id
+                })
+                .to_string()];
+
+                // 2. Immediately replay current state per NUT-17.
+                if kind == "proof_state" {
+                    let norm: Vec<String> =
+                        filters.iter().map(|y| y.to_ascii_lowercase()).collect();
+                    if let Ok(rows) = store.check_states(&norm) {
+                        for (orig_y, (_, state, witness)) in filters.iter().zip(rows) {
+                            frames.push(
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "method": "subscribe",
+                                    "params": {
+                                        "subId": sub_id,
+                                        "payload": {
+                                            "Y": orig_y,
+                                            "state": state.as_str(),
+                                            "witness": witness
+                                        }
+                                    }
+                                })
+                                .to_string(),
+                            );
+                        }
+                    }
+                } else if kind == "bolt11_mint_quote" {
+                    for qid in &filters {
+                        if let Ok(Some(q)) = store.get_mint_quote(qid) {
+                            frames.push(
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "method": "subscribe",
+                                    "params": { "subId": sub_id, "payload": q }
+                                })
+                                .to_string(),
+                            );
+                        }
+                    }
+                } else if kind == "bolt11_melt_quote" {
+                    for qid in &filters {
+                        if let Ok(Some(q)) = store.get_melt_quote(qid) {
+                            frames.push(
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "method": "subscribe",
+                                    "params": { "subId": sub_id, "payload": q }
+                                })
+                                .to_string(),
+                            );
+                        }
+                    }
+                }
+                frames
+            }
+            "unsubscribe" => {
+                let Ok(params) = serde_json::from_value::<UnsubscribeParams>(req.params) else {
+                    return vec![json!({
+                        "jsonrpc": "2.0",
+                        "error": { "code": -32602, "message": "Invalid params" },
+                        "id": req.id
+                    })
+                    .to_string()];
+                };
+                if self.subs.remove(&params.sub_id).is_none() { // <2>
+                    return vec![json!({
+                        "jsonrpc": "2.0",
+                        "error": { "code": -32602, "message": "Unknown subId" },
+                        "id": req.id
+                    })
+                    .to_string()];
+                }
+                vec![json!({
+                    "jsonrpc": "2.0",
+                    "result": { "status": "OK", "subId": params.sub_id },
+                    "id": req.id
+                })
+                .to_string()]
+            }
+            _ => vec![json!({
+                "jsonrpc": "2.0",
+                "error": { "code": -32601, "message": "Method not found" },
+                "id": req.id
+            })
+            .to_string()],
+        }
+    }
+
+    /// Emit live NUT-17 `proof_state` notifications to matching active subscriptions.
+    pub fn emit_proof_state(
+        &self,
+        y: &str,
+        state: &str,
+        witness: Option<&str>,
+    ) -> Vec<String> {
+        let target = y.to_ascii_lowercase();
+        let mut out = Vec::new();
+        for (sub_id, sub) in &self.subs {
+            if sub.kind == "proof_state"
+                && sub.filters.iter().any(|f| f.to_ascii_lowercase() == target)
+            {
+                out.push(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "method": "subscribe",
+                        "params": {
+                            "subId": sub_id,
+                            "payload": {
+                                "Y": y,
+                                "state": state,
+                                "witness": witness
+                            }
+                        }
+                    })
+                    .to_string(),
+                );
+            }
+        }
+        out
+    }
+}
+----
+<1> Rejecting duplicate `subId` with `-32602` prevents duplicate notification streams.
+<2> Removing the subscription entry completely frees `max_subscriptions` capacity (avoiding the empty-key leak).
+
+.rust-mint-poc/src/store.rs (appended internal-invoice lookup)
+[source,rust,file="rust-mint-poc/src/store.rs",mode="append"]
+----
+
+impl MintStore {
+    /// Return true if `request` matches an existing mint quote invoice (internal MPP guard).
+    pub fn has_mint_quote_request(&self, request: &str) -> Result<bool, StoreError> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        Self::ensure_quote_tables(&conn)?;
+        let found: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM mint_quotes WHERE request = ?1 LIMIT 1",
+                params![request],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+}
+----
+
+.rust-mint-poc/src/mpp.rs
+[source,rust,file="rust-mint-poc/src/mpp.rs"]
+----
+use serde::{Deserialize, Serialize};
+
+use crate::quotes::{
+    create_melt_quote_bolt11, PostMeltQuoteBolt11Request,
+    PostMeltQuoteBolt11Response,
+};
+use crate::store::MintStore;
+use crate::swap::SwapError;
+use crate::MintConfig;
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct MppOption {
+    /// Partial amount in millisatoshis (NUT-15).
+    pub amount: u64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct MeltQuoteOptions {
+    pub mpp: Option<MppOption>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PostMppMeltQuoteRequest {
+    pub request: String,
+    pub unit: String,
+    pub options: Option<MeltQuoteOptions>,
+}
+
+/// Validate NUT-15 `options.mpp.amount` (msat) for a `sat` invoice.
+/// Whole-sat divisibility (`% 1000 == 0`) is a PoC policy for `sat` quotes.
+pub fn validate_mpp_amount_msat(
+    invoice_total_sats: u64,
+    mpp_msat: u64,
+) -> Result<u64, SwapError> {
+    if mpp_msat == 0 || mpp_msat % 1000 != 0 {
+        return Err(SwapError::new(
+            11006,
+            "mpp.amount must be a positive multiple of 1000 msat",
+        ));
+    }
+    let partial_sats = mpp_msat / 1000;
+    if partial_sats > invoice_total_sats {
+        return Err(SwapError::new(
+            11006,
+            "mpp.amount exceeds invoice total",
+        ));
+    }
+    Ok(partial_sats)
+}
+
+/// Create a NUT-15 partial BOLT11 melt quote from `fake:<total_sats>:<nonce>`.
+/// Rejects self-minted internal invoices (matching CDK's internal-MPP guard).
+pub fn create_mpp_melt_quote_bolt11(
+    config: &MintConfig,
+    store: &MintStore,
+    req: &PostMppMeltQuoteRequest,
+) -> Result<PostMeltQuoteBolt11Response, SwapError> {
+    let parts: Vec<&str> = req.request.split(':').collect();
+    if parts.len() != 3 || parts[0] != "fake" {
+        return Err(SwapError::new(20004, "expected fake:<sats>:<nonce> invoice"));
+    }
+    let invoice_total: u64 = parts[1]
+        .parse()
+        .map_err(|_| SwapError::new(20004, "invalid invoice amount"))?;
+    let nonce = parts[2];
+
+    let target_sats = match req.options.as_ref().and_then(|o| o.mpp.as_ref()) {
+        Some(mpp) => {
+            if !req.unit.eq_ignore_ascii_case("sat") {
+                return Err(SwapError::new(11006, "MPP PoC supports sat unit only"));
+            }
+            // Reject MPP if this invoice matches one of our own mint quotes (fail closed).
+            if store
+                .has_mint_quote_request(&req.request)
+                .map_err(|e| SwapError::new(10000, format!("{e:?}")))?
+            {
+                return Err(SwapError::new(
+                    10001,
+                    "MPP is not supported for internal mint invoices",
+                ));
+            }
+            validate_mpp_amount_msat(invoice_total, mpp.amount)?
+        }
+        None => invoice_total,
+    };
+
+    let rewritten = format!("fake:{target_sats}:{nonce}");
+    create_melt_quote_bolt11(
+        config,
+        store,
+        &PostMeltQuoteBolt11Request {
+            request: rewritten,
+            unit: req.unit.clone(),
+        },
+    )
+}
+----
+
+.rust-mint-poc/src/lib.rs (appended Ch 10 transport modules)
+[source,rust,file="rust-mint-poc/src/lib.rs",mode="append"]
+----
+
+pub mod cache;
+pub mod mpp;
+pub mod ws;
+----
+
+==== TypeScript Wallet: `creqA`, `creqB`, `NUT-17` Framing, and `NUT-15` Split Planner (`src/payment_request.ts`)
+
+.ts-wallet-poc/src/payment_request.ts
+[source,typescript,file="ts-wallet-poc/src/payment_request.ts"]
+----
+import {
+  decodeBase64Url,
+  decodeCbor,
+  encodeBase64Url,
+  encodeCbor,
+  type CborValue,
+} from "./cbor.js";
+import { bytesToHex } from "./curve.js";
+
+const ENC = new TextEncoder();
+const DEC = new TextDecoder("utf-8", { fatal: true });
+
+export interface PaymentRequestTransport {
+  t: "post" | "nostr";
+  a: string;
+  g?: string[][];
+}
+
+export interface PaymentRequestNut10 {
+  k: "P2PK" | "HTLC";
+  d: string;
+  t?: string[][];
+}
+
+export interface SupportedMeltMethod {
+  mn: string;
+  mf?: number;
+}
+
+export interface PaymentRequest {
+  i?: string;
+  a?: number;
+  u?: string;
+  s?: boolean;
+  m?: string[];
+  mp?: boolean;
+  sm?: SupportedMeltMethod[];
+  d?: string;
+  t?: PaymentRequestTransport[];
+  nut10?: PaymentRequestNut10;
+}
+
+export interface PaymentRequestPayload {
+  id?: string;
+  memo?: string;
+  mint: string;
+  unit: string;
+  proofs: Array<{ id: string; amount: number; secret: string; C: string }>;
+}
+
+function assertSafeAmount(n: number, label: string): void {
+  if (!Number.isSafeInteger(n) || n < 0) {
+    throw new Error(`Invalid ${label}: ${n}`);
+  }
+}
+
+export function normalizeMintUrl(url: string): string {
+  const u = new URL(url);
+  u.protocol = u.protocol.toLowerCase();
+  u.hostname = u.hostname.toLowerCase();
+  return u.toString().replace(/\/+$/, "");
+}
+
+function validateRequestSemantics(req: PaymentRequest): void {
+  if (req.a !== undefined) {
+    assertSafeAmount(req.a, "request amount");
+    if (!req.u) throw new Error("NUT-18/26 requires unit (u) when amount (a) is set");
+  }
+  if (req.sm !== undefined && !req.u) {
+    throw new Error("NUT-18/26 requires unit (u) when supported_methods (sm) is set");
+  }
+  for (const m of req.sm ?? []) {
+    if (m.mf !== undefined) assertSafeAmount(m.mf, "method fee");
+  }
+}
+
+function assertStringMatrix(v: unknown, label: string): string[][] {
+  if (
+    !Array.isArray(v) ||
+    !v.every((row) => Array.isArray(row) && row.every((s) => typeof s === "string"))
+  ) {
+    throw new Error(`Invalid ${label}: expected string[][]`);
+  }
+  return v as string[][];
+}
+
+// ---------- NUT-18 creqA (CBOR + Base64url) ----------
+
+export function encodeCreqA(req: PaymentRequest): string {
+  validateRequestSemantics(req);
+  const map: Record<string, CborValue> = {};
+  if (req.i !== undefined) map.i = req.i;
+  if (req.a !== undefined) map.a = req.a;
+  if (req.u !== undefined) map.u = req.u;
+  if (req.s !== undefined) map.s = req.s;
+  if (req.m !== undefined) map.m = [...req.m];
+  if (req.mp !== undefined) map.mp = req.mp;
+  if (req.sm !== undefined) {
+    map.sm = req.sm.map((x): Record<string, CborValue> =>
+      x.mf !== undefined ? { mn: x.mn, mf: x.mf } : { mn: x.mn }
+    );
+  }
+  if (req.d !== undefined) map.d = req.d;
+  if (req.t !== undefined) {
+    map.t = req.t.map((tr): Record<string, CborValue> =>
+      tr.g ? { t: tr.t, a: tr.a, g: tr.g } : { t: tr.t, a: tr.a }
+    );
+  }
+  if (req.nut10 !== undefined) {
+    map.nut10 = req.nut10.t
+      ? { k: req.nut10.k, d: req.nut10.d, t: req.nut10.t }
+      : { k: req.nut10.k, d: req.nut10.d };
+  }
+  return "creqA" + encodeBase64Url(encodeCbor(map));
+}
+
+export function decodeCreqA(encoded: string): PaymentRequest {
+  if (!encoded.startsWith("creqA")) {
+    throw new Error("Invalid creqA prefix");
+  }
+  // Decode both unpadded and padded Base64url inputs.
+  const body = encoded.slice(5).replace(/=+$/, "");
+  const raw = decodeCbor(decodeBase64Url(body));
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error("creqA payload must be a CBOR map");
+  }
+  const obj = raw as Record<string, unknown>;
+  const req: PaymentRequest = {};
+  if (obj.i !== undefined) { // <1>
+    if (typeof obj.i !== "string") throw new Error("creqA field i must be string");
+    req.i = obj.i;
+  }
+  if (obj.a !== undefined) {
+    if (typeof obj.a !== "number") throw new Error("creqA field a must be number");
+    req.a = obj.a;
+  }
+  if (obj.u !== undefined) {
+    if (typeof obj.u !== "string") throw new Error("creqA field u must be string");
+    req.u = obj.u;
+  }
+  if (obj.s !== undefined) {
+    if (typeof obj.s !== "boolean") throw new Error("creqA field s must be boolean");
+    req.s = obj.s;
+  }
+  if (obj.m !== undefined) {
+    if (!Array.isArray(obj.m) || !obj.m.every((x) => typeof x === "string")) {
+      throw new Error("creqA field m must be string[]");
+    }
+    req.m = [...obj.m];
+  }
+  if (obj.mp !== undefined) {
+    if (typeof obj.mp !== "boolean") throw new Error("creqA field mp must be boolean");
+    req.mp = obj.mp;
+  }
+  if (obj.sm !== undefined) {
+    if (!Array.isArray(obj.sm)) throw new Error("creqA field sm must be array");
+    req.sm = obj.sm.map((entry) => {
+      if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+        throw new Error("creqA sm entry must be object");
+      }
+      const e = entry as Record<string, unknown>;
+      if (typeof e.mn !== "string") throw new Error("creqA sm.mn must be string");
+      if (e.mf !== undefined && typeof e.mf !== "number") {
+        throw new Error("creqA sm.mf must be number");
+      }
+      return e.mf !== undefined ? { mn: e.mn, mf: e.mf } : { mn: e.mn };
+    });
+  }
+  if (obj.d !== undefined) {
+    if (typeof obj.d !== "string") throw new Error("creqA field d must be string");
+    req.d = obj.d;
+  }
+  if (obj.t !== undefined) {
+    if (!Array.isArray(obj.t)) throw new Error("creqA field t must be array");
+    req.t = obj.t.map((entry) => {
+      if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+        throw new Error("creqA transport entry must be object");
+      }
+      const e = entry as Record<string, unknown>;
+      if (e.t !== "post" && e.t !== "nostr") {
+        throw new Error(`Invalid creqA transport kind: ${String(e.t)}`);
+      }
+      if (typeof e.a !== "string") throw new Error("creqA transport.a must be string");
+      const tr: PaymentRequestTransport = { t: e.t, a: e.a };
+      if (e.g !== undefined) tr.g = assertStringMatrix(e.g, "transport.g");
+      return tr;
+    });
+  }
+  if (obj.nut10 !== undefined) {
+    if (typeof obj.nut10 !== "object" || obj.nut10 === null || Array.isArray(obj.nut10)) {
+      throw new Error("creqA nut10 must be object");
+    }
+    const n = obj.nut10 as Record<string, unknown>;
+    if (n.k !== "P2PK" && n.k !== "HTLC") {
+      throw new Error(`Invalid creqA nut10.k: ${String(n.k)}`);
+    }
+    if (typeof n.d !== "string") throw new Error("creqA nut10.d must be string");
+    req.nut10 = {
+      k: n.k,
+      d: n.d,
+      ...(n.t !== undefined ? { t: assertStringMatrix(n.t, "nut10.t") } : {}),
+    };
+  }
+  validateRequestSemantics(req);
+  return req;
+}
+----
+<1> Recognized `NUT-18` fields with wrong runtime types throw immediately (preventing `{ a: "500" }` from silently degrading into an amountless request), while unknown CBOR keys are ignored.
+
+.ts-wallet-poc/src/payment_request.ts (appended NUT-26 creqB Bech32m + TLV codec)
+[source,typescript,file="ts-wallet-poc/src/payment_request.ts",mode="append"]
+----
+
+// ---------- NUT-26 creqB (Bech32m + TLV) ----------
+
+const BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+const BECH32M_CONST = 0x2bc830a3;
+const GEN = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+
+function polymod(values: number[]): number {
+  let chk = 1;
+  for (const v of values) {
+    const b = chk >>> 25;
+    chk = ((chk & 0x1ffffff) << 5) ^ v;
+    for (let i = 0; i < 5; i++) {
+      if ((b >>> i) & 1) chk ^= GEN[i]!;
+    }
+  }
+  return chk;
+}
+
+function hrpExpand(hrp: string): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < hrp.length; i++) out.push(hrp.charCodeAt(i) >>> 5);
+  out.push(0);
+  for (let i = 0; i < hrp.length; i++) out.push(hrp.charCodeAt(i) & 31);
+  return out;
+}
+
+function convertBits(
+  data: readonly number[],
+  fromBits: number,
+  toBits: number,
+  pad: boolean
+): number[] {
+  let acc = 0;
+  let bits = 0;
+  const maxv = (1 << toBits) - 1;
+  const out: number[] = [];
+  for (const value of data) {
+    acc = (acc << fromBits) | value;
+    bits += fromBits;
+    while (bits >= toBits) {
+      bits -= toBits;
+      out.push((acc >>> bits) & maxv);
+    }
+  }
+  if (pad) {
+    if (bits > 0) out.push((acc << (toBits - bits)) & maxv);
+  } else if (bits >= fromBits || ((acc << (toBits - bits)) & maxv) !== 0) {
+    throw new Error("Invalid Bech32m padding bits");
+  }
+  return out;
+}
+
+export function encodeBech32m(hrp: string, bytes: Uint8Array): string {
+  const lowerHrp = hrp.toLowerCase();
+  const words = convertBits(Array.from(bytes), 8, 5, true);
+  const values = [...hrpExpand(lowerHrp), ...words, 0, 0, 0, 0, 0, 0];
+  const mod = polymod(values) ^ BECH32M_CONST;
+  const checksum = Array.from({ length: 6 }, (_, i) => (mod >>> (5 * (5 - i))) & 31);
+  return (
+    lowerHrp.toUpperCase() +
+    "1" +
+    [...words, ...checksum].map((v) => BECH32_CHARSET[v]!).join("").toUpperCase()
+  );
+}
+
+export function decodeBech32m(str: string): { hrp: string; bytes: Uint8Array } {
+  // BIP-350: reject mixed case BEFORE lowercasing!
+  const hasLower = /[a-z]/.test(str);
+  const hasUpper = /[A-Z]/.test(str);
+  if (hasLower && hasUpper) {
+    throw new Error("Bech32m string must not mix uppercase and lowercase");
+  }
+  const lower = str.toLowerCase();
+  const sep = lower.lastIndexOf("1");
+  if (sep < 1 || sep + 7 > lower.length) {
+    throw new Error("Invalid Bech32m separator or length");
+  }
+  const hrp = lower.slice(0, sep);
+  const dataPart = lower.slice(sep + 1);
+  const words: number[] = [];
+  for (const ch of dataPart) {
+    const idx = BECH32_CHARSET.indexOf(ch);
+    if (idx === -1) throw new Error(`Invalid Bech32m character: ${ch}`);
+    words.push(idx);
+  }
+  if (polymod([...hrpExpand(hrp), ...words]) !== BECH32M_CONST) {
+    throw new Error("Invalid Bech32m checksum");
+  }
+  const payload5 = words.slice(0, -6);
+  return { hrp, bytes: new Uint8Array(convertBits(payload5, 5, 8, false)) };
+}
+
+function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
+  const total = chunks.reduce((s, c) => s + c.length, 0);
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(c, off);
+    off += c.length;
+  }
+  return out;
+}
+
+function encodeTlvRecord(tag: number, value: Uint8Array): Uint8Array {
+  if (value.length > 0xffff) throw new Error("TLV value exceeds 65535 bytes");
+  const out = new Uint8Array(3 + value.length);
+  out[0] = tag;
+  out[1] = (value.length >>> 8) & 0xff;
+  out[2] = value.length & 0xff;
+  out.set(value, 3);
+  return out;
+}
+
+function parseTlvStream(bytes: Uint8Array): Array<{ tag: number; value: Uint8Array }> {
+  const records: Array<{ tag: number; value: Uint8Array }> = [];
+  let pos = 0;
+  while (pos < bytes.length) {
+    if (pos + 3 > bytes.length) {
+      throw new Error("Truncated TLV header");
+    }
+    const tag = bytes[pos]!;
+    const len = (bytes[pos + 1]! << 8) | bytes[pos + 2]!;
+    pos += 3;
+    if (pos + len > bytes.length) {
+      throw new Error(`Truncated TLV value for tag 0x${tag.toString(16)}`);
+    }
+    records.push({ tag, value: bytes.subarray(pos, pos + len) });
+    pos += len;
+  }
+  return records;
+}
+
+function encodeU64Be(n: number): Uint8Array {
+  assertSafeAmount(n, "u64 value");
+  const out = new Uint8Array(8);
+  new DataView(out.buffer).setBigUint64(0, BigInt(n), false);
+  return out;
+}
+
+function decodeU64Be(bytes: Uint8Array): number {
+  if (bytes.length !== 8) throw new Error("Expected 8-byte u64 BE");
+  const big = new DataView(bytes.buffer, bytes.byteOffset, 8).getBigUint64(0, false);
+  if (big > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new Error("u64 exceeds JS safe integer range");
+  }
+  return Number(big);
+}
+
+function decodeStrictBoolByte(bytes: Uint8Array, label: string): boolean {
+  if (bytes.length !== 1 || (bytes[0] !== 0 && bytes[0] !== 1)) {
+    throw new Error(`${label} must be 1 byte (0x00 or 0x01)`);
+  }
+  return bytes[0] === 1;
+}
+
+function encodeTagTuple(tuple: readonly string[]): Uint8Array {
+  const parts: Uint8Array[] = [];
+  for (const s of tuple) {
+    const b = ENC.encode(s);
+    if (b.length > 255) throw new Error("Tag tuple element exceeds 255 bytes");
+    parts.push(new Uint8Array([b.length]), b);
+  }
+  return concatBytes(parts);
+}
+
+function decodeTagTuple(bytes: Uint8Array): string[] {
+  const out: string[] = [];
+  let pos = 0;
+  while (pos < bytes.length) {
+    const len = bytes[pos++]!;
+    if (pos + len > bytes.length) throw new Error("Truncated tag tuple");
+    out.push(DEC.decode(bytes.subarray(pos, pos + len)));
+    pos += len;
+  }
+  if (out.length === 0) throw new Error("Empty tag tuple");
+  return out;
+}
+
+export function encodeCreqB(req: PaymentRequest): string {
+  validateRequestSemantics(req);
+  const chunks: Uint8Array[] = [];
+  if (req.i !== undefined) chunks.push(encodeTlvRecord(0x01, ENC.encode(req.i)));
+  if (req.a !== undefined) chunks.push(encodeTlvRecord(0x02, encodeU64Be(req.a)));
+  if (req.u !== undefined) {
+    chunks.push(
+      encodeTlvRecord(0x03, req.u === "sat" ? new Uint8Array([0x00]) : ENC.encode(req.u))
+    );
+  }
+  if (req.s !== undefined) {
+    chunks.push(encodeTlvRecord(0x04, new Uint8Array([req.s ? 1 : 0])));
+  }
+  for (const m of req.m ?? []) {
+    chunks.push(encodeTlvRecord(0x05, ENC.encode(m)));
+  }
+  if (req.d !== undefined) chunks.push(encodeTlvRecord(0x06, ENC.encode(req.d)));
+  for (const tr of req.t ?? []) {
+    const sub: Uint8Array[] = [];
+    if (tr.t === "post") {
+      sub.push(encodeTlvRecord(0x01, new Uint8Array([0x01])));
+      sub.push(encodeTlvRecord(0x02, ENC.encode(tr.a)));
+    } else {
+      const hex = tr.a.toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(hex)) {
+        throw new Error("creqB Nostr transport target must be 64-char x-only hex");
+      }
+      const pk = Uint8Array.from(hex.match(/.{2}/g)!.map((b) => parseInt(b, 16)));
+      sub.push(encodeTlvRecord(0x01, new Uint8Array([0x00])));
+      sub.push(encodeTlvRecord(0x02, pk));
+    }
+    for (const g of tr.g ?? []) sub.push(encodeTlvRecord(0x03, encodeTagTuple(g)));
+    chunks.push(encodeTlvRecord(0x07, concatBytes(sub)));
+  }
+  if (req.nut10 !== undefined) {
+    const sub: Uint8Array[] = [
+      encodeTlvRecord(0x01, new Uint8Array([req.nut10.k === "P2PK" ? 0x00 : 0x01])),
+      encodeTlvRecord(0x02, ENC.encode(req.nut10.d)),
+    ];
+    for (const row of req.nut10.t ?? []) {
+      sub.push(encodeTlvRecord(0x03, encodeTagTuple(row)));
+    }
+    chunks.push(encodeTlvRecord(0x08, concatBytes(sub)));
+  }
+  if (req.mp !== undefined) {
+    chunks.push(encodeTlvRecord(0x09, new Uint8Array([req.mp ? 1 : 0])));
+  }
+  for (const sm of req.sm ?? []) {
+    const sub: Uint8Array[] = [encodeTlvRecord(0x01, ENC.encode(sm.mn))];
+    if (sm.mf !== undefined) sub.push(encodeTlvRecord(0x02, encodeU64Be(sm.mf)));
+    chunks.push(encodeTlvRecord(0x0a, concatBytes(sub)));
+  }
+  return encodeBech32m("creqb", concatBytes(chunks));
+}
+
+export function decodeCreqB(encoded: string): PaymentRequest {
+  const { hrp, bytes } = decodeBech32m(encoded);
+  if (hrp !== "creqb") {
+    throw new Error(`Expected creqb HRP, got ${hrp}`);
+  }
+  const req: PaymentRequest = {};
+  const seenSingular = new Set<number>();
+  const markSingular = (tag: number) => {
+    if (seenSingular.has(tag)) {
+      throw new Error(`Duplicate singular TLV tag 0x${tag.toString(16)}`);
+    }
+    seenSingular.add(tag);
+  };
+
+  for (const { tag, value } of parseTlvStream(bytes)) {
+    switch (tag) {
+      case 0x01:
+        markSingular(tag);
+        req.i = DEC.decode(value);
+        break;
+      case 0x02:
+        markSingular(tag);
+        req.a = decodeU64Be(value);
+        break;
+      case 0x03:
+        markSingular(tag);
+        req.u = value.length === 1 && value[0] === 0x00 ? "sat" : DEC.decode(value);
+        break;
+      case 0x04:
+        markSingular(tag);
+        req.s = decodeStrictBoolByte(value, "single_use");
+        break;
+      case 0x05:
+        (req.m ??= []).push(DEC.decode(value));
+        break;
+      case 0x06:
+        markSingular(tag);
+        req.d = DEC.decode(value);
+        break;
+      case 0x07: {
+        let kind: "nostr" | "post" | undefined;
+        let targetBytes: Uint8Array | undefined;
+        const g: string[][] = [];
+        for (const sub of parseTlvStream(value)) {
+          if (sub.tag === 0x01) {
+            if (kind !== undefined) throw new Error("Duplicate transport kind sub-TLV");
+            if (sub.value.length !== 1 || (sub.value[0] !== 0 && sub.value[0] !== 1)) {
+              throw new Error("Invalid transport kind");
+            }
+            kind = sub.value[0] === 0 ? "nostr" : "post";
+          } else if (sub.tag === 0x02) {
+            if (targetBytes !== undefined) throw new Error("Duplicate transport target sub-TLV");
+            targetBytes = sub.value;
+          } else if (sub.tag === 0x03) {
+            g.push(decodeTagTuple(sub.value));
+          }
+        }
+        if (!kind || !targetBytes) throw new Error("Incomplete transport TLV");
+        let target: string;
+        if (kind === "nostr") { // <1>
+          if (targetBytes.length !== 32) {
+            throw new Error("creqB Nostr transport target must be 32 bytes");
+          }
+          target = bytesToHex(targetBytes);
+        } else {
+          target = DEC.decode(targetBytes);
+        }
+        (req.t ??= []).push(g.length > 0 ? { t: kind, a: target, g } : { t: kind, a: target });
+        break;
+      }
+      case 0x08: {
+        markSingular(tag);
+        let k: "P2PK" | "HTLC" | undefined;
+        let d: string | undefined;
+        const t: string[][] = [];
+        for (const sub of parseTlvStream(value)) {
+          if (sub.tag === 0x01) {
+            if (k !== undefined) throw new Error("Duplicate NUT-10 kind sub-TLV");
+            if (sub.value.length !== 1 || (sub.value[0] !== 0 && sub.value[0] !== 1)) {
+              throw new Error("Invalid NUT-10 kind");
+            }
+            k = sub.value[0] === 0 ? "P2PK" : "HTLC";
+          } else if (sub.tag === 0x02) {
+            if (d !== undefined) throw new Error("Duplicate NUT-10 data sub-TLV");
+            d = DEC.decode(sub.value);
+          } else if (sub.tag === 0x03) {
+            t.push(decodeTagTuple(sub.value));
+          }
+        }
+        if (!k || d === undefined) throw new Error("Incomplete NUT-10 TLV");
+        req.nut10 = t.length > 0 ? { k, d, t } : { k, d };
+        break;
+      }
+      case 0x09:
+        markSingular(tag);
+        req.mp = decodeStrictBoolByte(value, "mint_preferred");
+        break;
+      case 0x0a: {
+        let mn: string | undefined;
+        let mf: number | undefined;
+        for (const sub of parseTlvStream(value)) {
+          if (sub.tag === 0x01) {
+            if (mn !== undefined) throw new Error("Duplicate supported_method name sub-TLV");
+            mn = DEC.decode(sub.value);
+          } else if (sub.tag === 0x02) {
+            if (mf !== undefined) throw new Error("Duplicate supported_method fee sub-TLV");
+            mf = decodeU64Be(sub.value);
+          }
+        }
+        if (!mn) throw new Error("Incomplete supported_method TLV");
+        (req.sm ??= []).push(mf !== undefined ? { mn, mf } : { mn });
+        break;
+      }
+      default:
+        // NUT-26: unknown TLV tags MUST be skipped for forward compatibility.
+        break;
+    }
+  }
+  validateRequestSemantics(req);
+  return req;
+}
+
+export function decodePaymentRequest(encoded: string): PaymentRequest {
+  if (encoded.startsWith("creqA")) return decodeCreqA(encoded);
+  if (encoded.toLowerCase().startsWith("creqb1")) return decodeCreqB(encoded);
+  throw new Error("Unsupported payment request prefix");
+}
+----
+<1> Buffering `targetBytes` until after the sub-TLV loop ensures `0x02` works regardless of sub-tag order and enforces the 32-byte x-only Nostr pubkey width.
+
+.ts-wallet-poc/src/payment_request.ts (appended payload validation, NUT-17 framing, and NUT-15 msat helper)
+[source,typescript,file="ts-wallet-poc/src/payment_request.ts",mode="append"]
+----
+
+// ---------- Payload Validation, NUT-17 Framing & NUT-15 Split ----------
+
+function assertProofMatchesNut10(
+  secret: string,
+  expected: PaymentRequestNut10
+): void {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(secret);
+  } catch {
+    throw new Error(`Proof secret is not a valid NUT-10 ${expected.k} lock`);
+  }
+  if (!Array.isArray(parsed) || parsed.length !== 2 || parsed[0] !== expected.k) {
+    throw new Error(`Proof secret kind does not match requested ${expected.k}`);
+  }
+  const body = parsed[1] as Record<string, unknown>;
+  if (
+    typeof body !== "object" ||
+    body === null ||
+    typeof body.data !== "string" ||
+    body.data.toLowerCase() !== expected.d.toLowerCase()
+  ) {
+    throw new Error("Proof secret data does not match requested NUT-10 lock");
+  }
+  if (expected.t && expected.t.length > 0) {
+    const actualTags = Array.isArray(body.tags) ? (body.tags as unknown[]) : [];
+    const serialized = new Set(actualTags.map((row) => JSON.stringify(row)));
+    for (const reqTag of expected.t) {
+      if (!serialized.has(JSON.stringify(reqTag))) {
+        throw new Error(`Proof secret missing required NUT-10 tag ${reqTag[0]}`);
+      }
+    }
+  }
+}
+
+export function lowestMethodFee(
+  req: PaymentRequest,
+  mintUrl: string,
+  mintSupportedMethods: readonly string[]
+): number {
+  const normMint = normalizeMintUrl(mintUrl);
+  const inList = (req.m ?? []).some((m) => normalizeMintUrl(m) === normMint);
+  if (req.sm === undefined) return 0;
+  const matching = req.sm.filter((entry) => mintSupportedMethods.includes(entry.mn));
+  if (matching.length === 0) {
+    throw new Error("Mint supports none of the requested melt methods (sm)");
+  }
+  if (inList) return 0;
+  return Math.min(...matching.map((entry) => entry.mf ?? 0));
+}
+
+export function encodePaymentPayload(
+  req: PaymentRequest,
+  mint: string,
+  unit: string,
+  proofs: PaymentRequestPayload["proofs"],
+  memo?: string
+): PaymentRequestPayload {
+  return {
+    ...(req.i !== undefined ? { id: req.i } : {}),
+    ...(memo !== undefined ? { memo } : {}),
+    mint,
+    unit,
+    proofs,
+  };
+}
+
+export function validatePaymentPayload(
+  req: PaymentRequest,
+  payload: PaymentRequestPayload,
+  inputFee: number,
+  mintSupportedMethods: readonly string[] = []
+): void {
+  validateRequestSemantics(req);
+  assertSafeAmount(inputFee, "inputFee");
+  if (req.i !== undefined && payload.id !== req.i) {
+    throw new Error(`Payment ID mismatch: ${payload.id} != ${req.i}`);
+  }
+  if (req.u && payload.unit.toLowerCase() !== req.u.toLowerCase()) {
+    throw new Error(`Unit mismatch: ${payload.unit} != ${req.u}`);
+  }
+  const normMint = normalizeMintUrl(payload.mint);
+  const isStrict = req.m !== undefined && req.mp !== true; // <1>
+  if (isStrict && !req.m!.some((m) => normalizeMintUrl(m) === normMint)) {
+    throw new Error(`Mint ${payload.mint} is not in strict mint list`);
+  }
+  const mf = lowestMethodFee(req, payload.mint, mintSupportedMethods);
+  if (payload.proofs.length === 0) {
+    throw new Error("Payment payload must include at least one proof");
+  }
+  if (req.nut10 !== undefined) { // <2>
+    for (const p of payload.proofs) {
+      assertProofMatchesNut10(p.secret, req.nut10);
+    }
+  }
+  let gross = 0;
+  for (const p of payload.proofs) {
+    assertSafeAmount(p.amount, "proof amount");
+    gross += p.amount;
+  }
+  const net = gross - inputFee;
+  const minNet = (req.a ?? 0) + mf;
+  if (net < minNet) {
+    throw new Error(`Underfunded: net ${net} < required ${minNet}`);
+  }
+}
+
+export function generateUuidV7(nowMs = Date.now()): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  const ts = BigInt(nowMs);
+  bytes[0] = Number((ts >> 40n) & 0xffn);
+  bytes[1] = Number((ts >> 32n) & 0xffn);
+  bytes[2] = Number((ts >> 24n) & 0xffn);
+  bytes[3] = Number((ts >> 16n) & 0xffn);
+  bytes[4] = Number((ts >> 8n) & 0xffn);
+  bytes[5] = Number(ts & 0xffn);
+  bytes[6] = (bytes[6]! & 0x0f) | 0x70; // version 7
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80; // RFC 4122/9562 variant
+  const hex = bytesToHex(bytes);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+export function buildWsSubscribe(
+  id: number,
+  kind: "proof_state" | "bolt11_mint_quote" | "bolt11_melt_quote",
+  filters: readonly string[],
+  subId = generateUuidV7()
+): string {
+  return JSON.stringify({
+    jsonrpc: "2.0",
+    method: "subscribe",
+    params: { kind, subId, filters },
+    id,
+  });
+}
+
+export function buildWsUnsubscribe(id: number, subId: string): string {
+  return JSON.stringify({
+    jsonrpc: "2.0",
+    method: "unsubscribe",
+    params: { subId },
+    id,
+  });
+}
+
+export function buildMppMeltQuoteRequest(
+  invoice: string,
+  unit: string,
+  partialSats: number
+): { request: string; unit: string; options: { mpp: { amount: number } } } {
+  assertSafeAmount(partialSats, "partialSats");
+  if (partialSats <= 0) throw new Error("partialSats must be > 0");
+  const msat = partialSats * 1000;
+  assertSafeAmount(msat, "mpp.amount (msat)"); // <3>
+  return {
+    request: invoice,
+    unit,
+    options: { mpp: { amount: msat } },
+  };
+}
+----
+<1> Whenever `m` is present and `mp` is not `true`, the Mint list is strictly enforced (including rejecting an explicit empty `m: []`).
+<2> Whenever `req.nut10` is present, every incoming proof must carry a matching `NUT-10` JSON secret (`kind`, `data`, and requested tags) before settlement (callers still verify `DLEQ` and locktime freshness).
+<3> Checking `Number.isSafeInteger(partialSats * 1000)` prevents silent precision loss when converting sats to millisatoshis.
+
+.ts-wallet-poc/src/index.ts (appended Ch 10 transport exports)
+[source,typescript,file="ts-wallet-poc/src/index.ts",mode="append"]
+----
+
+export {
+  type PaymentRequest,
+  type PaymentRequestTransport,
+  type PaymentRequestNut10,
+  type SupportedMeltMethod,
+  type PaymentRequestPayload,
+  normalizeMintUrl,
+  encodeCreqA,
+  decodeCreqA,
+  encodeBech32m,
+  decodeBech32m,
+  encodeCreqB,
+  decodeCreqB,
+  decodePaymentRequest,
+  lowestMethodFee,
+  encodePaymentPayload,
+  validatePaymentPayload,
+  generateUuidV7,
+  buildWsSubscribe,
+  buildWsUnsubscribe,
+  buildMppMeltQuoteRequest,
+} from "./payment_request.js";
+----
+
+[NOTE%unbreakable]
+.PoC Scope and Simplifications
+====
+* **`WsSession` (`src/ws.rs`):** Implements the `NUT-17` JSON-RPC 2.0 protocol state machine (duplicate-`subId` rejection, `max_subscriptions` cap, `OK`-before-snapshot ordering, and `emit_proof_state`) without a live TCP WebSocket upgrade loop.
+* **`ResponseCache` (`src/cache.rs`):** Standalone in-memory `NUT-19` cache with `200`-only storage, `ttl_secs`, and `max_entries` eviction; production Mints wire this behind auth middleware and coalesce concurrent identical misses.
+* **`creqB` Nostr targets (`src/payment_request.ts`):** Encodes/decodes raw 32-byte x-only hex pubkeys and `"r"`/`"n"` tag tuples directly without Bech32 `nprofile` re-encoding.
+* **`NUT-15` MPP (`src/mpp.rs`):** Standalone helper (not wired into `http.rs` or `/v1/info`) that enforces positive multiples of `1000` msat for `sat` quotes and rejects internal mint invoices against the simulated `fake:<sats>:<nonce>` backend; `validatePaymentPayload` checks metadata, fees, and `nut10` secret fields while leaving `DLEQ` and locktime-freshness verification to the caller.
+====
+
+=== Exercises
+
+1. **Net-of-Fee Underfunding:** Carol sends a `creqA` request for `a = 50`, `u = "sat"`, with a strict Mint list `m = ["https://mintA.example"]` whose active keyset charges `input_fee_ppk = 100`. Alice sends four proofs from that keyset summing to `50` sats. (a) What is the Mint's swap input fee on those four proofs? (b) How many sats does Carol actually receive after swapping? (c) Using power-of-two denominations, what minimum gross sum must Alice send with four proofs from that keyset so Carol nets at least `50` sats?
+2. **`creqB` Duplicate-Tag Policy:** `NUT-26` requires decoders to ignore unknown tags like `0x7f` for forward compatibility, yet our PoC rejects a TLV payload that repeats singular tag `0x02` (`amount`) twice. Why is allowing duplicate singular tags dangerous across different wallet implementations?
+3. **`NUT-19` and Single-Use Auth Tokens:** Suppose a Mint advertises `POST /v1/swap` under `NUT-19` with `ttl = 60` and also requires a single-use blind authentication token on every swap (<<ch11_authentication_and_ops>>). Explain (a) the difference between retrying with a new auth token versus executing a second swap, and (b) the security trade-off if a Mint checks its `NUT-19` cache *before* verifying authentication.
+4. **Testing `NUT-15` MPP Millisat Validation (Coding):** Write a Rust unit test calling `create_mpp_melt_quote_bolt11` on `"fake:100:mpp"` with `amount: 40_000` (msat) and assert `quote.amount == 40`, then confirm `amount: 500` (sub-sat) and `amount: 101_000` (exceeds invoice total) both return `Err`.
+
+include::snippets/quiz-ch10.adoc[]
+
+=== Looking Ahead
+
+We have now built the core transport primitives—`creqA`/`creqB` payment requests, `NUT-17` WebSocket subscriptions, `NUT-19` cached retries, and `NUT-15` multi-mint payments.
+In <<ch11_authentication_and_ops>>, we step behind a production Mint: protecting endpoints with clear and blind authentication (`NUT-21`/`NUT-22`), isolating signing keys behind a `Signatory` boundary, and designing crash-safe saga recovery.

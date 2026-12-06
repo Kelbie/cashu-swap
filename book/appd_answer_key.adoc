@@ -1,0 +1,145 @@
+[appendix]
+[[appd_answer_key]]
+== Review Question Answer Key
+
+Answers and concise explanations for the end-of-chapter review questions.
+
+=== Chapter 1: Introduction
+
+[[ans-ch01-q1-A]][[ans-ch01-q1-B]][[ans-ch01-q1-C]][[ans-ch01-q1-D]]*1. Correct answer: C* — Spot on — blinding lets Bob stamp the envelope without reading the serial inside; on secp256k1, a uniformly random r makes every (B_, Y) pairing equally likely.
+
+[[ans-ch01-q2-A]][[ans-ch01-q2-B]][[ans-ch01-q2-C]][[ans-ch01-q2-D]]*2. Correct answer: A* — Exactly — Bob verifies his own cryptographic stamp and checks the note's serial number against his spent list, blocking double-spends without knowing who originally minted it.
+
+[[ans-ch01-q3-A]][[ans-ch01-q3-B]][[ans-ch01-q3-C]][[ans-ch01-q3-D]]*3. Correct answer: B* — Spot on — multiplying (Y + r × G) by k scales Alice's disguise into r × (k × G) = r × K, so Alice cancels it using only Bob's public key K.
+
+[[ans-ch01-q4-A]][[ans-ch01-q4-B]][[ans-ch01-q4-C]][[ans-ch01-q4-D]]*4. Correct answer: B* — Nailed it — DLEQ detects a signing-key mismatch against K (and lets Carol verify offline), while stripping the entire dleq field removes r, e, and s that would link redemption back to issuance.
+
+=== Chapter 2: How Cashu Works
+
+[[ans-ch02-q1-A]][[ans-ch02-q1-B]][[ans-ch02-q1-C]][[ans-ch02-q1-D]]*1. Correct answer: C* — Spot on — checkstate is read-only and never reserves the proof (nor verifies C), so Alice can race to spend her copy until Carol completes POST /v1/swap.
+
+[[ans-ch02-q2-A]][[ans-ch02-q2-B]][[ans-ch02-q2-C]][[ans-ch02-q2-D]]*2. Correct answer: A* — Nailed it — shared power-of-two buckets pool individual coins into larger crowds while keeping any amount up to 1,000,000 sats to at most 19 proofs.
+
+[[ans-ch02-q3-A]][[ans-ch02-q3-B]][[ans-ch02-q3-C]][[ans-ch02-q3-D]]*3. Correct answer: B* — Spot on — in [1, 4, 16, 1, 2, 8], the drop from 16 back to 1 exposes the 21-sat vs. 11-sat boundary; sorting to [1, 1, 2, 4, 8, 16] removes that ordering clue.
+
+[[ans-ch02-q4-A]][[ans-ch02-q4-B]][[ans-ch02-q4-C]][[ans-ch02-q4-D]]*4. Correct answer: D* — Exactly — Bob will only redeem a given secret once, so rejecting duplicate secrets locally stops a crafted token from overstating spendable value.
+
+=== Chapter 3: Cryptographic Foundations
+
+[[ans-ch03-q1-A]][[ans-ch03-q1-B]][[ans-ch03-q1-C]][[ans-ch03-q1-D]]*1. Correct answer: B* — Spot on — because K = k * G is public, knowing a with Y = a * G lets Alice compute C = a * K = k * Y and mint free ecash.
+
+[[ans-ch03-q2-A]][[ans-ch03-q2-B]][[ans-ch03-q2-C]][[ans-ch03-q2-D]]*2. Correct answer: C* — Nailed it — coordinates (x, y) live in F_p, while scalars (k, r) live modulo the prime group order n with 1 <= scalar < n.
+
+[[ans-ch03-q3-A]][[ans-ch03-q3-B]][[ans-ch03-q3-C]][[ans-ch03-q3-D]]*3. Correct answer: A* — Spot on — cdk, cashu-ts, and nutshell all hash the UTF-8 bytes of Proof.secret (64 ASCII bytes for a 64-char hex string), never hex-decoding it first.
+
+[[ans-ch03-q4-A]][[ans-ch03-q4-B]][[ans-ch03-q4-C]][[ans-ch03-q4-D]]*4. Correct answer: D* — Exactly — because p is odd, the two roots y and p - y always have opposite parity, so 0x02 (even) or 0x03 (odd) pins down y uniquely.
+
+=== Chapter 4: Blind Signatures: BDHKE and DLEQ Proofs
+
+[[ans-ch04-q1-A]][[ans-ch04-q1-B]][[ans-ch04-q1-C]][[ans-ch04-q1-D]]*1. Correct answer: B* — Spot on — subtracting s2 - s1 cancels r_dleq completely, yielding k = (s2 - s1) * (e2 - e1)^(-1) mod n and letting anyone forge coins.
+
+[[ans-ch04-q2-A]][[ans-ch04-q2-B]][[ans-ch04-q2-C]][[ans-ch04-q2-D]]*2. Correct answer: C* — Nailed it — r lets Bob recompute B' = Y + r*G, and { e, s } alone still lets Bob match stored issuance proofs or deterministically re-derive them from stored (B', C') pairs.
+
+[[ans-ch04-q3-A]][[ans-ch04-q3-B]][[ans-ch04-q3-C]][[ans-ch04-q3-D]]*3. Correct answer: A* — Spot on — nonce HMAC hashes raw 65-byte uncompressed points, while hash_e hashes 4 x 130 = 520 lowercase ASCII hex characters of those uncompressed points.
+
+[[ans-ch04-q4-A]][[ans-ch04-q4-B]][[ans-ch04-q4-C]][[ans-ch04-q4-D]]*4. Correct answer: D* — Exactly — offline DLEQ proves Bob genuinely signed the coin under key A, while settling against double-spends still requires POST /v1/swap.
+
+=== Chapter 5: Keysets, Denominations, Fees, and Mint Info
+
+[[ans-ch05-q1-A]][[ans-ch05-q1-B]][[ans-ch05-q1-C]][[ans-ch05-q1-D]]*1. Correct answer: C* — Spot on — V2 hashes numerically sorted amount:pubkey_hex pairs plus |unit:<lowercase_unit>, omitting zero/null fee and expiry and never hashing active.
+
+[[ans-ch05-q2-A]][[ans-ch05-q2-B]][[ans-ch05-q2-C]][[ans-ch05-q2-D]]*2. Correct answer: A* — Exactly right — (1000 + 999) // 1000 = 1 sat for 4 proofs, and crossing into 1250 ppk jumps to (1250 + 999) // 1000 = 2 sats (the coin-selection threshold trap).
+
+[[ans-ch05-q3-A]][[ans-ch05-q3-B]][[ans-ch05-q3-C]][[ans-ch05-q3-D]]*3. Correct answer: B* — Spot on — NUT-02's acceptance-time binding rule requires signing already-accepted change outputs under K-old while rejecting new output requests targeting K-old (existing K-old proofs remain redeemable as inputs).
+
+[[ans-ch05-q4-A]][[ans-ch05-q4-B]][[ans-ch05-q4-C]][[ans-ch05-q4-D]]*4. Correct answer: C* — Spot on — NUT-00 mandates failing with an error whenever a short keyset ID matches more than one known full keyset ID.
+
+=== Chapter 6: Proofs, Tokens, Swaps, and Double-Spend Prevention
+
+[[ans-ch06-q1-A]][[ans-ch06-q1-B]][[ans-ch06-q1-C]][[ans-ch06-q1-D]]*1. Correct answer: A* — Spot on — top-level "d" is the optional memo text, proof-level "d" is the optional DLEQ map {e, s, r} (raw bytes), and proof "s" stays a UTF-8 text string.
+
+[[ans-ch06-q2-A]][[ans-ch06-q2-B]][[ans-ch06-q2-C]][[ans-ch06-q2-D]]*2. Correct answer: B* — Exactly right — NUT-09 restore indexes stored blind signatures by B_, so claiming each B_ once prevents conflicting signatures and enables deterministic wallet recovery.
+
+[[ans-ch06-q3-A]][[ans-ch06-q3-B]][[ans-ch06-q3-C]][[ans-ch06-q3-D]]*3. Correct answer: A* — Spot on — UNSPENT only means the Mint has no pending/spent row for Y (even a random unseen Y returns UNSPENT), and it does not reserve the coin. Only POST /v1/swap settles the transfer.
+
+[[ans-ch06-q4-A]][[ans-ch06-q4-B]][[ans-ch06-q4-C]][[ans-ch06-q4-D]]*4. Correct answer: B* — Spot on — TX1's PENDING rows block competing spends of those Ys (hitting 11002, waiting to hit 11001, or timing out) while keeping database write locks off the signing and external I/O path.
+
+=== Chapter 7: Minting and Melting: Lightning and Quotes
+
+[[ans-ch07-q1-A]][[ans-ch07-q1-B]][[ans-ch07-q1-C]][[ans-ch07-q1-D]]*1. Correct answer: B* — Exactly right — reusable quotes like BOLT12 can be paid and minted repeatedly, so mintable balance is amount_paid - amount_issued and monotonic updated_at lets wallets discard stale polls.
+
+[[ans-ch07-q2-A]][[ans-ch07-q2-B]][[ans-ch07-q2-C]][[ans-ch07-q2-D]]*2. Correct answer: D* — Spot on — framing the quote ID plus every output's minimal big-endian amount and raw 33-byte B_ under Cashu_MintQuoteSig_v1 prevents output substitution, and tampering fails with 20008.
+
+[[ans-ch07-q3-A]][[ans-ch07-q3-B]][[ans-ch07-q3-C]][[ans-ch07-q3-D]]*3. Correct answer: A* — Spot on — change = 128 - 101 = 27 sats (1, 2, 8, and 16), requiring 4 blank slots, whereas fee_reserve = 2 would allocate only 1 slot.
+
+[[ans-ch07-q4-A]][[ans-ch07-q4-B]][[ans-ch07-q4-C]][[ans-ch07-q4-D]]*4. Correct answer: C* — Spot on — committing PENDING before HTTP 200 prevents stale UNPAID reads, and persisting quote ID, inputs, and blank-output secrets guarantees safe recovery and NUT-08 change unblinding.
+
+=== Chapter 8: Deterministic Wallets, Counters, and Recovery
+
+[[ans-ch08-q1-A]][[ans-ch08-q1-B]][[ans-ch08-q1-C]][[ans-ch08-q1-D]]*1. Correct answer: C* — Spot on — V2 uses HMAC-SHA256 over the full 33-byte keyset ID and 64-bit counter, keeping secret unreduced as 64-char hex and reducing only r modulo n.
+
+[[ans-ch08-q2-A]][[ans-ch08-q2-B]][[ans-ch08-q2-C]][[ans-ch08-q2-D]]*2. Correct answer: A* — Spot on — reserving ahead prevents 11003 collisions if the Mint signed the outputs before the timeout, and lets /v1/restore recover them cleanly.
+
+[[ans-ch08-q3-A]][[ans-ch08-q3-B]][[ans-ch08-q3-C]][[ans-ch08-q3-D]]*3. Correct answer: D* — Spot on — spendable balance is 32 sats (UNSPENT only), and next counter is max(20, 24 + 1) = 25 so spent counter 24 is never reused.
+
+[[ans-ch08-q4-A]][[ans-ch08-q4-B]][[ans-ch08-q4-C]][[ans-ch08-q4-D]]*4. Correct answer: B* — Spot on — unseen Y points report UNSPENT on /v1/checkstate and no C_ signature or amount is returned, so /v1/restore is essential to recover signed proofs.
+
+=== Chapter 9: Spending Conditions: P2PK, Multisig, Timelocks, and HTLCs
+
+[[ans-ch09-q1-A]][[ans-ch09-q1-B]][[ans-ch09-q1-C]][[ans-ch09-q1-D]]*1. Correct answer: D* — Spot on — blindness hides the JSON secret until spend time, so the Mint cannot reject a malformed lock at minting and broken locks burn funds at spend.
+
+[[ans-ch09-q2-A]][[ans-ch09-q2-B]][[ans-ch09-q2-C]][[ans-ch09-q2-D]]*2. Correct answer: B* — Exactly right — deduplicating signature bytes is not enough because one key can emit two distinct BIP-340 signatures; the Mint must count distinct authorized x-only keys.
+
+[[ans-ch09-q3-A]][[ans-ch09-q3-B]][[ans-ch09-q3-C]][[ans-ch09-q3-D]]*3. Correct answer: A* — Nailed it — now <= locktime keeps the lock active (Carol only), and now > locktime with a refund tag keeps Carol's primary pathway open alongside Alice's refund.
+
+[[ans-ch09-q4-A]][[ans-ch09-q4-B]][[ans-ch09-q4-C]][[ans-ch09-q4-D]]*4. Correct answer: C* — Spot on — swapping first avoids exposing preimage before a potentially failing Lightning melt, and NUT-14 always hashes the 32 decoded raw bytes.
+
+=== Chapter 10: Payment Requests, Subscriptions, and Multi-Mint Flows
+
+[[ans-ch10-q1-A]][[ans-ch10-q1-B]][[ans-ch10-q1-C]][[ans-ch10-q1-D]]*1. Correct answer: C* — Spot on — unlisted Mint B owes the lowest supported method fee (5 sats) plus the 1-sat input fee, so gross must be at least 506 sats.
+
+[[ans-ch10-q2-A]][[ans-ch10-q2-B]][[ans-ch10-q2-C]][[ans-ch10-q2-D]]*2. Correct answer: A* — Nailed it — uppercase Bech32m unlocks compact QR alphanumeric mode + 6-char checksum, and explicit 2-byte TLV lengths let decoders skip unknown tags.
+
+[[ans-ch10-q3-A]][[ans-ch10-q3-B]][[ans-ch10-q3-C]][[ans-ch10-q3-D]]*3. Correct answer: D* — Spot on — NUT-17 notifications omit id and pair with HTTP fallback on reconnect, and NUT-19 caches only HTTP 200 hits keyed by method, path, and body.
+
+[[ans-ch10-q4-A]][[ans-ch10-q4-B]][[ans-ch10-q4-C]][[ans-ch10-q4-D]]*4. Correct answer: B* — Nailed it — options.mpp.amount is always in millisatoshis (60,000,000) and both melts must be dispatched concurrently for all-or-nothing MPP settlement.
+
+=== Chapter 11: Authentication, Signatories, and Production Mint Operations
+
+[[ans-ch11-q1-A]][[ans-ch11-q1-B]][[ans-ch11-q1-C]][[ans-ch11-q1-D]]*1. Correct answer: B* — Spot on — DLEQ proves the Mint signed with its published key at issuance, and stripping dleq stops matching e, s, r back to the login session.
+
+[[ans-ch11-q2-A]][[ans-ch11-q2-B]][[ans-ch11-q2-C]][[ans-ch11-q2-D]]*2. Correct answer: D* — Nailed it — untrusted Mint patterns must never be compiled as regexes (ReDoS risk); only exact matches or a single trailing * prefix are allowed.
+
+[[ans-ch11-q3-A]][[ans-ch11-q3-B]][[ans-ch11-q3-C]][[ans-ch11-q3-D]]*3. Correct answer: A* — Spot on — secp256k1 proof verification needs private k, and while mTLS stops offline seed theft, a compromised Mint can still call blind_sign online.
+
+[[ans-ch11-q4-A]][[ans-ch11-q4-B]][[ans-ch11-q4-C]][[ans-ch11-q4-D]]*4. Correct answer: C* — Nailed it — failing closed on Unknown keeps inputs PENDING so an in-flight Lightning HTLC can never be double-refunded.
+
+=== Chapter 12: Keysets v3: BLS12-381 Pairings and Whole-Transaction Transcripts
+
+[[ans-ch12-q1-A]][[ans-ch12-q1-B]][[ans-ch12-q1-C]][[ans-ch12-q1-D]]*1. Correct answer: B* — Spot on — bilinear pairing e(C, g2) == e(Y, K) makes Mint signatures publicly verifiable without DLEQ, while the Mint still tracks spent Y values.
+
+[[ans-ch12-q2-A]][[ans-ch12-q2-B]][[ans-ch12-q2-C]][[ans-ch12-q2-D]]*2. Correct answer: C* — Nailed it — Fiat-Shamir weights derived from the whole batch make cancelling errors (C1 + Delta, C2 - Delta) overwhelmingly unlikely.
+
+[[ans-ch12-q3-A]][[ans-ch12-q3-B]][[ans-ch12-q3-C]][[ans-ch12-q3-D]]*3. Correct answer: A* — Spot on — input id prevents cross-input signature replay when inputs share a signer key, while tx digest commits every output and quote.
+
+[[ans-ch12-q4-A]][[ans-ch12-q4-B]][[ans-ch12-q4-C]][[ans-ch12-q4-D]]*4. Correct answer: D* — Nailed it — minimal big-endian encodes 0 as empty bytes (03 00 00) and 1 as 0x01 (03 00 01 01), keeping equal-reserve options distinct.
+
+=== Chapter 13: Nutroot and Key Blinding: Private Spending Trees
+
+[[ans-ch13-q1-A]][[ans-ch13-q1-B]][[ans-ch13-q1-C]][[ans-ch13-q1-D]]*1. Correct answer: A* — Spot on — Nutroot hashes all 33 compressed bytes of K and checks K + t*G == P in all 33 bytes, so parity mismatches must be rejected.
+
+[[ans-ch13-q2-A]][[ans-ch13-q2-B]][[ans-ch13-q2-C]][[ans-ch13-q2-D]]*2. Correct answer: B* — Nailed it — fresh u avoids reusing raw H across script-only coins while keeping K's discrete log computationally unknowable.
+
+[[ans-ch13-q3-A]][[ans-ch13-q3-B]][[ans-ch13-q3-C]][[ans-ch13-q3-D]]*3. Correct answer: C* — Spot on — the sender knows offset r from ephemeral e, so forwarding the blinded key lets them subtract r and steal static key p.
+
+[[ans-ch13-q4-A]][[ans-ch13-q4-B]][[ans-ch13-q4-C]][[ans-ch13-q4-D]]*4. Correct answer: A* — Nailed it — binding leaf hash into the script digest prevents replaying a signature onto a leaf with a different hash.
+
+=== Chapter 14: Security, Threat Models, and Real-World Applications
+
+[[ans-ch14-q1-A]][[ans-ch14-q1-B]][[ans-ch14-q1-C]][[ans-ch14-q1-D]]*1. Correct answer: B* — Spot on — blinding provides unlinkability and DLEQ proves key consistency, not reserve backing. An unbacked signature verifies identically to a backed one.
+
+[[ans-ch14-q2-A]][[ans-ch14-q2-B]][[ans-ch14-q2-C]][[ans-ch14-q2-D]]*2. Correct answer: D* — Spot on — finalizing NUT-03 ascending order (and optionally shuffling ties) before signing hides the split boundary while keeping SIG_ALL valid.
+
+[[ans-ch14-q3-A]][[ans-ch14-q3-B]][[ans-ch14-q3-C]][[ans-ch14-q3-D]]*3. Correct answer: A* — Spot on — NUT-12 recommends (SHOULD) removing the entire dleq object, and NUT-28's spend procedure removes p2pk_e so the Mint cannot link P2BK slots.
+
+[[ans-ch14-q4-A]][[ans-ch14-q4-B]][[ans-ch14-q4-C]][[ans-ch14-q4-D]]*4. Correct answer: C* — Spot on — stateless preflight only checks the envelope; online POST /v1/swap settlement at the Mint is the server's defense against double-spend losses.
