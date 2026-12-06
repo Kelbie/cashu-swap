@@ -1,0 +1,59 @@
+{
+	admin off
+	auto_https off
+	# Railway terminates TLS; Caddy only sees plain HTTP on $PORT.
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+
+:{$PORT:8080} {
+	root * /srv
+
+	header {
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; font-src 'self' data:; connect-src 'self' https: wss:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+		Cross-Origin-Opener-Policy "same-origin"
+		-Server
+	}
+
+	# Content-hashed bundles never change, so they cache forever.
+	@hashed path /assets/*
+	header @hashed Cache-Control "public, max-age=31536000, immutable"
+
+	# Illustrations and icons rarely change.
+	@media path /onboarding/* /art/* /icons/* /apple-touch-icon.png
+	header @media Cache-Control "public, max-age=604800"
+
+	# Cashu Recovery used to live at /restore; the tool is the Recover tab now. (Its old
+	# #/clean-token address is the Token tab: a hash never reaches the server, so the page itself
+	# follows that one.)
+	@restore path /restore /restore/*
+	redir @restore /recover 301
+
+	# The HTML shell must always be revalidated so new deploys are picked up. Every tool's path
+	# (/swap, /debug, /recover, /token) serves it, so anything that isn't a file is the shell.
+	@shell {
+		not path /assets/* /onboarding/* /art/* /icons/* /apple-touch-icon.png
+	}
+	header @shell Cache-Control "no-cache"
+
+	# Single-page app: the four tools share one shell, and unknown paths fall back to it. A
+	# missing asset is a 404 rather than a page of HTML served as JavaScript.
+	@missing {
+		path /assets/* /icons/* /art/* /onboarding/*
+		not file
+	}
+	respond @missing 404
+
+	try_files {path} /index.html
+
+	file_server {
+		precompressed br gzip
+	}
+	# Fallback compression for anything not precompressed.
+	encode zstd gzip
+}

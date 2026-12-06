@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f7f6f2" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#171816" />
+    <meta
+      name="description"
+      content="Cashu tools that run in your browser: swap sats between Lightning and on-chain, inspect payment requests and invoices, recover ecash from a seed phrase, and clean or repair a Cashu token."
+    />
+    <title>Cashu · kelbie.dev</title>
+    <link rel="icon" type="image/svg+xml" href="/icons/swap.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <noscript>
+      <p style="max-width: 48ch; margin: 4rem auto; padding: 0 1rem; text-align: center; font: 14px/1.45 system-ui, sans-serif">
+        These tools do all their work in your browser, so this page needs JavaScript.
+      </p>
+    </noscript>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

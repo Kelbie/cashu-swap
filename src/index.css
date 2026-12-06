@@ -1,0 +1,377 @@
+/* The suite's one stylesheet: Tailwind v4 plus shadcn/ui's theme, filled from the warm paper and
+   ink palette that kelbie.dev, Swap, Debug, Recover and Token share. Light and dark follow the
+   system in every tool. */
+
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/inter";
+
+@custom-variant dark (@media (prefers-color-scheme: dark));
+
+:root {
+  --bg: #f7f6f2;
+  --fg: #191a17;
+  --muted-ink: #60615a;
+  --line: #dadad1;
+  --soft: #eeede7;
+  --text-2: color-mix(in srgb, var(--fg) 78%, var(--bg));
+  /* Tiles carry a faint edge so they separate from the warm paper page. */
+  --tile-edge: rgb(25 26 23 / 0.05);
+  /* Inputs, cards and menus are raised paper; hover and the chosen item share one step down. */
+  --raised: #fffefb;
+  --pill: var(--raised);
+  --pill-line: var(--line);
+  --pill-hover: #eeede7;
+  --pill-press: #e3e2da;
+  /* The chosen item in a segmented track (tabs, toggle groups): raised off the --soft track. */
+  --chip: var(--raised);
+  --chip-edge: rgb(25 26 23 / 0.08);
+  /* A dialog floats above the page on a hairline and a soft shadow. */
+  --float: var(--raised);
+  --float-shadow: 0 0 0 1px var(--line), 0 2px 6px -2px rgb(0 0 0 / 0.06), 0 24px 48px -12px rgb(0 0 0 / 0.22);
+  --scrim: rgb(25 26 23 / 0.32);
+  --primary-press: #000;
+  --icon-ring: rgb(25 26 23 / 0.1);
+  --pass: #246641;
+  --warn: #82530c;
+  --fail: #a33235;
+  /* Swap's cashew amber: the one brand accent, for the moments that deserve it. */
+  --cashew: oklch(0.78 0.15 70);
+  --cashew-soft: oklch(0.95 0.045 82);
+  --cashew-ink: #6b4708;
+
+  /* shadcn/ui's tokens, in terms of the palette */
+  --background: var(--bg);
+  --foreground: var(--fg);
+  --card: var(--raised);
+  --card-foreground: var(--fg);
+  --popover: var(--raised);
+  --popover-foreground: var(--fg);
+  --primary: var(--fg);
+  --primary-foreground: var(--bg);
+  --secondary: var(--pill-hover);
+  --secondary-foreground: var(--fg);
+  --muted: var(--soft);
+  --muted-foreground: var(--muted-ink);
+  --accent: var(--pill-hover);
+  --accent-foreground: var(--fg);
+  --destructive: var(--fail);
+  --success: var(--pass);
+  --border: var(--line);
+  --input: var(--pill-line);
+  --ring: var(--fg);
+
+  /* Corner radii. Debug, Recover and Token sit on a 12px step; Swap keeps its rounder scale. */
+  --radius: 12px;
+  --r-sm: 8px;
+  --r-md: 10px;
+  --r-lg: 12px;
+  --r-xl: 16px;
+  --r-2xl: 1rem;
+  --r-3xl: 1.5rem;
+  --r-4xl: 2rem;
+
+  /* Motion tokens: strong ease-out for entrances, short durations. */
+  --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out-strong: cubic-bezier(0.77, 0, 0.175, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #171816;
+    --fg: #f2f1eb;
+    --muted-ink: #b4b5a9;
+    --line: #42443c;
+    --soft: #30312c;
+    --text-2: color-mix(in srgb, var(--fg) 84%, var(--bg));
+    --tile-edge: rgb(242 241 235 / 0.04);
+    --raised: #20211e;
+    --pill-hover: #30312c;
+    --pill-press: #3a3c35;
+    --chip: #42443c;
+    --chip-edge: rgb(242 241 235 / 0.06);
+    /* Floating surfaces sit a step above the cards, since a shadow barely shows on near-black. */
+    --float: #272824;
+    --float-shadow: 0 0 0 1px var(--line), 0 24px 56px -8px rgb(0 0 0 / 0.7);
+    --scrim: rgb(0 0 0 / 0.56);
+    --popover: #272824;
+    --primary-press: #d8d7d0;
+    --icon-ring: rgb(242 241 235 / 0.16);
+    --pass: #8bd5a5;
+    --warn: #eac17a;
+    --fail: #f19a9c;
+    --cashew: oklch(0.8 0.14 72);
+    --cashew-soft: color-mix(in oklab, var(--cashew) 20%, var(--bg));
+    --cashew-ink: #eac17a;
+  }
+}
+
+html[data-tool="swap"] {
+  --radius: 0.875rem;
+  --r-sm: calc(var(--radius) * 0.6);
+  --r-md: calc(var(--radius) * 0.8);
+  --r-lg: var(--radius);
+  --r-xl: calc(var(--radius) * 1.4);
+  --r-2xl: calc(var(--radius) * 1.8);
+  --r-3xl: calc(var(--radius) * 2.2);
+  --r-4xl: calc(var(--radius) * 2.6);
+}
+
+/* The suite's breakpoints: phone up to 680px, tablet up to 999px. */
+@theme {
+  --breakpoint-sm: 681px;
+  --breakpoint-lg: 1000px;
+}
+
+@theme inline {
+  --font-sans: "Inter Variable", "InterVariable", "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-heading: var(--font-sans);
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-success: var(--success);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  /* The palette's own steps, for hand-built parts. */
+  --color-muted-ink: var(--muted-ink);
+  --color-soft: var(--soft);
+  --color-text-2: var(--text-2);
+  --color-tile-edge: var(--tile-edge);
+  --color-pill: var(--pill);
+  --color-pill-line: var(--pill-line);
+  --color-pill-hover: var(--pill-hover);
+  --color-pill-press: var(--pill-press);
+  --color-chip: var(--chip);
+  --color-float: var(--float);
+  --color-primary-press: var(--primary-press);
+  --color-icon-ring: var(--icon-ring);
+  --color-pass: var(--pass);
+  --color-warn: var(--warn);
+  --color-fail: var(--fail);
+  --color-cashew: var(--cashew);
+  --color-cashew-soft: var(--cashew-soft);
+  --color-cashew-ink: var(--cashew-ink);
+
+  --radius-sm: var(--r-sm);
+  --radius-md: var(--r-md);
+  --radius-lg: var(--r-lg);
+  --radius-xl: var(--r-xl);
+  --radius-2xl: var(--r-2xl);
+  --radius-3xl: var(--r-3xl);
+  --radius-4xl: var(--r-4xl);
+  --radius-tile: 20px;
+}
+
+/* A floating surface (menus, popovers, dialogs, sheets): the page colour lifted by a hairline and a
+   soft shadow, deeper in dark mode where shadows read less. */
+@utility surface-float {
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: 0 0 0 1px var(--line), 0 2px 6px -2px rgb(0 0 0 / 0.06), 0 16px 36px -10px rgb(0 0 0 / 0.16);
+  @media (prefers-color-scheme: dark) {
+    box-shadow: 0 0 0 1px var(--pill-line), 0 16px 40px -8px rgb(0 0 0 / 0.6);
+  }
+}
+
+/* Text that's being fetched: a soft band of light moves across it. Still under reduced motion. */
+@utility shimmer {
+  background: linear-gradient(90deg, var(--muted-ink) 0%, var(--muted-ink) 40%, var(--fg) 50%, var(--muted-ink) 60%, var(--muted-ink) 100%) 0 0 / 300% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer 1.6s linear infinite;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+    color: var(--muted-ink);
+  }
+}
+
+@keyframes shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: 0% 0; }
+}
+
+/* Something arriving in place: a short fade up four pixels. Still under reduced motion. */
+@utility arrive {
+  animation: arrive 160ms cubic-bezier(0.2, 0, 0, 1) both;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
+@keyframes arrive {
+  from { opacity: 0; transform: translateY(4px); }
+}
+
+/* Work in progress: a ring with a quarter of it inked, turning. Under reduced motion it holds
+   still and the words beside it carry the meaning. */
+@utility spinner {
+  display: inline-block;
+  flex: none;
+  border-radius: 9999px;
+  border: 2px solid var(--line);
+  border-top-color: var(--fg);
+  animation: spin 0.8s linear infinite;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
+/* A seed word while it's hidden: dots, without telling the browser it's a password to save. */
+@utility conceal {
+  -webkit-text-security: disc;
+}
+
+@layer base {
+  * { @apply border-border outline-ring; }
+  html {
+    color-scheme: light dark;
+    font-family: var(--font-sans);
+    font-feature-settings: "cv11", "ss01";
+    -webkit-font-smoothing: antialiased;
+    -webkit-text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
+  /* 14px body text, set on body so rem-based spacing stays on Tailwind's 16px scale. */
+  body { @apply bg-background text-foreground; margin: 0; font-size: 14px; line-height: 1.45; }
+  /* Swap was drawn on Tailwind's 16px body. */
+  html[data-tool="swap"] body { font-size: 16px; line-height: 1.5; }
+  h1, h2, h3 { text-wrap: balance; }
+  p { text-wrap: pretty; }
+  code { font-size: 0.9em; }
+  button:not(:disabled), [role="button"]:not(:disabled), label:has(input[type="radio"]) { cursor: pointer; }
+  button, a, input, [role="button"] { touch-action: manipulation; }
+  /* One focus ring everywhere: 2px ink, 2px off the control, following its radius. */
+  :where(a, button, select, textarea, summary, [role="button"]):focus-visible {
+    outline: 2px solid var(--fg);
+    outline-offset: 2px;
+  }
+  dialog::backdrop { background: var(--scrim); }
+  ::selection { background: color-mix(in srgb, var(--fg) 18%, transparent); }
+  @media (prefers-reduced-motion: reduce) {
+    *, ::before, ::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+  .tabular { font-variant-numeric: tabular-nums; }
+}
+
+/* ---- Swap ---- */
+
+/* Step entrance: used when the card swaps between form, picker, review and live flip. */
+.step-enter {
+  transition:
+    opacity 220ms var(--ease-out-strong),
+    translate 220ms var(--ease-out-strong),
+    filter 220ms var(--ease-out-strong);
+  @starting-style {
+    opacity: 0;
+    translate: 0 6px;
+    filter: blur(2px);
+  }
+}
+
+/* A once-per-flip celebration; slower and softer than UI feedback. */
+.celebrate-enter {
+  transition:
+    opacity 420ms var(--ease-out-strong),
+    scale 420ms var(--ease-out-strong);
+  @starting-style {
+    opacity: 0;
+    scale: 0.9;
+  }
+}
+
+/* Swap's light illustrations were drawn on paper and multiply into light surfaces; dark mode swaps
+   to native dark-theme artwork via <picture>, so no blend or dimming filter is needed. */
+.paper-art {
+  mix-blend-mode: multiply;
+  @media (prefers-color-scheme: dark) {
+    mix-blend-mode: normal;
+  }
+}
+
+/* Delivered: eight amber dots burst once from the cashew. Rare moment, so a little delight is allowed. */
+.sparkle-burst {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.sparkle-burst > span {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 6px;
+  height: 6px;
+  margin: -3px;
+  border-radius: 9999px;
+  background: var(--cashew);
+  opacity: 0;
+  animation: sparkle 700ms var(--ease-out-strong) 120ms both;
+}
+.sparkle-burst > span:nth-child(even) {
+  width: 4px;
+  height: 4px;
+  margin: -2px;
+  animation-delay: 180ms;
+}
+@keyframes sparkle {
+  0% {
+    opacity: 0;
+    transform: rotate(var(--a)) translateY(0) scale(0.6);
+  }
+  30% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: rotate(var(--a)) translateY(-44px) scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sparkle-burst {
+    display: none;
+  }
+}
+
+/* iOS Safari zooms the page when an input under 16px gets focus; keep Swap's touch inputs at 16px.
+   (The other tools size their own fields with pointer-coarse utilities.) */
+@media (pointer: coarse) {
+  html[data-tool="swap"] :is(input, textarea, select) {
+    font-size: max(16px, 1em) !important;
+  }
+}
+
+/* Extends a compact control's hit area to at least 40px without changing its look.
+   The positioning lives in the base layer so utilities like `absolute` still win. */
+@layer base {
+  .hit-40 {
+    position: relative;
+  }
+}
+.hit-40::after {
+  content: '';
+  position: absolute;
+  /* Grow each axis to 40px (percentages resolve against the control itself), never less than 4px. */
+  inset: min(-4px, calc((100% - 40px) / 2)) min(-4px, calc((100% - 40px) / 2));
+  top: min(-4px, calc((100% - 40px) / 2));
+  bottom: min(-4px, calc((100% - 40px) / 2));
+}
