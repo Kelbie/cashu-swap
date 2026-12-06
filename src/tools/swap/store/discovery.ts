@@ -32,9 +32,12 @@ export const useDiscovery = create<DiscoveryState>()(
         running ??= (async () => {
           set({ phase: 'relays', checked: 0, total: 0 })
           try {
-            // nostr-tools is only needed for discovery, so it loads on demand.
-            const { discoverCandidates, forEachLimited } = await import('@/tools/swap/lib/nostr')
-            const candidates = await discoverCandidates()
+            // Query Nostr NIP-87 relays + public HTTP mint auditors (MintRadar, IMF.gg, Cashu Auditor), deduplicated.
+            const [{ discoverMints }, { forEachLimited }] = await Promise.all([
+              import('@/lib/mint-discovery'),
+              import('@/tools/swap/lib/nostr'),
+            ])
+            const candidates = await discoverMints()
             set({ phase: 'checking', total: candidates.length })
             const found: Discovered[] = []
             await forEachLimited(candidates, 8, async (c) => {

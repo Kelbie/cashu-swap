@@ -148,7 +148,7 @@ export function RecoverPage() {
         </h2>
         <div role="radiogroup" aria-labelledby={`${mintFieldId}-title`} className="-mx-1.5 flex flex-col gap-1">
           <SourceOption value="discover" checked={source === 'discover'} onChange={() => setSource('discover')} title="Discover mints">
-            {primary ? `Starts with ${primary}, ${wallet.name}’s own mint, then` : 'Scans'} the Sovran mint directory and known fallback mints.
+            {primary ? `Starts with ${primary}, ${wallet.name}’s own mint, then` : 'Scans'} Nostr relays, public mint auditors (MintRadar, IMF.gg, Cashu Auditor), and known mints.
           </SourceOption>
           <SourceOption value="manual" checked={source === 'manual'} onChange={() => setSource('manual')} title="Enter a mint URL">
             Scans one mint, at exactly the address you give.
