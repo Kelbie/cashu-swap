@@ -75,7 +75,7 @@ function Header({ current, onOpen }: { current: Tool; onOpen: (id: ToolId, e: Mo
             href={current.path}
             onClick={(e) => onOpen(current.id, e)}
           >
-            <img className="size-[30px] flex-none rounded-[8px] shadow-[0_0_0_1px_var(--icon-ring)]" src={current.icon} alt="" width={30} height={30} />
+            <img className="size-[30px] flex-none rounded-[8px] shadow-[0_0_0_1px_var(--icon-ring)]" src="/apple-touch-icon.png" alt="" width={30} height={30} />
             <span className="truncate">{current.name}</span>
           </a>
           <span aria-hidden="true" className="mr-3.5 ml-2.5 h-4 w-px flex-none bg-pill-line max-lg:hidden" />
@@ -191,7 +191,6 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.tool = active
     document.title = `${current.name} · ${current.title}`
-    document.querySelector<HTMLLinkElement>('link[rel="icon"]')?.setAttribute('href', current.icon)
   }, [active, current])
 
   // The other tools arrive once the page has settled, so the first press on a tab is instant.

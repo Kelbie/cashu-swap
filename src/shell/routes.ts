@@ -22,7 +22,6 @@ export type Tool = {
   kind: string
   /** The window title's second half. */
   title: string
-  icon: string
   /** The line the footer's shield stands beside. */
   promise: string
 }
@@ -35,7 +34,6 @@ export const TOOLS: Tool[] = [
     name: 'Cashu Swap',
     kind: 'Lightning ⇄ on-chain',
     title: 'Lightning ⇄ on-chain swaps',
-    icon: '/icons/swap.svg',
     promise: 'Runs entirely in your browser. Providers are found over Nostr.',
   },
   {
@@ -45,7 +43,6 @@ export const TOOLS: Tool[] = [
     name: 'Debug Cashu',
     kind: 'Payment inspector',
     title: 'Cashu & Bitcoin payment inspector',
-    icon: '/icons/debug.svg',
     promise: 'Decoded in your browser.',
   },
   {
@@ -55,7 +52,6 @@ export const TOOLS: Tool[] = [
     name: 'Cashu Recovery',
     kind: 'Seed recovery',
     title: 'Seed & ecash recovery',
-    icon: '/icons/recover.svg',
     promise: 'Your seed phrase never leaves your browser.',
   },
   {
@@ -65,7 +61,6 @@ export const TOOLS: Tool[] = [
     name: 'Cashu Token',
     kind: 'Token cleaner & repairer',
     title: 'Token cleaner & repairer',
-    icon: '/icons/token.svg',
     promise: 'Repaired in your browser. Only the token’s own mint is asked about its proofs.',
   },
 ]
