@@ -1,0 +1,130 @@
+{
+  "chapter": 13,
+  "title": "Chapter 13: Nutroot and Key Blinding: Private Spending Trees",
+  "questions": [
+    {
+      "id": "ch13-q1",
+      "prompt": "How does Nutroot's tweak computation differ from Bitcoin BIP-341 Taproot, and why must wallets check all 33 bytes of a received secret P?",
+      "options": {
+        "A": "Nutroot hashes all 33 bytes of K (parity included); an opposite-parity twin still verifies x-only BIP-340 yet fails the 33-byte commitment.",
+        "B": "Nutroot hashes a 32-byte x-only K like BIP-341, while Mint databases store only the 32-byte x-coordinate without the parity prefix byte.",
+        "C": "Nutroot hashes K together with the Mint's G2 public key, so an opposite-parity secret fails BLS12-381 pairing verification at spend time.",
+        "D": "Nutroot hashes K without a domain tag, so checking all 33 bytes prevents the Mint from confusing a Nutroot coin with a NUT-14 HTLC."
+      },
+      "correct": "A",
+      "onWrong": {
+        "B": "Unlike BIP-341 (which hashes 32-byte x-only K), Nutroot hashes all 33 compressed bytes of K and checks K + t*G == P in all 33 bytes.",
+        "C": "Nutroot tweaks do not include the Mint's G2 key — the parity check is required because Nutroot commits all 33 bytes of P.",
+        "D": "Nutroot uses the BIP-340 domain tag Cashu_NutrootTweak; checking all 33 bytes catches opposite-parity x-only twins."
+      },
+      "onWrongPair": {
+        "B,C": "Nutroot hashes all 33 compressed bytes of K (unlike BIP-341's 32-byte x-only K) and requires K + t*G == P in all 33 bytes.",
+        "B,D": "Nutroot uses Cashu_NutrootTweak over all 33 bytes of K; an opposite-parity twin fails the 33-byte commitment match.",
+        "C,D": "Nutroot hashes all 33 bytes of K with Cashu_NutrootTweak, so wallets must verify full 33-byte parity on received secrets."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — Nutroot hashes all 33 compressed bytes of K and checks K + t*G == P in all 33 bytes, so parity mismatches must be rejected.",
+        "B": "Right! Unlike BIP-341's 32-byte x-only tweak, Nutroot hashes all 33 bytes of K and verifies parity on P.",
+        "C": "Right! The parity requirement comes from Nutroot's 33-byte K + t*G == P commitment, not BLS G2 keys.",
+        "D": "Right! Nutroot hashes 33-byte K with Cashu_NutrootTweak, catching opposite-parity x-only twins.",
+        "B,C": "Exactly — Nutroot commits all 33 bytes of K and checks full 33-byte equality on P.",
+        "B,D": "Exactly — 33-byte K hashing and 33-byte P verification catch opposite-parity x-only twins.",
+        "C,D": "Exactly — Nutroot hashes 33-byte K so wallets must reject opposite-parity twins.",
+        "B,C,D": "Quick reset: Nutroot hashes all 33 bytes of K (parity included) and checks K + t*G == P in all 33 bytes."
+      }
+    },
+    {
+      "id": "ch13-q2",
+      "prompt": "Why does Nutroot add a fresh offset scalar u (K = H + u * G) to the NUMS point H instead of using raw H as the internal key?",
+      "options": {
+        "A": "Adding u gives the sender an emergency Key-Path backdoor so they can reclaim an escrow coin if co-signers go offline.",
+        "B": "Adding fresh u avoids reusing raw H across script-only coins while keeping K's discrete log computationally unknowable.",
+        "C": "Adding u guarantees K has an even y-coordinate, because Nutroot rejects any internal key K starting with prefix byte 03.",
+        "D": "Adding u binds the Merkle root directly into K so script-only coins do not need a separate Cashu_NutrootTweak step."
+      },
+      "correct": "B",
+      "onWrong": {
+        "A": "Because H has no known discrete log, adding a known scalar u still leaves K's private key computationally unknowable even to the sender.",
+        "C": "Nutroot accepts both 02 and 03 compressed K values (hashing all 33 bytes); u avoids reusing identical raw H across script-only coins.",
+        "D": "Script-only coins still apply the normal Cashu_NutrootTweak step P = K + t*G; u simply randomizes K per coin."
+      },
+      "onWrongPair": {
+        "A,C": "Adding fresh u prevents reusing raw H across script-only coins while leaving K's discrete log unknown (and Nutroot accepts both 02 and 03 K).",
+        "A,D": "Adding u creates no Key-Path backdoor and does not replace Cashu_NutrootTweak — it randomizes K per coin so raw H is not reused.",
+        "C,D": "Nutroot accepts both parities of K and still tweaks K with t; fresh u simply prevents reusing raw H on every script-only coin."
+      },
+      "onCorrectByHistory": {
+        "": "Nailed it — fresh u avoids reusing raw H across script-only coins while keeping K's discrete log computationally unknowable.",
+        "A": "Right! Because H has no known discrete log, knowing u gives nobody a Key-Path backdoor — it just avoids reusing raw H.",
+        "C": "Right! Nutroot accepts both 02 and 03 parities on K; fresh u randomizes K per coin without creating a Key-Path backdoor.",
+        "D": "Right! Script-only coins still apply P = K + t*G; fresh u simply prevents reusing raw H across coins.",
+        "A,C": "Exactly — fresh u avoids raw-H reuse while leaving K's discrete log unknown.",
+        "A,D": "Exactly — adding u gives no backdoor and prevents reusing raw H across script-only coins.",
+        "C,D": "Exactly — fresh u prevents reusing raw H while keeping the Key Path unusable.",
+        "A,C,D": "Quick reset: K = H + u * G avoids reusing raw H across script-only coins while keeping K's discrete log computationally unknowable."
+      }
+    },
+    {
+      "id": "ch13-q3",
+      "prompt": "Why must a receiver sweep a NUT-28 (P2BK) coin at the Mint rather than forwarding the blinded private key (p + r) mod n?",
+      "options": {
+        "A": "Forwarding the blinded key leaks the sender's ephemeral secret e to the Mint, letting the Mint link all outputs from that swap.",
+        "B": "Forwarding the blinded key breaks NUT-28's slot-0 parity recovery, so the next receiver cannot reconstruct the 33-byte secret P.",
+        "C": "The sender knows blinding offset r from ephemeral e, so anyone holding both the blinded key and r can subtract r to steal static key p.",
+        "D": "Forwarding the blinded key omits the Nutroot tweak t, so the next receiver can spend only via Script Path and never via Key Path."
+      },
+      "correct": "C",
+      "onWrong": {
+        "A": "The Mint never sees e; the danger is that the sender knows r and can subtract it from a forwarded blinded key to steal static key p.",
+        "B": "The real hazard is static-key compromise: because the sender knows r, forwarding (p + r) mod n exposes static private key p.",
+        "D": "Even if t were included, anyone holding both the blinded key and r (starting with the sender) can recover static private key p."
+      },
+      "onWrongPair": {
+        "A,B": "The sender generated e and therefore knows r; forwarding the blinded key lets anyone with r compute static key p = (blinded - r) mod n.",
+        "A,D": "The risk is static-key theft: since the sender knows r, forwarding the blinded key exposes p = (blinded - r) mod n.",
+        "B,D": "Always sweep P2BK coins at the Mint because the sender knows r and can subtract it from a forwarded blinded key to steal static key p."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — the sender knows offset r from ephemeral e, so forwarding the blinded key lets them subtract r and steal static key p.",
+        "A": "Right! Forwarding the blinded key leaks the receiver's static private key p = (blinded - r) mod n to anyone who knows r.",
+        "B": "Right! Sweeping prevents static-key theft — the sender knows r and could subtract it from a forwarded blinded key.",
+        "D": "Right! Because the sender knows r, forwarding the blinded key compromises static private key p.",
+        "A,B": "Exactly — anyone holding both the blinded key and r can recover static key p.",
+        "A,D": "Exactly — sweep at the Mint so a forwarded blinded key can never leak static key p.",
+        "B,D": "Exactly — the sender knows r, so forwarding the blinded key exposes static private key p.",
+        "A,B,D": "Quick reset: Because the sender knows r, forwarding the blinded key lets them compute p = (blinded - r) mod n — always sweep P2BK coins."
+      }
+    },
+    {
+      "id": "ch13-q4",
+      "prompt": "Why do published Nutroot Script-Path witnesses sign a leaf-bound script digest instead of signing the raw input digest?",
+      "options": {
+        "A": "Hashing the leaf hash stops a signature approved for one leaf from being replayed onto a leaf with a different hash.",
+        "B": "Hashing the leaf hash compresses multiple co-signer BIP-340 signatures into a single 64-byte aggregate witness.",
+        "C": "Hashing the leaf hash replaces the transaction digest so offline co-signers do not need to inspect transaction outputs.",
+        "D": "Hashing the leaf hash hides the executed leaf's spending rules from the Mint during Script-Path verification."
+      },
+      "correct": "A",
+      "onWrong": {
+        "B": "Leaf binding does not aggregate signatures — it ties each individual BIP-340 signature to both input digest and leaf hash.",
+        "C": "The script digest hashes BOTH input digest and leaf hash, so co-signers must still inspect the full transaction transcript.",
+        "D": "A Script-Path spend always reveals the executed leaf to the Mint; hashing the leaf hash binds the signature to that specific leaf."
+      },
+      "onWrongPair": {
+        "B,C": "Leaf binding hashes both input digest and leaf hash to stop a signature from being replayed onto a leaf with a different hash.",
+        "B,D": "Script-Path spends still reveal the leaf and keep individual signatures; hashing leaf hash stops cross-leaf replay.",
+        "C,D": "Co-signers still verify the full transcript and the Mint sees the leaf; leaf binding prevents cross-leaf signature replay."
+      },
+      "onCorrectByHistory": {
+        "": "Nailed it — binding leaf hash into the script digest prevents replaying a signature onto a leaf with a different hash.",
+        "B": "Right! Leaf binding keeps individual signatures and prevents replaying a signature onto a different leaf.",
+        "C": "Right! Co-signers still verify the full transcript, and hashing leaf hash stops cross-leaf signature replay.",
+        "D": "Right! Script-Path spends still reveal the leaf to the Mint; leaf binding prevents cross-leaf signature replay.",
+        "B,C": "Exactly — binding leaf hash prevents replaying a signature onto a leaf with a different hash.",
+        "B,D": "Exactly — hashing leaf hash stops replaying a signature onto a leaf with a different hash.",
+        "C,D": "Exactly — leaf binding ties the signature to both input digest and leaf hash, stopping cross-leaf replay.",
+        "B,C,D": "Quick reset: Hashing leaf hash alongside input digest stops a signature approved for one leaf from being replayed onto another leaf."
+      }
+    }
+  ]
+}

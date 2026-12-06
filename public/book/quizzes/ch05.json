@@ -1,0 +1,130 @@
+{
+  "chapter": 5,
+  "title": "Chapter 5: Keysets, Denominations, Fees, and Mint Info",
+  "questions": [
+    {
+      "id": "ch05-q1",
+      "prompt": "When deriving a NUT-02 Keyset ID V2 (prefix 01) for a sat keyset with input_fee_ppk = 0 and final_expiry = null, which segments appear in the UTF-8 preimage hashed by SHA-256?",
+      "options": {
+        "A": "Raw 33-byte binary pubkeys concatenated in ascending amount order, with no unit or metadata.",
+        "B": "Amount-labelled lowercase pubkeys sorted numerically, followed by |unit:sat, |input_fee_ppk:0, and |final_expiry:0.",
+        "C": "Amount-labelled lowercase pubkeys sorted numerically, followed by |unit:sat only (omitting both zero fee and null expiry).",
+        "D": "Amount-labelled lowercase pubkeys sorted lexicographically by amount string, followed by |unit:sat and |active:true."
+      },
+      "correct": "C",
+      "onWrong": {
+        "A": "Concatenating raw 33-byte binary pubkeys with no metadata is the deprecated V1 (00) algorithm, not V2 (01).",
+        "B": "In NUT-02 V2, input_fee_ppk MUST be omitted when 0 or null, and final_expiry is omitted when null or 0.",
+        "D": "V2 sorts numerically ascending (never lexicographically, where \"16\" would precede \"2\"), and active is intentionally outside the ID hash so keysets can be deactivated without changing their ID."
+      },
+      "onWrongPair": {
+        "A,B": "A describes deprecated V1, and B wrongly hashes zero/null optional segments. What does V2 keep when fee is 0 and expiry is null?",
+        "A,D": "A is V1, and D gets both sort order and active wrong (active is mutable so it cannot be inside the ID). Look for numeric sort + |unit:sat only.",
+        "B,D": "Zero fees and null expiries are omitted (not B), and V2 sorts numerically without hashing active (not D)."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — V2 hashes numerically sorted amount:pubkey_hex pairs plus |unit:<lowercase_unit>, omitting zero/null fee and expiry and never hashing active.",
+        "A": "Right! V1 hashed raw binary pubkeys only; V2 hashes UTF-8 amount:pubkey_hex pairs plus |unit:sat while omitting zero fee and null expiry.",
+        "B": "Right! Zero/null input_fee_ppk and final_expiry segments are omitted from the V2 preimage so only the sorted keys and |unit:sat are hashed.",
+        "D": "Right! V2 sorts numerically ascending and leaves mutable active outside the hash, keeping only the sorted keys and |unit:sat here.",
+        "A,B": "Exactly — unlike V1 (A) and unlike hashing zero/null fields (B), V2 hashes numerically sorted pairs plus |unit:sat only.",
+        "A,D": "Exactly — V2 uses numeric sort on UTF-8 amount:hex pairs plus |unit:sat, omitting zero fee, null expiry, and mutable active.",
+        "B,D": "Exactly — V2 sorts numerically, leaves active out, and omits zero/null fee and expiry segments.",
+        "A,B,D": "Quick reset: NUT-02 V2 hashes numerically sorted amount:lowercase_pubkey_hex pairs followed by |unit:<lowercase_unit>, appending |input_fee_ppk:<n> or |final_expiry:<n> only when non-zero, and never hashing active."
+      }
+    },
+    {
+      "id": "ch05-q2",
+      "prompt": "A wallet spends 4 proofs from a sat keyset with input_fee_ppk = 250. What is the exact NUT-02 input fee, and what happens to the fee if the wallet adds a 5th proof from that same keyset?",
+      "options": {
+        "A": "1 sat for 4 proofs, and 2 sats for 5 proofs.",
+        "B": "1 sat for 4 proofs, and still 1 sat for 5 proofs because fees round down.",
+        "C": "4 sats for 4 proofs, and 5 sats for 5 proofs because each proof rounds up individually.",
+        "D": "0 sats for 4 proofs, and 1 sat for 5 proofs because fees only apply strictly above 1000 ppk."
+      },
+      "correct": "A",
+      "onWrong": {
+        "B": "NUT-02 uses integer ceiling division (sum_ppk + 999) // 1000, not floor division: 1250 ppk becomes (1250 + 999) // 1000 = 2 sats.",
+        "C": "You sum all input_fee_ppk values first and round up once — rounding each proof individually would overcharge.",
+        "D": "Even 1 ppk rounds up to 1 sat under ceiling division; 4 × 250 = 1000 ppk gives (1000 + 999) // 1000 = 1 sat."
+      },
+      "onWrongPair": {
+        "B,C": "Fees round up (not B), but only once after summing all proofs (not C). Compute (sum_ppk + 999) // 1000 for 1000 ppk and 1250 ppk.",
+        "B,D": "Neither floor division (B) nor >1000 threshold (D) is right — apply (sum_ppk + 999) // 1000 to 1000 and 1250.",
+        "C,D": "Sum first then ceiling-divide once: (4*250 + 999) // 1000 and (5*250 + 999) // 1000."
+      },
+      "onCorrectByHistory": {
+        "": "Exactly right — (1000 + 999) // 1000 = 1 sat for 4 proofs, and crossing into 1250 ppk jumps to (1250 + 999) // 1000 = 2 sats (the coin-selection threshold trap).",
+        "B": "Right! Because NUT-02 uses integer ceiling division (sum + 999) // 1000, crossing from 1000 ppk to 1250 ppk bumps the fee from 1 sat to 2 sats.",
+        "C": "Right! Summing first gives 1000 ppk (1 sat) for 4 proofs and 1250 ppk (2 sats) for 5 proofs.",
+        "D": "Right! Under (sum + 999) // 1000, 1000 ppk is 1 sat and 1250 ppk jumps to 2 sats.",
+        "B,C": "Spot on — sum first and ceiling-divide once: 1 sat for 4 proofs, 2 sats for 5 proofs.",
+        "B,D": "Spot on — integer ceiling division gives 1 sat at 1000 ppk and 2 sats at 1250 ppk.",
+        "C,D": "Spot on — (1000 + 999) // 1000 = 1 sat and (1250 + 999) // 1000 = 2 sats.",
+        "B,C,D": "Quick reset: NUT-02 computes fees = (sum(input_fee_ppk) + 999) // 1000 once across all inputs, so 4 × 250 = 1000 ppk costs 1 sat and 5 × 250 = 1250 ppk costs 2 sats."
+      }
+    },
+    {
+      "id": "ch05-q3",
+      "prompt": "A Mint operator rotates keyset K-old by setting active = false while a wallet's NUT-08 melt request referencing K-old for change outputs has already been accepted (inputs marked PENDING). Under NUT-02, what must the Mint do when the melt settles with positive change?",
+      "options": {
+        "A": "Reject the in-flight change outputs with error 12002 because K-old is now inactive.",
+        "B": "Still sign the accepted request's change outputs with K-old, while refusing any new output requests targeting K-old.",
+        "C": "Immediately purge K-old's spent-proof table so holders can no longer redeem K-old proofs.",
+        "D": "Re-sign the outputs silently using K-new's private keys without changing the BlindedMessage keyset ID."
+      },
+      "correct": "B",
+      "onWrong": {
+        "A": "Rejecting already-accepted requests during a rotation would burn users' melt change — NUT-02 binds acceptance to whether K-old was active when accepted.",
+        "C": "Deactivating a keyset (active: false) never freezes existing proofs; nullifiers may only be purged after an optional final_expiry timestamp passes.",
+        "D": "Signing with K-new's keys for a BlindedMessage carrying K-old's ID would produce invalid signatures that fail unblinding and verification."
+      },
+      "onWrongPair": {
+        "A,C": "Rotation must neither fail already-accepted requests (A) nor purge spent-proof records (C). How does NUT-02 separate in-flight vs. new output requests?",
+        "A,D": "The Mint cannot reject accepted outputs (A) and cannot silently swap keys (D) without breaking cryptography. Which rule honors the accepted request cleanly?",
+        "C,D": "Deactivation never purges nullifiers (C) and keys can't be silently substituted (D). What must the Mint do for an already-accepted request?"
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — NUT-02's acceptance-time binding rule requires signing already-accepted change outputs under K-old while rejecting new output requests targeting K-old (existing K-old proofs remain redeemable as inputs).",
+        "A": "Right! Once a request is accepted while K-old is active, NUT-02 requires the Mint to finish signing its change outputs with K-old even if rotation happens mid-flight.",
+        "C": "Right! Inactive keysets keep redeeming existing proofs (and finish signing already-accepted outputs); purging only happens after final_expiry.",
+        "D": "Right! Swapping keys silently would break signatures — the Mint finishes signing accepted change outputs with K-old and rejects new output requests on K-old.",
+        "A,C": "Exactly — K-old finishes signing already-accepted outputs and continues redeeming existing proofs, while refusing new output requests.",
+        "A,D": "Exactly — honoring K-old for accepted requests avoids burning melt change without breaking cryptographic verification.",
+        "C,D": "Exactly — K-old signs the accepted request, stays redeemable until optional final_expiry, and rejects new output requests.",
+        "A,C,D": "Quick reset: Under NUT-02, once a request is accepted while K-old is active, the Mint MUST still sign its change outputs with K-old even if K-old is deactivated before signing completes, while rejecting new output requests on K-old."
+      }
+    },
+    {
+      "id": "ch05-q4",
+      "prompt": "A wallet receives a compact token carrying a 16-character short keyset ID (s_id) that matches two different cached V2 keysets from the same Mint. What must the wallet do?",
+      "options": {
+        "A": "Pick the newer active keyset automatically and proceed with the swap.",
+        "B": "Send the 16-character short ID directly to GET /v1/keys/{id} and let the Mint disambiguate it.",
+        "C": "Fail parsing with an error because ambiguous short keyset IDs cannot be resolved safely.",
+        "D": "Try unblinding or verifying against both keysets in turn until one succeeds."
+      },
+      "correct": "C",
+      "onWrong": {
+        "A": "Guessing the active keyset could select the wrong denomination keys or fee rate — NUT-00 forbids guessing on ambiguous short IDs.",
+        "B": "Mints are unaware of s_id; all standard Mint HTTP endpoints require full keyset IDs.",
+        "D": "NUT-00 explicitly requires wallets to fail parsing with an error when an s_id matches more than one known full keyset ID."
+      },
+      "onWrongPair": {
+        "A,B": "Wallets must not guess the active keyset (A), and Mints don't accept s_id on HTTP routes (B). What does NUT-00 mandate on collision?",
+        "A,D": "Neither picking active (A) nor trial-and-error (D) is allowed by NUT-00 when an s_id is ambiguous.",
+        "B,D": "Mints don't speak s_id (B), and NUT-00 forbids trial-and-error resolution (D). What must the wallet do?"
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — NUT-00 mandates failing with an error whenever a short keyset ID matches more than one known full keyset ID.",
+        "A": "Right! Instead of guessing the active keyset, NUT-00 requires failing parsing when an s_id is ambiguous.",
+        "B": "Right! Mints only accept full keyset IDs on HTTP endpoints, and wallets must fail locally on ambiguous s_id prefixes.",
+        "D": "Right! Rather than guessing or probing both keysets, NUT-00 requires rejecting an ambiguous s_id with an error.",
+        "A,B": "Exactly — Mints don't resolve s_id and wallets must reject ambiguous short IDs with an error.",
+        "A,D": "Exactly — guessing isn't allowed; ambiguous s_id resolution must fail with an error.",
+        "B,D": "Exactly — Mints only speak full IDs, and wallets must fail parsing on an ambiguous s_id.",
+        "A,B,D": "Quick reset: Mints never accept short keyset IDs (s_id), and NUT-00 requires wallets to fail parsing with an error whenever an s_id matches more than one known full keyset ID."
+      }
+    }
+  ]
+}

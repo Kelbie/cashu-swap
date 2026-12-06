@@ -8,9 +8,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 OUT="../public/book"
-rm -rf "$OUT/chapters" "$OUT/images"
-mkdir -p "$OUT/chapters" "$OUT/images"
+rm -rf "$OUT/chapters" "$OUT/images" "$OUT/quizzes"
+mkdir -p "$OUT/chapters" "$OUT/images" "$OUT/quizzes"
 cp images/*.svg "$OUT/images/"
+cp quizzes/*.json "$OUT/quizzes/"
 
 nix shell nixpkgs#asciidoctor-with-extensions -c python3 - <<'PY'
 import json, pathlib, re, subprocess
@@ -130,6 +131,24 @@ for (cid, kind, num, fname), sec_html in zip(entries, sections):
         flags=re.S,
     )
 
+    # Strip static PDF-only "Review Questions" sect2 block when a structured quiz JSON exists;
+    # the web reader renders an inline interactive ChapterQuiz component instead.
+    has_quiz = (book_dir / "quizzes" / f"{cid}.json").exists()
+    if has_quiz:
+        rq = re.search(r'<div class="sect2">\s*<h3 id="_review_questions[^"]*">', chapter_html)
+        if rq:
+            depth = 0
+            end = len(chapter_html)
+            for tok in re.finditer(r"<div\b|</div>", chapter_html[rq.start():]):
+                if tok.group(0).startswith("<div"):
+                    depth += 1
+                else:
+                    depth -= 1
+                    if depth == 0:
+                        end = rq.start() + tok.end()
+                        break
+            chapter_html = chapter_html[:rq.start()] + chapter_html[end:]
+
     # Append this chapter's referenced footnotes
     used_fns = []
     seen_fns = set()
@@ -149,6 +168,7 @@ for (cid, kind, num, fname), sec_html in zip(entries, sections):
         "number": num,
         "title": title,
         "minutes": max(1, round(words / 220)),
+        "hasQuiz": has_quiz,
     })
 
 (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")

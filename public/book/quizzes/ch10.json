@@ -1,0 +1,130 @@
+{
+  "chapter": 10,
+  "title": "Chapter 10: Payment Requests, Subscriptions, and Multi-Mint Flows",
+  "questions": [
+    {
+      "id": "ch10-q1",
+      "prompt": "Carol's NUT-18 request asks for a = 500 sat with m = [Mint A], mp = true, and sm = [{mn: \"bolt11\", mf: 5}, {mn: \"onchain\", mf: 50}]. Alice pays from Mint B (supports both bolt11 and onchain, input_fee = 1). What minimum gross proof sum must Alice send?",
+      "options": {
+        "A": "500 sats, because mp = true waives both the Mint's input fee and all sm melt-out method fees whenever the payer uses another Mint.",
+        "B": "501 sats, because Mint B supports bolt11 so mf is always zero, leaving only the 1-sat swap input fee above the 500-sat net amount.",
+        "C": "506 sats, because unlisted Mint B owes the lowest supported method fee (5 sats for bolt11) plus the 1-sat input fee above 500 sats.",
+        "D": "551 sats, because an unlisted Mint must cover the highest listed method fee (50 sats for onchain) plus the 1-sat swap input fee."
+      },
+      "correct": "C",
+      "onWrong": {
+        "A": "mp = true allows paying from an unlisted Mint, but it never waives input fees or applicable method fees (only membership in m waives mf).",
+        "B": "Mint B is not in m, so mf is NOT waived; Alice owes the lowest mf among supported methods in sm (5 sats for bolt11), plus the 1-sat input fee.",
+        "D": "NUT-18 charges the LOWEST mf among the methods the payer's Mint supports (5 sats for bolt11, not 50 sats for onchain)."
+      },
+      "onWrongPair": {
+        "A,B": "Only membership in m waives mf; an unlisted Mint owes the lowest supported mf (5 sats) plus the 1-sat input fee: 500 + 5 + 1 = 506 sats.",
+        "A,D": "Unlisted Mints owe the LOWEST supported method fee (5 sats, not 0 and not 50) plus the 1-sat input fee: 506 sats.",
+        "B,D": "Since Mint B is unlisted and supports bolt11 (mf = 5) and onchain (mf = 50), it owes the lowest mf (5) plus 1-sat input fee = 506 sats."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — unlisted Mint B owes the lowest supported method fee (5 sats) plus the 1-sat input fee, so gross must be at least 506 sats.",
+        "A": "Right! mp = true allows unlisted Mints, which owe the lowest supported mf (5) plus the 1-sat input fee: 506 sats.",
+        "B": "Right! Membership in m waives mf, not bolt11 support; unlisted Mint B owes 5 + 1 = 6 sats above 500.",
+        "D": "Right! NUT-18 uses the lowest supported mf (5 sats for bolt11), giving 500 + 5 + 1 = 506 sats.",
+        "A,B": "Exactly — unlisted Mint B owes the lowest supported mf (5) plus the 1-sat input fee = 506 sats.",
+        "A,D": "Exactly — 500 net + 5 lowest supported mf + 1 input fee = 506 sats.",
+        "B,D": "Exactly — unlisted Mint B owes the lowest supported mf (5) plus 1-sat input fee = 506 sats.",
+        "A,B,D": "Quick reset: sum(proofs) - input_fee >= a + lowest_supported_mf -> 500 + 5 + 1 = 506 sats."
+      }
+    },
+    {
+      "id": "ch10-q2",
+      "prompt": "Why does NUT-26 (creqB) recommend uppercase Bech32m over TLV records, and how must a decoder handle unknown TLV tags?",
+      "options": {
+        "A": "Uppercase Bech32m enables compact QR alphanumeric mode with a 6-char checksum, and decoders must skip unknown TLV tags by their length.",
+        "B": "Uppercase Bech32m enables compact QR alphanumeric mode with a 6-char checksum, and decoders must reject unknown TLV tags for safety.",
+        "C": "Lowercase Bech32m is required for compact QR byte-mode parity with creqA, and decoders must skip unknown TLV tags by their length.",
+        "D": "Uppercase Bech32m replaces the 2-byte TLV lengths with self-delimiting varints, and decoders must strip unknown tags before re-hashing."
+      },
+      "correct": "A",
+      "onWrong": {
+        "B": "Uppercase Bech32m + 6-char checksum is right, but NUT-26 requires SKIPPING unknown TLV tags by their explicit 2-byte length for forward compatibility.",
+        "C": "QR alphanumeric mode requires ALL-UPPERCASE characters (not lowercase byte mode); skipping unknown TLV tags by length is right.",
+        "D": "NUT-26 uses fixed 2-byte big-endian lengths (not varints), and decoders simply skip unknown tags by length without re-hashing."
+      },
+      "onWrongPair": {
+        "B,C": "You have both halves across B and C: uppercase Bech32m unlocks QR alphanumeric mode + checksum, and unknown TLV tags must be skipped by length.",
+        "B,D": "NUT-26 uses fixed 2-byte big-endian TLV lengths in uppercase Bech32m and requires skipping unknown tags for forward compatibility.",
+        "C,D": "creqB uses uppercase Bech32m for compact QR alphanumeric mode + checksum, with fixed 2-byte lengths so decoders skip unknown tags."
+      },
+      "onCorrectByHistory": {
+        "": "Nailed it — uppercase Bech32m unlocks compact QR alphanumeric mode + 6-char checksum, and explicit 2-byte TLV lengths let decoders skip unknown tags.",
+        "B": "Right! Unknown tags must be skipped (only duplicate singular tags are rejected by decoder policy).",
+        "C": "Right! QR alphanumeric mode specifically requires uppercase characters, and unknown TLV tags are skipped by length.",
+        "D": "Right! creqB uses fixed 2-byte big-endian lengths inside uppercase Bech32m and skips unknown tags.",
+        "B,C": "Exactly — A combines both halves: uppercase QR alphanumeric mode + checksum, and skipping unknown TLV tags.",
+        "B,D": "Exactly — uppercase Bech32m + checksum, and forward-compatible unknown-tag skipping.",
+        "C,D": "Exactly — uppercase Bech32m unlocks QR alphanumeric mode + checksum, and unknown TLV tags are skipped.",
+        "B,C,D": "Quick reset: creqB uses uppercase Bech32m for compact QR alphanumeric mode + 6-char checksum, and skips unknown TLV tags using their 2-byte length."
+      }
+    },
+    {
+      "id": "ch10-q3",
+      "prompt": "In NUT-17 WebSocket subscriptions and NUT-19 cached responses, which pair of rules is accurate for reliable wallet recovery?",
+      "options": {
+        "A": "NUT-17 notifications echo the original subscribe id for correlation, while NUT-19 caches HTTP 200 hits keyed by method, path, and body.",
+        "B": "NUT-17 skips initial state replay on subscribe to save bandwidth, while NUT-19 requires a unique Idempotency-Key header on every retry.",
+        "C": "NUT-17 pushes only SPENT transitions (never PENDING on swaps), while NUT-19 lets Mints skip authentication before returning cached hits.",
+        "D": "NUT-17 omits id on notifications and wallets keep an HTTP fallback on reconnect, while NUT-19 caches HTTP 200 hits keyed by method, path, and body."
+      },
+      "correct": "D",
+      "onWrong": {
+        "A": "NUT-17 notifications OMIT id (they route by params.subId, unlike the OK ack); the NUT-19 cache key description is right.",
+        "B": "NUT-17 requires replaying initial state immediately after OK, and NUT-19 needs no special header — it keys on the identical request.",
+        "C": "Swaps publish PENDING before SPENT in NUT-17, and Mints must verify authentication BEFORE checking the NUT-19 cache."
+      },
+      "onWrongPair": {
+        "A,B": "NUT-17 omits id on notifications and replays initial state (pairing with HTTP fallback), while NUT-19 caches HTTP 200 hits with no extra header.",
+        "A,C": "NUT-17 notifications omit id (routed by subId) and swaps emit PENDING before SPENT; NUT-19 caches HTTP 200 hits after auth verification.",
+        "B,C": "NUT-17 replays initial state and pairs with HTTP fallback, while NUT-19 caches only HTTP 200 hits keyed by method, path, and body."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — NUT-17 notifications omit id and pair with HTTP fallback on reconnect, and NUT-19 caches only HTTP 200 hits keyed by method, path, and body.",
+        "A": "Right! Notifications omit id (matching by subId instead), and NUT-19 caches HTTP 200 responses keyed by method, path, and body.",
+        "B": "Right! NUT-17 replays initial state after OK, and NUT-19 matches the identical request without an extra header.",
+        "C": "Right! Swaps emit PENDING before SPENT, auth must run before cache lookup, and NUT-19 caches only HTTP 200.",
+        "A,B": "Exactly — NUT-17 omits id + pairs with HTTP fallback, and NUT-19 caches HTTP 200 hits without a custom header.",
+        "A,C": "Exactly — NUT-17 omits id + pairs with HTTP fallback, and NUT-19 caches HTTP 200 hits after auth.",
+        "B,C": "Exactly — NUT-17 omits id + pairs with HTTP fallback, and NUT-19 caches HTTP 200 hits keyed by method, path, and body.",
+        "A,B,C": "Quick reset: NUT-17 notifications omit id and pair with HTTP fallback on reconnect; NUT-19 caches only HTTP 200 hits keyed by method, path, and body."
+      }
+    },
+    {
+      "id": "ch10-q4",
+      "prompt": "Carol wants to pay a 100,000-sat Lightning invoice using NUT-15 MPP across Mint A (60,000 sat shard) and Mint B (40,000 sat shard) with unit = \"sat\". What value must she pass in options.mpp.amount to Mint A, and how must the two melts be dispatched?",
+      "options": {
+        "A": "Pass 60000 (in satoshis because unit is \"sat\") and wait for Mint A's melt to reach PAID before sending Mint B's melt request.",
+        "B": "Pass 60000000 (always in millisatoshis) and fire both POST /v1/melt/bolt11 requests concurrently so the receiver settles all-or-nothing.",
+        "C": "Pass 60000000 (in millisatoshis) and wait for Mint A's melt to return a payment_preimage before dispatching Mint B's partial melt.",
+        "D": "Pass 100000000 (the full invoice in msat) to both Mints and let Mint A and Mint B coordinate the 60/40 split directly over /v1/ws."
+      },
+      "correct": "B",
+      "onWrong": {
+        "A": "Two traps: options.mpp.amount is ALWAYS in millisatoshis (60,000,000 msat), and waiting sequentially deadlocks because the receiver won't settle until both shards arrive.",
+        "C": "The msat unit is right, but waiting for Mint A's preimage before sending Mint B deadlocks — the Lightning receiver holds all HTLC shards until the full 100,000 sats arrive.",
+        "D": "Each Mint receives only its own partial msat share (60,000,000 and 40,000,000), and the Mints never talk to each other."
+      },
+      "onWrongPair": {
+        "A,C": "options.mpp.amount is always in millisatoshis (60,000,000), AND both melts must be fired concurrently so the receiver gets all shards together.",
+        "A,D": "Each Mint receives its own partial share in millisatoshis (60,000,000 for Mint A), fired concurrently without Mint-to-Mint communication.",
+        "C,D": "Mint A gets its partial share in msat (60,000,000), and both melts must be sent concurrently because neither settles until the full invoice is covered."
+      },
+      "onCorrectByHistory": {
+        "": "Nailed it — options.mpp.amount is always in millisatoshis (60,000,000) and both melts must be dispatched concurrently for all-or-nothing MPP settlement.",
+        "A": "Right! options.mpp.amount is always in msat (60,000,000), and both melts must run concurrently so the receiver can settle.",
+        "C": "Right! Waiting sequentially deadlocks MPP; both partial melts must be dispatched concurrently.",
+        "D": "Right! Mints never talk to each other; Carol's wallet sends each Mint its partial msat share concurrently.",
+        "A,C": "Exactly — 60,000,000 msat and concurrent dispatch of both partial melts.",
+        "A,D": "Exactly — 60,000,000 msat to Mint A and concurrent dispatch across both Mints.",
+        "C,D": "Exactly — each Mint gets its partial msat share (60,000,000) and both melts fire concurrently.",
+        "A,C,D": "Quick reset: NUT-15 options.mpp.amount is always in millisatoshis (60,000,000 for 60,000 sats), and all partial melts must be fired concurrently."
+      }
+    }
+  ]
+}

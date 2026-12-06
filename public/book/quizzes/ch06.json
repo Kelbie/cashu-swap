@@ -1,0 +1,130 @@
+{
+  "chapter": 6,
+  "title": "Chapter 6: Proofs, Tokens, Swaps, and Double-Spend Prevention",
+  "questions": [
+    {
+      "id": "ch06-q1",
+      "prompt": "In a NUT-00 Token V4 CBOR payload, how are the two \"d\" map keys distinguished, and how is each proof's secret \"s\" encoded?",
+      "options": {
+        "A": "Top-level \"d\" holds the optional memo text, proof-level \"d\" holds the optional DLEQ map, and proof \"s\" stays a UTF-8 text string.",
+        "B": "Top-level \"d\" holds the shared DLEQ map, proof-level \"d\" holds a per-proof memo string, and proof \"s\" is a 32-byte CBOR byte string.",
+        "C": "Top-level \"d\" holds the optional memo text, proof-level \"d\" holds the keyset ID bytes, and proof \"s\" is hex-decoded into raw bytes.",
+        "D": "Top-level \"d\" holds the currency unit string, proof-level \"d\" holds the optional DLEQ map, and proof \"s\" stays a UTF-8 text string."
+      },
+      "correct": "A",
+      "onWrong": {
+        "B": "The two \"d\" keys are swapped here, and proof \"s\" is always a UTF-8 text string in CBOR — never raw bytes.",
+        "C": "Keyset ID bytes live under group key \"i\" (proof-level \"d\" is optional DLEQ {e, s, r}), and proof \"s\" stays a UTF-8 text string.",
+        "D": "Currency unit lives under top-level \"u\"; top-level \"d\" is the optional memo text."
+      },
+      "onWrongPair": {
+        "B,C": "Proof \"s\" is never raw bytes in Token V4 (it stays UTF-8 text), and the two \"d\" keys mean memo at top level and DLEQ inside each proof.",
+        "B,D": "Check both \"d\" keys: top-level \"d\" is memo text (unit is \"u\"), proof-level \"d\" is DLEQ, and \"s\" is UTF-8 text.",
+        "C,D": "Keyset ID is \"i\" and unit is \"u\" — top-level \"d\" is memo text, proof-level \"d\" is DLEQ, and \"s\" stays UTF-8 text."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — top-level \"d\" is the optional memo text, proof-level \"d\" is the optional DLEQ map {e, s, r} (raw bytes), and proof \"s\" stays a UTF-8 text string.",
+        "B": "Right! Top-level \"d\" is memo text, proof-level \"d\" is DLEQ, and \"s\" stays a UTF-8 text string (not raw bytes).",
+        "C": "Right! Group key \"i\" holds keyset ID bytes, proof-level \"d\" is DLEQ, and \"s\" stays a UTF-8 text string.",
+        "D": "Right! Top-level \"u\" is unit, top-level \"d\" is memo, proof-level \"d\" is DLEQ, and \"s\" is UTF-8 text.",
+        "B,C": "Exactly — top-level \"d\" is memo text, proof-level \"d\" is DLEQ, and \"s\" is UTF-8 text.",
+        "B,D": "Exactly — top-level \"d\" is memo text, proof-level \"d\" is DLEQ, and \"s\" is UTF-8 text.",
+        "C,D": "Exactly — top-level \"d\" is memo text, proof-level \"d\" is DLEQ, and \"s\" is UTF-8 text.",
+        "B,C,D": "Quick reset: In Token V4 CBOR, top-level \"d\" is the optional memo text string, proof-level \"d\" is the optional DLEQ map {e, s, r}, and proof \"s\" is always encoded as a UTF-8 text string."
+      }
+    },
+    {
+      "id": "ch06-q2",
+      "prompt": "Why does a Mint reject a POST /v1/swap request if one of its outputs reuses a blinded point B_ that the Mint previously signed (error code 11003), even when the input proofs cover the full amount and fee?",
+      "options": {
+        "A": "Because re-signing the same B_ under a different denomination would leak the Mint's private key k via DLEQ nonce reuse.",
+        "B": "Because NUT-09 restore maps each blinded point B_ to one stored blind signature C_, so each B_ must be signed at most once.",
+        "C": "Because NUT-03 requires every swap output to use a distinct denomination amount so the Mint can detect duplicate change.",
+        "D": "Because B_ is stored in the proofs table as the spent-coin nullifier instead of Y = hash_to_curve(secret)."
+      },
+      "correct": "B",
+      "onWrong": {
+        "A": "Deterministic DLEQ derives nonces per (k, A, B_, C_) so different keys don't reuse nonces; the restriction exists so NUT-09 restore keeps a 1-to-1 B_ -> C_ mapping.",
+        "C": "Outputs can repeat denominations (like two 8-sat outputs); what must be unique is each blinded point B_.",
+        "D": "Spent inputs are tracked by Y = hash_to_curve(secret) in the proofs table; blinded outputs B_ are tracked separately for uniqueness and NUT-09 restore."
+      },
+      "onWrongPair": {
+        "A,C": "It isn't about DLEQ key leakage across denominations (A) or repeating amounts (C). Think about how NUT-09 restore looks up previously signed outputs.",
+        "A,D": "It isn't DLEQ key leakage (A) and B_ is not the input nullifier Y (D). What Mint feature keys stored blind signatures by B_?",
+        "C,D": "Denominations repeat freely (C) and Y (not B_) is the spent-input nullifier (D). Look at NUT-09 restore."
+      },
+      "onCorrectByHistory": {
+        "": "Exactly right — NUT-09 restore indexes stored blind signatures by B_, so claiming each B_ once prevents conflicting signatures and enables deterministic wallet recovery.",
+        "A": "Right! Rejecting reused B_ with 11003 keeps the NUT-09 B_ -> C_ restore mapping one-to-one.",
+        "C": "Right! Denominations repeat all the time, whereas each blinded point B_ is claimed once so NUT-09 restore stays unambiguous.",
+        "D": "Right! Y is the spent-input nullifier, while B_ is tracked uniquely to support NUT-09 restore.",
+        "A,C": "Spot on — claiming each B_ once keeps the NUT-09 restore mapping unique.",
+        "A,D": "Spot on — Y tracks spent inputs, while unique B_ claims back NUT-09 restore.",
+        "C,D": "Spot on — each B_ is signed at most once so NUT-09 restore maps B_ -> C_ cleanly.",
+        "A,C,D": "Quick reset: Spent inputs are indexed by Y, while blinded outputs B_ are claimed at most once (error 11003 on reuse) because NUT-09 restore maps each B_ to a single stored blind signature C_."
+      }
+    },
+    {
+      "id": "ch06-q3",
+      "prompt": "Alice hands Carol an offline cashuB token. Carol calls POST /v1/checkstate and receives state \"UNSPENT\" for every proof's Y. Why is Carol still NOT settled?",
+      "options": {
+        "A": "Checkstate is read-only: UNSPENT neither verifies signature C nor reserves Y against Alice racing to spend the proofs first.",
+        "B": "Checkstate verifies signature C but only reserves each proof as PENDING for 60 seconds before releasing it back to Alice.",
+        "C": "Checkstate validates the token's keyset ID and fee balance, but skips checking proofs belonging to inactive keysets.",
+        "D": "Checkstate confirms the Mint issued each Y point, but only marks the coins settled once Carol broadcasts them over Nostr."
+      },
+      "correct": "A",
+      "onWrong": {
+        "B": "POST /v1/checkstate never verifies C and never reserves proofs as PENDING — it is strictly a read-only lookup of Y.",
+        "C": "Checkstate queries the proof table across active and inactive keysets alike, and it never sees C, keyset IDs, or fees.",
+        "D": "Because blind signing hid Y at issuance, the Mint cannot even tell if an UNSPENT Y was ever issued; settlement requires POST /v1/swap."
+      },
+      "onWrongPair": {
+        "B,C": "Checkstate never verifies C or locks proofs (not B) and covers inactive keysets too (not C). What does UNSPENT actually mean?",
+        "B,D": "Checkstate neither locks proofs (B) nor knows whether Y was ever issued (D). Why can Carol still lose the coins?",
+        "C,D": "Checkstate doesn't inspect keyset IDs (C) and can't tell an issued Y from a random unseen Y (D)."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — UNSPENT only means the Mint has no pending/spent row for Y (even a random unseen Y returns UNSPENT), and it does not reserve the coin. Only POST /v1/swap settles the transfer.",
+        "B": "Right! Checkstate is purely read-only, so it neither validates C nor reserves Y against Alice racing to spend first.",
+        "C": "Right! Checkstate queries Y points directly, and UNSPENT neither verifies C nor prevents a concurrent double-spend by Alice.",
+        "D": "Right! Because issuance is blind, the Mint returns UNSPENT for any unseen Y — Carol must swap to settle.",
+        "B,C": "Exactly — checkstate is read-only and never verifies C or reserves Y; only a swap settles the coins.",
+        "B,D": "Exactly — checkstate neither locks proofs nor confirms issuance; Alice can still race Carol until Carol swaps.",
+        "C,D": "Exactly — UNSPENT neither validates C nor reserves the proof; settlement requires POST /v1/swap.",
+        "B,C,D": "Quick reset: POST /v1/checkstate is read-only and returns UNSPENT for any unseen Y; it neither verifies signature C nor stops Alice from racing to spend the proofs first. Carol is settled only after POST /v1/swap succeeds."
+      }
+    },
+    {
+      "id": "ch06-q4",
+      "prompt": "In a two-transaction swap saga (TX1 reserve -> blind sign -> TX2 finalize), why does the Mint release its database write lock during blind signing instead of holding one lock across the entire swap?",
+      "options": {
+        "A": "Holding a write lock during signing is forbidden in SQLite WAL mode because concurrent readers cannot verify keysets.",
+        "B": "PENDING rows from TX1 block concurrent spends of those Ys while letting unrelated swaps avoid stalling on signing or I/O.",
+        "C": "Releasing the lock allows two concurrent swaps spending the same proof to merge their outputs into a single signature batch.",
+        "D": "Releasing the lock guarantees that any dropped HTTP response after TX2 automatically rolls back the spent proofs to UNSPENT."
+      },
+      "correct": "B",
+      "onWrong": {
+        "A": "SQLite WAL allows concurrent readers during write transactions — the split is to keep write locks short so slow signing or Lightning I/O doesn't stall unrelated writers.",
+        "C": "The exact opposite! TX1 marks the input Ys PENDING specifically so a competing swap on the same Y cannot succeed (hitting 11002, waiting for 11001, or timing out).",
+        "D": "Once TX2 commits SPENT, the swap is finalized (not rolled back); dropped responses after TX2 are recovered via NUT-09 restore."
+      },
+      "onWrongPair": {
+        "A,C": "WAL doesn't forbid write locks during signing (A), and competing swaps on the same Y are blocked (not C). Why split into TX1 + lock-free work + TX2?",
+        "A,D": "Neither WAL reader rules (A) nor post-TX2 rollback (D) explain the split — think about write-lock contention while keeping double-spend safety.",
+        "C,D": "PENDING blocks double-spends (not C), and TX2 is final rather than rolled back on dropped HTTP (not D)."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — TX1's PENDING rows block competing spends of those Ys (hitting 11002, waiting to hit 11001, or timing out) while keeping database write locks off the signing and external I/O path.",
+        "A": "Right! Splitting into TX1 + lock-free signing + TX2 keeps write locks short while PENDING blocks competing spends of the same Ys.",
+        "C": "Right! PENDING prevents concurrent double-spends while letting unrelated swaps avoid lock contention during signing.",
+        "D": "Right! TX2 is final (dropped responses use NUT-09 restore); the two-TX split exists to keep write locks short without sacrificing double-spend safety.",
+        "A,C": "Exactly — PENDING blocks competing spends of the same Y while keeping DB write locks short for throughput.",
+        "A,D": "Exactly — short write locks around PENDING/SPENT transitions protect safety without stalling unrelated traffic.",
+        "C,D": "Exactly — TX1's PENDING rows stop double-spends while keeping DB locks off the signing and I/O critical path.",
+        "A,C,D": "Quick reset: Splitting a swap into TX1 (mark Ys PENDING), lock-free signing, and TX2 (mark Ys SPENT) blocks concurrent double-spends without holding a database write lock across signing or slow external I/O."
+      }
+    }
+  ]
+}

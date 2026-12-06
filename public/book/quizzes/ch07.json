@@ -1,0 +1,130 @@
+{
+  "chapter": 7,
+  "title": "Chapter 7: Minting and Melting: Lightning and Quotes",
+  "questions": [
+    {
+      "id": "ch07-q1",
+      "prompt": "Why do current NUT-04 and NUT-23 replace the mint quote \"state\" enum with amount_paid, amount_issued, and strictly monotonic updated_at?",
+      "options": {
+        "A": "Because Lightning nodes no longer return payment hashes for BOLT11 invoices, so mints cannot tell whether an invoice is UNPAID or PAID without tracking integer amounts.",
+        "B": "Because reusable quotes like BOLT12 can be paid and minted repeatedly, so wallets track amount_paid minus amount_issued and ignore lower updated_at polls.",
+        "C": "Because NUT-20 Schnorr signatures hash the integer state enum directly, and replacing the string field with integers shrinks the framed BIP-340 message by 12 bytes.",
+        "D": "Because HTTP caches rewrite string status fields on GET responses, whereas integer timestamps and amounts bypass browser CORS preflight checks automatically."
+      },
+      "correct": "B",
+      "onWrong": {
+        "A": "Lightning nodes still report payment settlement; the problem with UNPAID -> PAID -> ISSUED is that a single reusable quote can be paid and minted multiple times.",
+        "C": "NUT-20 signs the quote ID and each output's (amount, B_), not the quote state.",
+        "D": "CORS preflight was why NUT-05 replaced the Prefer HTTP header with prefer_async in the JSON body, not why mint quote accounting replaced state."
+      },
+      "onWrongPair": {
+        "A,C": "Neither Lightning payment hashes nor NUT-20 signing drove this change — reusable BOLT12 offers need cumulative amount_paid/amount_issued accounting and monotonic updated_at.",
+        "A,D": "This change is about multi-payment quote accounting (amount_paid - amount_issued) and ordering stale polls via monotonic updated_at, not payment hashes or CORS.",
+        "C,D": "NUT-20 signs (quote, outputs) and CORS affected Prefer: respond-async; mint quote accounting replaced state to support reusable offers and monotonic state ordering."
+      },
+      "onCorrectByHistory": {
+        "": "Exactly right — reusable quotes like BOLT12 can be paid and minted repeatedly, so mintable balance is amount_paid - amount_issued and monotonic updated_at lets wallets discard stale polls.",
+        "A": "Spot on! Single-use UNPAID/PAID/ISSUED breaks on reusable quotes; amount_paid, amount_issued, and monotonic updated_at handle both single-use and multi-payment quotes.",
+        "C": "Right! NUT-20 signs (quote, outputs), while amount_paid/amount_issued/updated_at solve reusable-quote accounting and stale-read ordering.",
+        "D": "Right! Reusable quotes need cumulative amount_paid and amount_issued plus strictly monotonic updated_at so wallets ignore out-of-order reads.",
+        "A,C": "That's it — reusable quotes like BOLT12 require cumulative amount_paid/amount_issued accounting and strictly monotonic updated_at.",
+        "A,D": "That's it — amount_paid minus amount_issued tracks remaining mintable balance across repeated payments, and monotonic updated_at filters stale reads.",
+        "C,D": "That's it — reusable quotes need amount_paid/amount_issued accounting and strictly monotonic updated_at.",
+        "A,C,D": "Quick reset: Reusable quotes (like BOLT12) can receive multiple payments and partial mints, so NUT-04/23 track amount_paid, amount_issued, and strictly monotonic updated_at."
+      }
+    },
+    {
+      "id": "ch07-q2",
+      "prompt": "What does a NUT-20 BIP-340 Schnorr signature on POST /v1/mint/{method} cryptographically bind, and what error code does a Mint return on a tampered output point B_?",
+      "options": {
+        "A": "It binds only the quote ID and the BOLT11 invoice string, so swapping B_ succeeds as long as the total output amount still matches amount_paid.",
+        "B": "It binds the wallet's BIP-39 mnemonic and the active keyset ID, rejecting tampered outputs with error 12002 so the wallet must rotate to a new keyset.",
+        "C": "It binds the Lightning payment_preimage and the quote expiry timestamp, rejecting tampered outputs with error 20007 once the invoice deadline passes.",
+        "D": "It binds Cashu_MintQuoteSig_v1, the framed quote ID, and each output's framed amount and raw 33-byte B_, rejecting tampering with error 20008."
+      },
+      "correct": "D",
+      "onWrong": {
+        "A": "Binding only the quote ID would let an attacker intercept the request and substitute their own blinded points B_ to steal the ecash.",
+        "B": "A wallet never puts its BIP-39 mnemonic in a signature transcript, and 12002 is an inactive-keyset error — NUT-20 signature failures return 20008.",
+        "C": "The payment preimage is for melting (NUT-05), not mint quote locking, and 20007 is an expired unpaid quote — NUT-20 signature failures return 20008."
+      },
+      "onWrongPair": {
+        "A,B": "NUT-20 must bind every output's (amount, B_) to prevent output substitution, and invalid/missing signatures return error 20008.",
+        "A,C": "NUT-20 binds the quote ID plus every output's framed (amount, B_), not the invoice or preimage, and rejects tampering with 20008.",
+        "B,C": "Errors 12002 and 20007 are for inactive keysets and expired quotes; NUT-20 frames the quote ID and every output's (amount, B_) and rejects tampering with 20008."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — framing the quote ID plus every output's minimal big-endian amount and raw 33-byte B_ under Cashu_MintQuoteSig_v1 prevents output substitution, and tampering fails with 20008.",
+        "A": "Right! Binding every output's (amount, B_) stops an attacker from swapping in their own blinded points, returning 20008 on any mismatch.",
+        "B": "Right! NUT-20 hashes the framed quote ID and each output's (amount, B_) and rejects invalid or tampered signatures with 20008.",
+        "C": "Right! NUT-20 signs SHA-256 of the framed quote ID and output (amount, B_) list, returning 20008 when verification fails.",
+        "A,B": "Exactly — NUT-20 binds the domain tag, quote ID, and every output's (amount, B_) so tampering returns 20008.",
+        "A,C": "Exactly — NUT-20 binds the domain tag, quote ID, and every output's (amount, B_) and rejects tampering with 20008.",
+        "B,C": "Exactly — NUT-20 frames the quote ID and every output's (amount, B_) under Cashu_MintQuoteSig_v1 and returns 20008 on failure.",
+        "A,B,C": "Quick reset: NUT-20 signs SHA-256 of Cashu_MintQuoteSig_v1 || frame(quote) || frame(minimal_be(amount_i)) || frame(raw(B_i)), and rejects tampering with error 20008."
+      }
+    },
+    {
+      "id": "ch07-q3",
+      "prompt": "A melt quote has amount = 100 and fee_reserve = 2. Alice submits a 128-sat proof (input_fee = 0) with sufficient blanks on a keyset supporting all power-of-two denominations, and Lightning settles for a 1-sat fee. How much NUT-08 change does the Mint return, and why would sizing blanks from fee_reserve alone fail?",
+      "options": {
+        "A": "27 sats (1, 2, 8, and 16) because change = 128 - 101 - 0, whereas fee_reserve = 2 yields only 1 blank slot instead of the 4 slots needed.",
+        "B": "1 sat (1) because NUT-08 refunds only unused fee_reserve (2 - 1) and forfeits any proof overpayment above amount + fee_reserve.",
+        "C": "28 sats (4, 8, and 16) because the 1-sat routing fee is absorbed by the Mint whenever the actual Lightning fee stays below fee_reserve.",
+        "D": "2 sats (2) because NUT-08 caps returned change at fee_reserve even when the wallet attaches extra blank outputs for overpayment."
+      },
+      "correct": "A",
+      "onWrong": {
+        "B": "NUT-08 returns total overpayment (sum(inputs) - actual_paid - input_fee), not just fee_reserve - actual_fee.",
+        "C": "The actual Lightning routing fee (1 sat) is always deducted: change = 128 - (100 + 1) - 0 = 27 sats.",
+        "D": "NUT-08 does not cap change at fee_reserve — it refunds sum(inputs) - actual_paid - input_fee as long as the wallet supplied enough blank outputs."
+      },
+      "onWrongPair": {
+        "B,C": "Use the exact formula: change = sum(inputs) - actual_paid - input_fee = 128 - 101 - 0 = 27 sats (1, 2, 8, and 16).",
+        "B,D": "NUT-08 refunds full overpayment above actual_paid + input_fee (27 sats), which needs 4 blanks — far more than the 1 blank produced by fee_reserve = 2.",
+        "C,D": "Subtract actual_paid (101) from 128 to get 27 sats (1, 2, 8, and 16), with no cap at fee_reserve."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — change = 128 - 101 = 27 sats (1, 2, 8, and 16), requiring 4 blank slots, whereas fee_reserve = 2 would allocate only 1 slot.",
+        "B": "Right! NUT-08 refunds full overpayment (27 sats = 1, 2, 8, and 16), which is why sizing blanks from full overage (28 -> 5 slots) beats fee_reserve = 2 (1 slot).",
+        "C": "Right! Subtracting actual_paid (101) leaves 27 sats (1, 2, 8, and 16), needing 4 blanks where fee_reserve = 2 only gives 1.",
+        "D": "Right! NUT-08 has no fee_reserve cap on change, so 128 - 101 = 27 sats (1, 2, 8, and 16) is returned in full when blanks are sized from full overage.",
+        "B,C": "Exactly — change = 128 - 101 = 27 sats (1, 2, 8, and 16), needing 4 blanks instead of the 1 slot from fee_reserve = 2.",
+        "B,D": "Exactly — NUT-08 refunds total overpayment (27 sats = 1, 2, 8, and 16), so sizing from full overage avoids running short.",
+        "C,D": "Exactly — 128 - 101 = 27 sats (1, 2, 8, and 16), requiring 4 blank slots rather than 1.",
+        "B,C,D": "Quick reset: change = sum(inputs) - actual_paid - input_fee = 128 - 101 - 0 = 27 sats (1, 2, 8, and 16); sizing from fee_reserve = 2 only gives 1 blank slot."
+      }
+    },
+    {
+      "id": "ch07-q4",
+      "prompt": "When a Mint honors prefer_async: true on POST /v1/melt/bolt11, what must the Wallet persist before sending the request and the Mint persist before returning HTTP 200?",
+      "options": {
+        "A": "The Mint may return HTTP 200 immediately and lock the inputs later in a background worker, while the Wallet deletes its blank-output secrets right after dispatch.",
+        "B": "The Mint must mark the inputs SPENT before attempting the Lightning payment, while the Wallet discards the melt quote ID and polls POST /v1/checkstate instead.",
+        "C": "The Wallet persists the quote ID, inputs, and blank-output secrets before sending, and the Mint commits PENDING for quote and inputs before HTTP 200.",
+        "D": "The Mint must cancel the melt if the Lightning HTLC takes longer than 5 seconds, while the Wallet retries POST /v1/melt/bolt11 with fresh proofs automatically."
+      },
+      "correct": "C",
+      "onWrong": {
+        "A": "Returning 200 before committing PENDING lets a polling wallet read a stale UNPAID state, and deleting blank-output secrets forfeits all NUT-08 change.",
+        "B": "Inputs must be PENDING (not SPENT) while the Lightning payment is in flight so a confirmed failure can release them, and the wallet needs the quote ID to collect change.",
+        "D": "A timed-out or in-flight HTLC must stay PENDING until reconciliation — retrying with fresh proofs risks paying the invoice twice."
+      },
+      "onWrongPair": {
+        "A,B": "Before returning HTTP 200, the Mint must commit PENDING (not SPENT, and not deferred) for quote + inputs, and the Wallet must keep its inputs and blank-output secrets.",
+        "A,D": "Never defer PENDING past HTTP 200 and never retry a pending melt with fresh proofs; commit PENDING first and persist inputs + blank-output secrets before sending.",
+        "B,D": "In-flight melts keep quote and inputs PENDING (never SPENT early, never auto-retried on timeout) while the Wallet retains its inputs and blank-output secrets."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — committing PENDING before HTTP 200 prevents stale UNPAID reads, and persisting quote ID, inputs, and blank-output secrets guarantees safe recovery and NUT-08 change unblinding.",
+        "A": "Right! Committing PENDING before HTTP 200 prevents race conditions, and keeping inputs + blank-output secrets ensures safe recovery and change unblinding.",
+        "B": "Right! Inputs stay PENDING (not SPENT) while the payment is in flight, and the wallet retains its quote ID, inputs, and blank-output secrets.",
+        "D": "Right! In-flight melts stay PENDING until confirmed, and persisting quote ID, inputs, and blank-output secrets lets the wallet recover safely after polling.",
+        "A,B": "Exactly — the Wallet persists quote ID, inputs, and blank-output secrets before sending, and the Mint commits PENDING for quote + inputs before HTTP 200.",
+        "A,D": "Exactly — commit PENDING before HTTP 200 and persist quote ID, inputs, and blank-output secrets before sending.",
+        "B,D": "Exactly — quote and inputs stay PENDING before HTTP 200, and the Wallet persists quote ID, inputs, and blank-output secrets before sending.",
+        "A,B,D": "Quick reset: On prefer_async: true, the Wallet persists quote ID, inputs, and blank-output secrets before sending, and the Mint commits PENDING for quote + inputs before returning HTTP 200."
+      }
+    }
+  ]
+}

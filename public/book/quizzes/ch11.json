@@ -1,0 +1,130 @@
+{
+  "chapter": 11,
+  "title": "Chapter 11: Authentication, Signatories, and Production Mint Operations",
+  "questions": [
+    {
+      "id": "ch11-q1",
+      "prompt": "Why does NUT-22 mandate NUT-12 DLEQ proofs when minting Blind Authentication Tokens (BATs), yet require wallets to strip dleq before sending a Blind-auth header?",
+      "options": {
+        "A": "DLEQ encrypts the CAT inside the BAT during minting, and stripping dleq keeps the HTTP header length safely below 1,024 bytes.",
+        "B": "DLEQ proves the Mint signed with its published key at issuance, while stripping dleq stops linking redemption back via e, s, and r.",
+        "C": "DLEQ lets the Mint verify BATs without holding private key k, while stripping dleq stops an HTTP proxy from replaying the BAT elsewhere.",
+        "D": "DLEQ proves the user's OIDC access token has not expired, while stripping dleq avoids base64url failures on nested JSON objects."
+      },
+      "correct": "B",
+      "onWrong": {
+        "A": "DLEQ never encrypts anything (it proves equal discrete logarithms), and stripping dleq is a privacy requirement — not a header-size trick.",
+        "C": "On secp256k1, the Mint still uses private key k to verify C == k*Y; stripping dleq prevents linking the redeemed BAT back to the issuance log.",
+        "D": "OIDC JWTs are verified against the provider's JWKS, and base64url encodes nested JSON fine — dleq is stripped solely to prevent issuance-to-redemption linking."
+      },
+      "onWrongPair": {
+        "A,C": "DLEQ proves the Mint used its published key at issuance, and stripping dleq prevents linking redemption back to issuance via e, s, r.",
+        "A,D": "Neither encryption nor JSON limits apply: DLEQ verifies the published signing key at issuance, and stripping dleq prevents linking the BAT to login.",
+        "C,D": "secp256k1 still needs private k on the Mint; DLEQ verifies the published signing key at issuance, and stripping dleq stops linking via e, s, r."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — DLEQ proves the Mint signed with its published key at issuance, and stripping dleq stops matching e, s, r back to the login session.",
+        "A": "Right! DLEQ verifies the published signing key at issuance, and stripping dleq is strictly about preventing issuance-to-redemption linking.",
+        "C": "Right! DLEQ verifies the published signing key at issuance, and stripping dleq stops the Mint from linking the redeemed BAT via e, s, r.",
+        "D": "Right! DLEQ proves the Mint signed with the published auth key, and stripping dleq keeps redemption unlinkable from the CAT login.",
+        "A,C": "Exactly — DLEQ verifies the published key at issuance, and stripping dleq prevents linking via e, s, r.",
+        "A,D": "Exactly — DLEQ verifies the published key at issuance, and stripping dleq prevents linking redemption to issuance.",
+        "C,D": "Exactly — DLEQ proves the published auth key was used, and stripping dleq keeps redemption unlinkable.",
+        "A,C,D": "Quick reset: DLEQ proves the Mint signed with its published key at issuance, and stripping dleq stops linking redemption back via e, s, r."
+      }
+    },
+    {
+      "id": "ch11-q2",
+      "prompt": "Why do NUT-21 and NUT-22 forbid compiling Mint-supplied protected_endpoints path strings as regular expressions, and what wildcard syntax is permitted?",
+      "options": {
+        "A": "Regexes cannot match HTTP query strings reliably, so NUT-21 permits glob wildcards (* and ?) anywhere inside a path segment.",
+        "B": "Unbounded regexes risk backtracking, so NUT-21 permits only short anchored patterns under 64 characters without nested quantifiers.",
+        "C": "Regex matching is case-insensitive by default, so NUT-21 permits only a leading * wildcard for matching Mint subdomains.",
+        "D": "Untrusted regexes risk ReDoS CPU stalls in wallets, so only exact path matches or a single trailing * prefix are allowed."
+      },
+      "correct": "D",
+      "onWrong": {
+        "A": "Mid-path wildcards like /v1/*/mint and ? globs are forbidden — only exact match or a single trailing * prefix match is allowed.",
+        "B": "NUT-21 and NUT-22 forbid regexes altogether (even short anchored ones), allowing only exact match or a single trailing * prefix.",
+        "C": "Leading wildcards are forbidden; the restriction prevents ReDoS from untrusted Mint patterns, allowing only exact match or a trailing *."
+      },
+      "onWrongPair": {
+        "A,B": "Untrusted regexes risk ReDoS in wallets, so NUT-21/22 ban regexes outright and allow only exact matches or a single trailing * prefix.",
+        "A,C": "Neither mid-path globs nor leading wildcards are allowed — only exact match or a single trailing * prefix match, to prevent ReDoS.",
+        "B,C": "To prevent ReDoS from untrusted Mint strings, NUT-21/22 ban regexes completely and allow exact matches or a single trailing * prefix."
+      },
+      "onCorrectByHistory": {
+        "": "Nailed it — untrusted Mint patterns must never be compiled as regexes (ReDoS risk); only exact matches or a single trailing * prefix are allowed.",
+        "A": "Right! Preventing ReDoS is the reason, and * is only valid as the final character for prefix matching.",
+        "B": "Right! Even short anchored regexes are forbidden — only exact match or a single trailing * prefix is allowed.",
+        "C": "Right! Only exact matches or a single trailing * prefix are allowed, eliminating ReDoS risk.",
+        "A,B": "Exactly — exact match or a single trailing * prefix only, avoiding ReDoS from untrusted patterns.",
+        "A,C": "Exactly — no regexes (ReDoS risk) and * only as the final character for prefix matching.",
+        "B,C": "Exactly — exact match or a single trailing * prefix only, preventing ReDoS in wallets.",
+        "A,B,C": "Quick reset: NUT-21/22 ban regexes to prevent ReDoS from untrusted Mint patterns, permitting only exact matches or a single trailing * prefix."
+      }
+    },
+    {
+      "id": "ch11-q3",
+      "prompt": "In a remote mTLS Signatory deployment, why must verify_proofs live inside the Signatory boundary, and what threat does a remote Signatory NOT stop on its own?",
+      "options": {
+        "A": "Checking C == k*Y needs private key k on secp256k1, and a compromised Mint holding its mTLS cert can still call blind_sign online.",
+        "B": "Checking P2PK witnesses needs the Signatory's clock, and a remote Signatory cannot stop offline seed theft if the Mint DB leaks.",
+        "C": "Checking double-spends needs private key k, and a remote Signatory cannot produce NUT-12 DLEQ proofs across an mTLS gRPC channel.",
+        "D": "Checking OIDC JWT signatures needs private key k, and a remote Signatory cannot rotate keysets without restarting the HTTP Mint."
+      },
+      "correct": "A",
+      "onWrong": {
+        "B": "P2PK witnesses are checked on the HTTP Mint (not the Signatory), and stopping offline seed exfiltration IS what a remote Signatory prevents.",
+        "C": "Double-spend tracking lives in the HTTP Mint's database, and the Signatory produces DLEQ proofs over mTLS fine.",
+        "D": "OIDC JWTs are verified using the IdP's public JWKS (not private k), and rotate_keyset lives inside the Signatory."
+      },
+      "onWrongPair": {
+        "B,C": "On secp256k1, verifying C == k*Y needs private k inside the Signatory; remote mTLS stops seed theft, not live signing abuse via the Mint's cert.",
+        "B,D": "verify_proofs needs private k on secp256k1, and while remote mTLS prevents offline seed theft, a compromised Mint can still call blind_sign online.",
+        "C,D": "Double-spends and OIDC live on the Mint; verify_proofs needs private k, and a compromised Mint holding its mTLS cert can still request signatures."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — secp256k1 proof verification needs private k, and while mTLS stops offline seed theft, a compromised Mint can still call blind_sign online.",
+        "B": "Right! Remote mTLS prevents offline seed theft, but a compromised Mint with its client cert can still request signatures online.",
+        "C": "Right! verify_proofs needs private k (while double-spends stay in the Mint DB), and mTLS alone cannot stop live signing abuse.",
+        "D": "Right! verify_proofs needs private k, and operators pair mTLS with cert rotation, rate limits, and signing alerts.",
+        "B,C": "Exactly — verify_proofs needs private k, and a compromised Mint with its mTLS cert can still request signatures online.",
+        "B,D": "Exactly — private k is required for C == k*Y, and mTLS stops seed theft rather than live signing abuse.",
+        "C,D": "Exactly — secp256k1 verify_proofs needs k, and mTLS does not stop a compromised Mint from calling blind_sign online.",
+        "B,C,D": "Quick reset: secp256k1 verify_proofs needs private k inside the Signatory; remote mTLS stops seed exfiltration but not live signing abuse."
+      }
+    },
+    {
+      "id": "ch11-q4",
+      "prompt": "A Mint crashes during a BOLT11 melt after persisting PaymentAttempted. On restart, check_outgoing_payment returns Unknown. What must startup recovery do, and why?",
+      "options": {
+        "A": "Wait one lease interval and then compensate to UNSPENT, assuming an unconfirmed payment was never routed over Lightning.",
+        "B": "Mark the inputs SPENT and the quote PAID immediately, since persisting PaymentAttempted proves the Lightning payment succeeded.",
+        "C": "Fail closed and leave inputs PENDING, because refunding while an HTLC may settle risks paying the invoice and refunding ecash.",
+        "D": "Delete the MeltSaga row and trigger a NUT-09 restore, because PaymentAttempted means the Lightning pay RPC was never dispatched."
+      },
+      "correct": "C",
+      "onWrong": {
+        "A": "Waiting a lease interval does not prove the HTLC failed — compensating while status is Unknown risks paying the invoice AND refunding ecash.",
+        "B": "PaymentAttempted is written BEFORE calling pay() — it proves a payment MAY have been dispatched, NOT that it succeeded.",
+        "D": "SetupComplete means pay() was never called; PaymentAttempted is the write-ahead barrier persisted right before calling pay()."
+      },
+      "onWrongPair": {
+        "A,B": "PaymentAttempted means a payment may be in flight (neither proven paid nor proven failed), so Unknown must fail closed and keep inputs PENDING.",
+        "A,D": "Unlike SetupComplete, PaymentAttempted means pay() may have run; releasing proofs on Unknown risks paying the invoice and refunding ecash.",
+        "B,D": "PaymentAttempted is written right before pay(); when status is Unknown, recovery must fail closed and leave inputs PENDING."
+      },
+      "onCorrectByHistory": {
+        "": "Nailed it — failing closed on Unknown keeps inputs PENDING so an in-flight Lightning HTLC can never be double-refunded.",
+        "A": "Right! Releasing proofs on Unknown risks paying the Lightning invoice AND refunding the user's ecash.",
+        "B": "Right! PaymentAttempted only proves pay() may have been called, so Unknown must leave inputs PENDING.",
+        "D": "Right! SetupComplete is safe to compensate, whereas PaymentAttempted + Unknown must fail closed and stay PENDING.",
+        "A,B": "Exactly — fail closed and leave inputs PENDING until the backend confirms Paid or permanent failure.",
+        "A,D": "Exactly — PaymentAttempted + Unknown must fail closed so an in-flight HTLC is never double-refunded.",
+        "B,D": "Exactly — PaymentAttempted + Unknown requires failing closed (leaving inputs PENDING).",
+        "A,B,D": "Quick reset: Because PaymentAttempted is written right before pay(), an Unknown status on restart must fail closed and leave inputs PENDING."
+      }
+    }
+  ]
+}

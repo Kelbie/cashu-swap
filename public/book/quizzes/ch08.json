@@ -1,0 +1,130 @@
+{
+  "chapter": 8,
+  "title": "Chapter 8: Deterministic Wallets, Counters, and Recovery",
+  "questions": [
+    {
+      "id": "ch08-q1",
+      "prompt": "In NUT-13 V2 derivation for a 33-byte 01... keyset ID, how are secret and blinding factor r derived from the 64-byte BIP-39 seed?",
+      "options": {
+        "A": "Both use BIP-32 path m/129372'/0'/{id_int}'/{counter}'/{0|1} computed from the first 8 bytes of the 01... keyset ID modulo 2^31 - 1.",
+        "B": "Both use HMAC-SHA512 over the mnemonic string directly, and both digests are reduced modulo the secp256k1 order n before hex encoding.",
+        "C": "Both use HMAC-SHA256(seed, \"Cashu_KDF_HMAC_SHA256\" || keyset_id || u64be(counter) || type), with secret kept raw as hex and r reduced mod n.",
+        "D": "Secret uses SHA-256(seed || counter) while r is chosen randomly per output and stored inside the Mint's blinded_messages table for later restore."
+      },
+      "correct": "C",
+      "onWrong": {
+        "A": "BIP-32 with keyset_id_int mod (2^31 - 1) is the legacy V1 derivation for 00... keysets, not V2 (01...) keysets.",
+        "B": "V2 uses HMAC-SHA256 keyed by the 64-byte BIP-39 seed (not HMAC-SHA512 on the raw mnemonic), and secret is NOT reduced modulo n.",
+        "D": "r must be derived deterministically (and kept secret from the Mint!) so a fresh wallet can unblind C_ back into C during recovery."
+      },
+      "onWrongPair": {
+        "A,B": "V2 (01...) switched from BIP-32 to HMAC-SHA256 keyed by the 64-byte seed, keeping secret unreduced as hex and reducing only r modulo n.",
+        "A,D": "BIP-32 is V1 only, and the Mint never learns r; V2 derives both secret (0x00) and r (0x01) via HMAC-SHA256 over the full 33-byte keyset ID.",
+        "B,D": "V2 uses HMAC-SHA256 keyed by the 64-byte seed with type bytes 0x00 (unreduced hex secret) and 0x01 (r mod n)."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — V2 uses HMAC-SHA256 over the full 33-byte keyset ID and 64-bit counter, keeping secret unreduced as 64-char hex and reducing only r modulo n.",
+        "A": "Right! BIP-32 is V1 only; V2 (01...) uses HMAC-SHA256 with type bytes 0x00 (unreduced secret) and 0x01 (r mod n).",
+        "B": "Right! V2 uses HMAC-SHA256 keyed by the 64-byte seed, keeping secret unreduced as hex and reducing only r modulo n.",
+        "D": "Right! Both secret and r are deterministically derived via HMAC-SHA256 so the Mint never learns r.",
+        "A,B": "Exactly — V2 uses HMAC-SHA256 over the full 33-byte keyset ID, keeping secret raw as hex and reducing r modulo n.",
+        "A,D": "Exactly — V2 uses HMAC-SHA256 with 0x00 for secret and 0x01 for r mod n.",
+        "B,D": "Exactly — V2 uses HMAC-SHA256 keyed by the 64-byte seed, with secret unreduced and r reduced mod n.",
+        "A,B,D": "Quick reset: NUT-13 V2 computes HMAC-SHA256(seed, \"Cashu_KDF_HMAC_SHA256\" || keyset_id || u64be(counter) || type) with 0x00 for unreduced hex secret and 0x01 for r mod n."
+      }
+    },
+    {
+      "id": "ch08-q2",
+      "prompt": "Why must a wallet reserve its per-keyset counter on disk BEFORE sending a mint, swap, or melt request, and never roll it back after a network timeout?",
+      "options": {
+        "A": "If the Mint signed those B_ points before the drop, reusing the counter fails with 11003, while staying advanced lets /v1/restore recover them.",
+        "B": "Because NUT-09 /v1/restore requires every counter from 0 to N to be signed with zero gaps, so rolling back a counter would make the Mint reject future restore batches.",
+        "C": "Because rolling back a counter changes the BIP-39 PBKDF2 salt for that keyset, making previously unblinded proofs fail NUT-07 checkstate verification.",
+        "D": "Because the Mint tracks each wallet's current counter in SQLite and permanently freezes the keyset with error 12002 if a lower counter arrives."
+      },
+      "correct": "A",
+      "onWrong": {
+        "B": "Gaps are completely normal (from timeouts and unused NUT-08 blanks) — that is why the wallet applies a 3-empty-batch gap limit during recovery.",
+        "C": "The BIP-39 PBKDF2 salt depends only on the optional passphrase, never on per-keyset counters.",
+        "D": "The Mint has no per-wallet counter (it doesn't even know which wallet owns which B_); it only rejects duplicate B_ points with 11003 or 11004."
+      },
+      "onWrongPair": {
+        "B,C": "Gaps up to the wallet's gap limit are harmless and the BIP-39 salt never changes; reserving ahead prevents 11003 B_ collisions and preserves recovery after timeouts.",
+        "B,D": "Mints don't track per-wallet counters and gaps up to the gap limit are expected; the danger of rolling back is colliding with already-signed B_ points (11003).",
+        "C,D": "BIP-39 salt is fixed and Mints don't track wallet counters; keeping counters advanced prevents 11003 reuse errors and lets /v1/restore recover signed outputs."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — reserving ahead prevents 11003 collisions if the Mint signed the outputs before the timeout, and lets /v1/restore recover them cleanly.",
+        "B": "Right! Counter gaps within the wallet's gap limit are bridged during recovery, whereas rolling back risks 11003 collisions on already-signed B_ points.",
+        "C": "Right! Reserving ahead is about preventing 11003 duplicate-B_ collisions and preserving /v1/restore recovery after dropped responses.",
+        "D": "Right! Mints only check uniqueness per B_ (returning 11003 on reuse), so keeping the counter advanced avoids collisions and enables recovery.",
+        "B,C": "Exactly — reserving ahead and never rolling back prevents 11003 collisions and preserves /v1/restore recovery.",
+        "B,D": "Exactly — keeping the counter advanced avoids 11003 reuse errors while the wallet's gap limit bridges small unused gaps.",
+        "C,D": "Exactly — never rolling back prevents 11003 collisions and lets /v1/restore recover signed outputs.",
+        "B,C,D": "Quick reset: Reserve counters before sending and never roll back on timeout — if the Mint signed those B_ points, reuse fails with 11003, while staying advanced lets /v1/restore recover them."
+      }
+    },
+    {
+      "id": "ch08-q3",
+      "prompt": "A wallet restores a keyset with existing local counter = 20 and finds signed outputs at counters 3 (UNSPENT, 32 sats), 9 (SPENT, 8 sats), and 24 (SPENT, 4 sats). What balance and next counter must it record?",
+      "options": {
+        "A": "Balance 44 sats and next counter 25, because every signature returned by POST /v1/restore is automatically spendable until the wallet sends it.",
+        "B": "Balance 32 sats and next counter 20, because spent counters 9 and 24 are discarded and the existing counter 20 already exceeds unspent counter 3.",
+        "C": "Balance 32 sats and next counter 45, because the wallet must add highest_found + 1 (25) onto its existing counter (20) to avoid collisions.",
+        "D": "Balance 32 sats and next counter 25, because only UNSPENT proofs count toward balance while next counter uses max(20, 24 + 1) including spent hits."
+      },
+      "correct": "D",
+      "onWrong": {
+        "A": "POST /v1/restore returns historical signatures for both spent and unspent outputs — you must filter with NUT-07 checkstate so spent proofs are excluded from balance.",
+        "B": "Excluding spent counter 24 from highest_found leaves the counter at 20, which will collide with 11003 when issuance reaches counter 24.",
+        "C": "Adding 25 + 20 = 45 is the add-instead-of-set bug: it burns gap budget on repeated restores instead of taking max(existing, highest_found + 1)."
+      },
+      "onWrongPair": {
+        "A,B": "Filter spent proofs out of balance (32 sats), but include spent counter 24 in highest_found so next counter is max(20, 24 + 1) = 25.",
+        "A,C": "Only UNSPENT proofs count toward balance (32 sats), and next counter is max(20, 25) = 25, never additive 20 + 25.",
+        "B,C": "Include spent counter 24 in highest_found and take max(20, 24 + 1) = 25 rather than staying at 20 or adding 20 + 25."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — spendable balance is 32 sats (UNSPENT only), and next counter is max(20, 24 + 1) = 25 so spent counter 24 is never reused.",
+        "A": "Right! /v1/checkstate filters balance down to 32 UNSPENT sats, while next counter uses max(20, 24 + 1) = 25.",
+        "B": "Right! Even though counter 24 is SPENT, it must stay in highest_found so next counter advances to max(20, 25) = 25.",
+        "C": "Right! Taking max(20, 25) = 25 instead of adding 20 + 25 prevents burning gap budget on repeated restores.",
+        "A,B": "Exactly — 32 sats spendable balance and next counter = max(20, 24 + 1) = 25.",
+        "A,C": "Exactly — 32 sats spendable balance and non-additive next counter = max(20, 25) = 25.",
+        "B,C": "Exactly — 32 sats spendable balance and next counter = max(20, 24 + 1) = 25.",
+        "A,B,C": "Quick reset: Only UNSPENT proofs count toward balance (32 sats), and next counter is max(existing, highest_found + 1) = max(20, 25) = 25, including SPENT hits."
+      }
+    },
+    {
+      "id": "ch08-q4",
+      "prompt": "Why does a wallet restoring from a 12-word seed need POST /v1/restore (NUT-09) instead of calling POST /v1/checkstate (NUT-07) directly on derived secrets?",
+      "options": {
+        "A": "Because POST /v1/checkstate requires a valid NUT-20 BIP-340 Schnorr signature for every Y point, which a wiped wallet cannot derive from its seed.",
+        "B": "Because checkstate returns UNSPENT for any unseen Y and never returns blind signatures C_ or amounts, so it cannot tell live proofs from unused counters.",
+        "C": "Because POST /v1/checkstate only queries the Mint's currently active keyset, whereas POST /v1/restore is the only endpoint that accepts inactive keysets.",
+        "D": "Because the wallet must hash NUT-07 queries with SHA-512 instead of hash_to_curve, making them incompatible with NUT-13 deterministic secrets."
+      },
+      "correct": "B",
+      "onWrong": {
+        "A": "NUT-07 checkstate requires no per-Y NUT-20 Schnorr signature.",
+        "C": "POST /v1/checkstate checks Y across all keysets (active or inactive); the problem is that unseen Ys also return UNSPENT and no C_ signature is returned.",
+        "D": "The wallet hashes secrets with the exact same secp256k1 hash_to_curve(secret) point Y for both NUT-13 proofs and NUT-07 checkstate queries."
+      },
+      "onWrongPair": {
+        "A,C": "Checkstate needs no per-Y signature and works across all keysets — it just cannot return C_ or distinguish issued proofs from never-used counters.",
+        "A,D": "Checkstate needs no per-Y NUT-20 signature and queries standard hash_to_curve Y points; it cannot replace restore because unseen Ys return UNSPENT and it returns no C_ signatures.",
+        "C,D": "Checkstate works across all keysets with standard hash_to_curve Y points, but unseen Ys report UNSPENT and no C_ or denomination is returned."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — unseen Y points report UNSPENT on /v1/checkstate and no C_ signature or amount is returned, so /v1/restore is essential to recover signed proofs.",
+        "A": "Right! NUT-07 needs no per-Y NUT-20 signature; restore is needed because checkstate returns UNSPENT for unseen Ys and never returns blind signatures C_.",
+        "C": "Right! Checkstate covers all keysets, but unseen Ys report UNSPENT and it returns no C_ signatures or amounts.",
+        "D": "Right! The wallet computes standard hash_to_curve Y points for checkstate, but checkstate returns UNSPENT for unseen Ys and never returns C_ signatures.",
+        "A,C": "Exactly — checkstate reports UNSPENT for unseen Ys and returns no C_ or amount, so /v1/restore is required.",
+        "A,D": "Exactly — checkstate cannot distinguish unseen counters from live proofs and returns no C_ signatures.",
+        "C,D": "Exactly — /v1/restore is needed to recover actual signed (C_, amount, id) pairs.",
+        "A,C,D": "Quick reset: POST /v1/checkstate returns UNSPENT for any unseen Y and never returns blind signatures C_ or denominations, so /v1/restore is required to recover proofs."
+      }
+    }
+  ]
+}

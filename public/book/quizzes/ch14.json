@@ -1,0 +1,130 @@
+{
+  "chapter": 14,
+  "title": "Chapter 14: Security, Threat Models, and Real-World Applications",
+  "questions": [
+    {
+      "id": "ch14-q1",
+      "prompt": "Why does a valid NUT-12 DLEQ proof still fail to guarantee that a Cashu Mint is solvent?",
+      "options": {
+        "A": "Wallets strip DLEQ before swap, allowing the Mint to swap out its denomination public keys after issuance without invalidating the keyset ID.",
+        "B": "DLEQ proves the Mint signed with its advertised denomination key, not that backing Bitcoin liquidity exists behind it.",
+        "C": "DLEQ checks only the wallet's blinding scalar r and never checks whether the Mint key matches the NUT-02 keyset ID.",
+        "D": "DLEQ proofs stop verifying once a keyset rotates to inactive status, leaving older proofs unverifiable against the Mint."
+      },
+      "correct": "B",
+      "onWrong": {
+        "A": "Keyset IDs commit to the Mint's denomination public keys, and stripping DLEQ only prevents linkability at spend time; neither gives solvency assurance.",
+        "C": "NUT-12 verifies equality of discrete logarithms against the Mint's denomination key A, which is committed by the NUT-02 keyset ID.",
+        "D": "Inactive keysets remain verifiable against their stored public keys; solvency is a custodial property outside BDHKE."
+      },
+      "onWrongPair": {
+        "A,C": "DLEQ proves key consistency against the keyset's advertised denomination key A, not that satoshis sit behind the Mint's signatures.",
+        "A,D": "Neither DLEQ stripping nor keyset rotation causes insolvency; an unbacked signature simply verifies identically to a backed one.",
+        "C,D": "DLEQ checks the advertised denomination key and does not expire on rotation—it simply cannot prove off-protocol Bitcoin reserves."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — blinding provides unlinkability and DLEQ proves key consistency, not reserve backing. An unbacked signature verifies identically to a backed one.",
+        "A": "Right! Stripping DLEQ prevents spend-time linkability, while solvency remains outside BDHKE because DLEQ only proves key consistency.",
+        "C": "Right! DLEQ does verify against the keyset's advertised denomination key A—what it cannot prove is Bitcoin reserve backing.",
+        "D": "Right! Inactive keysets remain verifiable; the real gap is that DLEQ proves key usage, not custodial reserves.",
+        "A,C": "Exactly — DLEQ proves the Mint used its advertised denomination key, not that backing liquidity exists.",
+        "A,D": "Exactly — DLEQ proves key consistency, never solvency or reserve backing.",
+        "C,D": "Exactly — DLEQ binds the signature to the advertised key, while reserve backing remains a custodial risk.",
+        "A,C,D": "Quick reset: NUT-12 DLEQ proves the Mint signed with its advertised denomination key, never that Bitcoin or Lightning liquidity backs the ecash."
+      }
+    },
+    {
+      "id": "ch14-q2",
+      "prompt": "A wallet builds a NUT-03 swap with payment outputs [16, 8, 2] and change outputs [64, 8] while signing a NUT-11 SIG_ALL input. What order discipline protects both privacy and signature validity?",
+      "options": {
+        "A": "Sign the SIG_ALL witness in creation order first, then sort the output list ascending right before HTTP serialization.",
+        "B": "Sort outputs in descending order so the largest change denomination masks the smaller payment denominations at the front.",
+        "C": "Leave outputs unsorted whenever SIG_ALL is present, because NUT-03 ascending order applies only to unconditioned swaps.",
+        "D": "Sort outputs ascending (shuffling ties if desired) before signing the SIG_ALL witness."
+      },
+      "correct": "D",
+      "onWrong": {
+        "A": "Signing before sorting breaks SIG_ALL verification because SIG_ALL commits to every output in exact wire order.",
+        "B": "NUT-03 recommends ascending order; descending order creates a non-standard wallet fingerprint.",
+        "C": "NUT-03 ascending order applies to all swaps, including SIG_ALL swaps, provided the final order is fixed before signing."
+      },
+      "onWrongPair": {
+        "A,B": "SIG_ALL commits to exact wire order and NUT-03 recommends ascending order, so you must sort ascending before signing.",
+        "A,C": "You can follow NUT-03 ascending order on SIG_ALL swaps, as long as sorting happens before signing the transcript.",
+        "B,C": "NUT-03 recommends ascending order for all swaps, and SIG_ALL requires finalizing that wire order before signing."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — finalizing NUT-03 ascending order (and optionally shuffling ties) before signing hides the split boundary while keeping SIG_ALL valid.",
+        "A": "Right! Because SIG_ALL binds exact output wire order, ascending sort must happen before signing.",
+        "B": "Right! NUT-03 recommends ascending order (not descending), finalized before signing SIG_ALL.",
+        "C": "Right! NUT-03 ascending order works cleanly with SIG_ALL once you finalize wire order before signing.",
+        "A,B": "Exactly — sort ascending before signing so both NUT-03 privacy and SIG_ALL verification hold.",
+        "A,C": "Exactly — finalize the ascending output order first, then sign SIG_ALL over that exact wire order.",
+        "B,C": "Exactly — sort ascending (optionally shuffling ties) before signing SIG_ALL.",
+        "A,B,C": "Quick reset: finalize NUT-03 ascending order first, then compute and sign the SIG_ALL witness."
+      }
+    },
+    {
+      "id": "ch14-q3",
+      "prompt": "Which two metadata fields should a privacy-preserving wallet strip from proofs before submitting them to a Mint in POST /v1/swap or POST /v1/melt?",
+      "options": {
+        "A": "The entire NUT-12 dleq object and the NUT-28 ephemeral pubkey p2pk_e.",
+        "B": "The proof amount and keyset identifier id, because the Mint derives both from secret.",
+        "C": "The witness field and unblinded signature C, leaving only secret on the wire.",
+        "D": "Only the blinding scalar r inside dleq, keeping e and s for Mint-side verification."
+      },
+      "correct": "A",
+      "onWrong": {
+        "B": "The Mint requires amount and id on every input proof to look up the denomination key and check the balance equation.",
+        "C": "The Mint needs C to verify k*Y == C, and needs witness whenever a NUT-10/11/14 spending condition requires one.",
+        "D": "NUT-12 says wallets SHOULD remove the entire dleq object; even e and s alone can match the issuance transcript."
+      },
+      "onWrongPair": {
+        "B,C": "Amount, id, and C are always required (and witness when locked); dleq and p2pk_e are the privacy-leaking metadata fields to strip.",
+        "B,D": "The Mint needs amount and id, whereas wallets SHOULD strip the entire dleq object and remove p2pk_e.",
+        "C,D": "C (and witness when locked) are needed for verification, while the entire dleq object and p2pk_e should be removed."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — NUT-12 recommends (SHOULD) removing the entire dleq object, and NUT-28's spend procedure removes p2pk_e so the Mint cannot link P2BK slots.",
+        "B": "Right! Amount and id stay on the proof; dleq and p2pk_e are stripped.",
+        "C": "Right! C (and witness when locked) are needed by the Mint; dleq and p2pk_e are removed.",
+        "D": "Right! Even e and s alone can match the issuance transcript, so strip the entire dleq object along with p2pk_e.",
+        "B,C": "Exactly — strip dleq and p2pk_e while keeping amount, id, secret, C, and any required witness.",
+        "B,D": "Exactly — remove the entire dleq object and p2pk_e before sending proofs to the Mint.",
+        "C,D": "Exactly — strip the entire dleq object and p2pk_e.",
+        "B,C,D": "Quick reset: before sending proofs to a Mint, strip the entire NUT-12 dleq object and NUT-28 p2pk_e."
+      }
+    },
+    {
+      "id": "ch14-q4",
+      "prompt": "In a NUT-24 HTTP 402 X-Cashu flow, why should a server still settle proofs online after stateless preflight checks succeed?",
+      "options": {
+        "A": "To return a second HTTP 402 challenge carrying a transport field t so the client confirms delivery.",
+        "B": "Only to satisfy the HTTP specification, because passing preflight already proves the coins are unspent.",
+        "C": "To close the double-spend window via POST /v1/swap after verifying any supplied DLEQ and stripping metadata.",
+        "D": "To convert the cashuB token into a legacy cashuA string so it can be archived offline without contacting the Mint."
+      },
+      "correct": "C",
+      "onWrong": {
+        "A": "NUT-24 challenges explicitly omit the transport field t because payment travels in the retried HTTP X-Cashu header.",
+        "B": "Stateless preflight only inspects the token envelope; it never checks Mint signatures or double-spend state.",
+        "D": "Re-encoding as cashuA does not verify signatures or prevent the sender from spending the same proofs elsewhere."
+      },
+      "onWrongPair": {
+        "A,B": "NUT-24 omits transport t and stateless preflight never checks signatures or double-spends—online settlement via POST /v1/swap is still needed to prevent losses.",
+        "A,D": "Neither adding transport t nor re-encoding as cashuA settles the token; the server must swap the proofs at the Mint.",
+        "B,D": "Stateless preflight and token re-encoding both leave a double-spend window open until the server swaps at the Mint."
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — stateless preflight only checks the envelope; online POST /v1/swap settlement at the Mint is the server's defense against double-spend losses.",
+        "A": "Right! NUT-24 omits transport t; online POST /v1/swap settlement is what closes the double-spend window.",
+        "B": "Right! Preflight only checks the token envelope; online POST /v1/swap settlement prevents double-spend losses.",
+        "D": "Right! Re-encoding never checks spend state; online POST /v1/swap settlement prevents double-spends.",
+        "A,B": "Exactly — verify any supplied DLEQ, strip metadata, and settle via POST /v1/swap to prevent double-spend losses.",
+        "A,D": "Exactly — settle online via POST /v1/swap before delivering an expensive resource.",
+        "B,D": "Exactly — online POST /v1/swap settlement closes the double-spend window.",
+        "A,B,D": "Quick reset: after stateless NUT-24 preflight succeeds, verify any supplied DLEQ, strip proof metadata, and settle online via POST /v1/swap."
+      }
+    }
+  ]
+}

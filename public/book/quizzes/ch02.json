@@ -1,0 +1,130 @@
+{
+  "chapter": 2,
+  "title": "Chapter 2: How Cashu Works",
+  "questions": [
+    {
+      "id": "ch02-q1",
+      "prompt": "Alice sends Carol a valid cashuB token for 13 sats over chat. Carol queries POST /v1/checkstate (NUT-07) and Bob replies UNSPENT. Why can Alice still steal the 13 sats before Carol finishes?",
+      "options": {
+        "A": "NUT-07 verifies Bob's blind signature on each proof, but skips querying Bob's spent-secrets table.",
+        "B": "NUT-07 only tracks proofs sent in deprecated cashuA tokens, so cashuB proofs always read UNSPENT.",
+        "C": "UNSPENT only means Y is not pending or spent yet, so Alice can still spend her copy first.",
+        "D": "Bob keeps every transferred proof UNSPENT until Alice sends a separate release message."
+      },
+      "correct": "C",
+      "onWrong": {
+        "A": "It is the opposite! NUT-07 checks Bob's spent/pending table by Y, and never sees or verifies the signature C.",
+        "B": "NUT-07 checks proof curve points (Y = hash_to_curve(secret)) regardless of whether the token traveled as cashuA or cashuB.",
+        "D": "Alice is offline after handing over the bearer token; Carol settles unilaterally by swapping Alice's proofs for fresh ones at Bob."
+      },
+      "onWrongPair": {
+        "A,B": "NUT-07 checks Bob's spent table by Y for any token format (not signature C, and not cashuA-only). Ask: what can Alice still do after Carol gets UNSPENT?",
+        "A,D": "NUT-07 checks spent state without verifying C (A), and Alice sends no release message (D). Focus on what checkstate does NOT do to Alice's copy.",
+        "B,D": "Neither token format (B) nor a second message from Alice (D) blocks settlement. Ask: why can Alice still win a race if Carol only calls checkstate?"
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — checkstate is read-only and never reserves the proof (nor verifies C), so Alice can race to spend her copy until Carol completes POST /v1/swap.",
+        "A": "Right! Notice the contrast with A: checkstate queries the spent/pending table by Y (never verifying C) and never reserves the proof, so Carol must swap.",
+        "B": "Right! NUT-07 works on proof Y points from any token version — the real reason Alice can race Carol is that UNSPENT does not lock the coin.",
+        "D": "Right! Alice doesn't need to send anything else — Carol unilaterally settles by swapping Alice's proofs at Bob before Alice can double-spend them.",
+        "A,B": "Exactly — checkstate queries the spent table for any token version, but because it is read-only and never reserves the proof, only a swap settles.",
+        "A,D": "Exactly — checkstate checks spent state without reserving the proof, and Carol settles unilaterally by swapping at Bob.",
+        "B,D": "Exactly — token version and extra messages from Alice aren't the issue; checkstate is read-only, while swap invalidates Alice's copy.",
+        "A,B,D": "Quick reset: Because Bob never saw Y at mint time, UNSPENT only means Y isn't in his spent/pending table yet. It neither verifies C nor locks the coin — Carol must call POST /v1/swap to invalidate Alice's copy."
+      }
+    },
+    {
+      "id": "ch02-q2",
+      "prompt": "Why do Cashu Mints typically advertise power-of-two denominations (1, 2, 4, 8, 16, ...) instead of one signing key per integer satoshi amount?",
+      "options": {
+        "A": "Shared power-of-two buckets enlarge per-coin anonymity sets while keeping proof counts small.",
+        "B": "NUT-00 forbids non-power-of-two keysets and rejects any Mint that advertises other amounts.",
+        "C": "Sharing an 8-sat key hides the full combination of denominations and timing of every payment.",
+        "D": "Mints would have to broadcast a separate on-chain Bitcoin transaction for every custom coin amount."
+      },
+      "correct": "A",
+      "onWrong": {
+        "B": "Powers of two are an ecosystem convention, not a hard NUT-00/NUT-01 rule — keysets map arbitrary supported amounts to keys.",
+        "C": "Shared buckets make *individual* coins less distinctive, but timing and the full combination of denominations can still leak clues to Bob.",
+        "D": "Minting ecash keys is purely off-chain cryptography; no on-chain Bitcoin transaction is needed per denomination."
+      },
+      "onWrongPair": {
+        "B,C": "Powers of two aren't mandated by NUT-00 (B), and they don't hide timing or full denomination patterns (C). Think about what shared buckets *do* improve.",
+        "B,D": "Neither NUT-00 (B) nor on-chain Bitcoin transactions (D) force powers of two. Compare how many users share an 8-sat key vs. a rare 1,337-sat key.",
+        "C,D": "Shared keys don't hide timing/patterns (C), and ecash denominations don't touch the blockchain (D). Focus on individual coin anonymity sets and proof count."
+      },
+      "onCorrectByHistory": {
+        "": "Nailed it — shared power-of-two buckets pool individual coins into larger crowds while keeping any amount up to 1,000,000 sats to at most 19 proofs.",
+        "B": "Right! Powers of two are a convention (not a NUT-00 ban), chosen for larger anonymity sets and compact splits.",
+        "C": "Right! Good catch on the nuance from C: shared buckets enlarge each coin's anonymity set without magically hiding timing or full denomination patterns.",
+        "D": "Right! Ecash keys are purely off-chain; power-of-two buckets exist for coin anonymity sets and compact proof counts.",
+        "B,C": "Exactly — powers of two are a convention that enlarges per-coin anonymity sets and keeps proof counts small (while timing/patterns still matter).",
+        "B,D": "Exactly — neither NUT-00 nor Bitcoin on-chain rules force powers of two; shared buckets enlarge per-coin anonymity sets while keeping coin counts compact.",
+        "C,D": "Exactly — timing still matters and ecash keys are off-chain, so the real payoff is larger per-coin anonymity sets plus compact splits.",
+        "B,C,D": "Quick reset: One key per integer isolates rare amounts like 1,337 sats. Power-of-two buckets pool users into common keys while keeping proof counts logarithmic."
+      }
+    },
+    {
+      "id": "ch02-q3",
+      "prompt": "Alice splits a 32-sat coin into 21 sats for Carol ([1, 4, 16]) plus 11 sats of change ([1, 2, 8]). Why should her wallet send outputs as [1, 1, 2, 4, 8, 16] instead of [1, 4, 16, 1, 2, 8]?",
+      "options": {
+        "A": "The Mint rejects any POST /v1/swap request whose outputs are not sorted in ascending order.",
+        "B": "Sorting hides which subset was built for Carol vs. change, even though counts stay visible.",
+        "C": "Ascending order lowers the NUT-02 input fee because smaller outputs are discounted first.",
+        "D": "Sorting hides the denomination multiset so Bob cannot tell which coin sizes Alice requested."
+      },
+      "correct": "B",
+      "onWrong": {
+        "A": "Sorting is a privacy SHOULD in NUT-03, not a rejection rule — Mints still sign unsorted outputs.",
+        "C": "NUT-02 fees depend on input proofs' keyset input_fee_ppk, never on the order of requested outputs.",
+        "D": "Bob still sees the exact denomination counts (two 1s, a 2, a 4, an 8, and a 16); sorting only removes the boundary between recipient and change outputs."
+      },
+      "onWrongPair": {
+        "A,C": "Mints neither reject unsorted outputs (A) nor discount fees by output order (C). Look at [1, 4, 16, 1, 2, 8]: what does the drop from 16 back to 1 tell Bob?",
+        "A,D": "Mints don't reject unsorted outputs (A), and Bob still sees the denomination counts (D). Focus on what the boundary between [1, 4, 16] and [1, 2, 8] reveals.",
+        "C,D": "Output order doesn't change fees (C) or hide the denomination multiset (D). Ask: what clue disappears when [1, 4, 16, 1, 2, 8] becomes [1, 1, 2, 4, 8, 16]?"
+      },
+      "onCorrectByHistory": {
+        "": "Spot on — in [1, 4, 16, 1, 2, 8], the drop from 16 back to 1 exposes the 21-sat vs. 11-sat boundary; sorting to [1, 1, 2, 4, 8, 16] removes that ordering clue.",
+        "A": "Right! Mints don't reject unsorted outputs, so wallets proactively sort ascending to obscure the recipient vs. change split.",
+        "C": "Right! Fees come from input proofs, not output order — ascending sort is purely a privacy defense.",
+        "D": "Right! Notice the nuance from D: Bob still sees the denomination counts, so sorting specifically hides the recipient vs. change boundary.",
+        "A,C": "Exactly — not a Mint rejection rule or a fee trick; sorting obscures the boundary between Alice's payment and her change.",
+        "A,D": "Exactly — Mints allow unsorted outputs and still see the counts, so sorting removes the boundary between recipient and change.",
+        "C,D": "Exactly — output order doesn't change fees or hide counts; it strips away the recipient vs. change boundary.",
+        "A,C,D": "Quick reset: Sending [1, 4, 16, 1, 2, 8] shows a rising run (1+4+16 = 21) followed by a drop back to 1 (1+2+8 = 11). Sorting ascending to [1, 1, 2, 4, 8, 16] removes that boundary."
+      }
+    },
+    {
+      "id": "ch02-q4",
+      "prompt": "Why do Token::total_amount() (Rust) and totalProofAmount() (TypeScript) reject a token containing two proofs with the exact same secret?",
+      "options": {
+        "A": "NUT-00 forbids a token from holding two proofs of the same denomination amount.",
+        "B": "A swap with two identical secrets credits double value at the Mint unless the wallet blocks it.",
+        "C": "Base64url CBOR encoding cannot represent two proofs that share the same secret string.",
+        "D": "Repeating one secret lists two copies of the same bearer coin, so summing both overstates value."
+      },
+      "correct": "D",
+      "onWrong": {
+        "A": "A token can legitimately hold multiple proofs of the same denomination (like two 8-sat coins) as long as each has a distinct secret.",
+        "B": "The Mint rejects duplicate inputs on swap (never crediting double value) — the bug is on the *wallet* side displaying an inflated balance before swapping.",
+        "C": "Base64url and CBOR happily encode duplicate strings — the problem is semantic (counting one coin's value twice)."
+      },
+      "onWrongPair": {
+        "A,B": "Same-denomination proofs with different secrets are valid (A), and Mints reject duplicate inputs rather than paying double (B). Ask: what happens if the wallet sums both locally?",
+        "A,C": "Same-denomination proofs are fine (A) and CBOR encodes duplicate strings fine (C). Think about what a wallet displays if one 8-sat coin is pasted twice.",
+        "B,C": "Mints reject duplicate inputs (B) and CBOR parses them fine (C). Focus on why summing two copies of the same secret misleads the receiving wallet."
+      },
+      "onCorrectByHistory": {
+        "": "Exactly — Bob will only redeem a given secret once, so rejecting duplicate secrets locally stops a crafted token from overstating spendable value.",
+        "A": "Right! Same denominations are fine when secrets differ; it's repeating the same secret that double-counts one coin.",
+        "B": "Right! The Mint rejects duplicates anyway — checking secret uniqueness locally stops a malicious token from overstating the balance in the wallet UI.",
+        "C": "Right! Base64url and CBOR won't catch duplicates for you — checking secret uniqueness stops a repeated proof from inflating the balance.",
+        "A,B": "Exactly — same-amount proofs with distinct secrets are normal and Mints reject repeats; the local guard stops balance overstatement.",
+        "A,C": "Exactly — neither NUT-00 nor CBOR bans duplicate strings, so the wallet must reject duplicate secrets to avoid double-counting.",
+        "B,C": "Exactly — Mints won't pay twice and CBOR won't crash; rejecting duplicate secrets stops a crafted token from overstating value.",
+        "A,B,C": "Quick reset: A proof is uniquely identified by its secret. Pasting the same 8-sat proof twice into a token is still only 8 sats at the Mint, so total_amount rejects duplicate secrets instead of reporting 16."
+      }
+    }
+  ]
+}

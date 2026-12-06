@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react
 import { BookOpen, ChevronLeft, ChevronRight, Download, ExternalLink } from 'lucide-react'
 import { START_OVER, type ToolProps } from '@/shell/routes'
 import { cn } from '@/lib/utils'
+import { ChapterQuiz } from './ChapterQuiz'
 import './book.css'
 
 type ChapterMeta = {
@@ -10,6 +11,7 @@ type ChapterMeta = {
   number: string
   title: string
   minutes: number
+  hasQuiz?: boolean
 }
 
 const chapterCache = new Map<string, string>()
@@ -241,12 +243,15 @@ export default function BookTool({ active }: ToolProps) {
               <span className="spinner size-5" />
             </div>
           ) : (
-            <article
-              ref={articleRef}
-              onClick={onArticleClick}
-              className="book-prose"
-              dangerouslySetInnerHTML={{ __html: html }}
-            />
+            <>
+              <article
+                ref={articleRef}
+                onClick={onArticleClick}
+                className="book-prose"
+                dangerouslySetInnerHTML={{ __html: html }}
+              />
+              {current?.hasQuiz && <ChapterQuiz chapterId={chapterId} />}
+            </>
           )}
 
           {/* Prev / Next navigation */}
