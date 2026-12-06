@@ -1,8 +1,8 @@
 <div class="sect1">
-<h2 id="ch11_authentication_and_ops">Authentication, Signatories, and Production Mint Operations</h2>
+<h2 id="ch11_authentication_and_ops">Chapter 11. Authentication, Signatories, and Production Mint Operations</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p>In <a href="/book/ch10#ch10_payment_requests_and_transport" data-book-nav="ch10">[ch10_payment_requests_and_transport]</a>, we built the user-facing transport layer: payment requests, WebSocket updates, cached retries, and multi-mint payments.
+<p>In <a href="/book/ch10#ch10_payment_requests_and_transport" data-book-nav="ch10">Payment Requests, Subscriptions, and Multi-Mint Flows</a>, we built the user-facing transport layer: payment requests, WebSocket updates, cached retries, and multi-mint payments.
 Those features assume a Mint is already open, healthy, and reachable.
 Running a Mint in production introduces three harder operational questions:</p>
 </div>
@@ -23,7 +23,7 @@ Running a Mint in production introduces three harder operational questions:</p>
 <p>Cashu answers these three questions with two-tier authentication (<code>NUT-21</code> and <code>NUT-22</code>), a narrow <code>Signatory</code> key-isolation boundary, and persistent swap/melt recovery sagas.</p>
 </div>
 <div class="sect2">
-<h3 id="_clear_authentication_nut_21_the_front_desk_check_in">Clear Authentication (<code>NUT-21</code>): The Front Desk Check-In</h3>
+<h3 id="_clear_authentication_nut_21_the_front_desk_check_in">11.1. Clear Authentication (<code>NUT-21</code>): The Front Desk Check-In</h3>
 <div class="paragraph">
 <p>Imagine a private members' club.
 At the front desk, you show your membership card so the staff knows you belong there.
@@ -98,7 +98,7 @@ If a Mint requires <code>Clear-auth</code> on <code>/v1/mint/*</code>, <code>/v1
 </table>
 </div>
 <div class="sect3">
-<h4 id="_exact_and_prefix_endpoint_matching_never_regexes">Exact and Prefix Endpoint Matching (Never Regexes)</h4>
+<h4 id="_exact_and_prefix_endpoint_matching_never_regexes">11.1.1. Exact and Prefix Endpoint Matching (Never Regexes)</h4>
 <div class="paragraph">
 <p>Both <code>NUT-21</code> and <code>NUT-22</code> list <code>protected_endpoints</code> as <code>{ "method", "path" }</code> pairs.
 Because a wallet downloads these rules from a Mint it may not fully trust, compiling Mint-supplied strings as regular expressions risks Regular Expression Denial-of-Service (ReDoS), where a crafted pattern like <code>(a+)+$</code> stalls the wallet&#8217;s CPU.
@@ -120,27 +120,27 @@ Both specifications forbid regex matching outright:</p>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_blind_authentication_nut_22_unlinkable_single_use_passes">Blind Authentication (<code>NUT-22</code>): Unlinkable Single-Use Passes</h3>
+<h3 id="_blind_authentication_nut_22_unlinkable_single_use_passes">11.2. Blind Authentication (<code>NUT-22</code>): Unlinkable Single-Use Passes</h3>
 <div class="paragraph">
 <p>Once Alice proves her membership at the front desk (<code>NUT-21</code>), she exchanges her identity check for a stack of anonymous, single-use paper tickets.
 Inside the club, she hands over one ticket per request.
 The staff checks that each ticket is genuine and tears it in half so it cannot be reused, without ever knowing <strong>which</strong> member collected it at the front desk.</p>
 </div>
 <div class="paragraph">
-<p>In Cashu (<code>NUT-22</code>), those tickets are <strong>Blind Authentication Tokens (BATs)</strong>—ordinary BDHKE ecash (<a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">[ch04_blind_signatures]</a>) minted on a dedicated keyset whose <code>unit</code> is <code>"auth"</code> and whose only denomination is <code>amount: 1</code> (<a href="#fig_ch11_clear_and_blind_auth">Two-tier authentication: OIDC Clear Auth (CAT) mints unlinkable Blind Auth Tokens (BATs)</a>).</p>
+<p>In Cashu (<code>NUT-22</code>), those tickets are <strong>Blind Authentication Tokens (BATs)</strong>—ordinary BDHKE ecash (<a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">Blind Signatures: BDHKE and DLEQ Proofs</a>) minted on a dedicated keyset whose <code>unit</code> is <code>"auth"</code> and whose only denomination is <code>amount: 1</code> (<a href="#fig_ch11_clear_and_blind_auth">Two-tier authentication: OIDC Clear Auth (CAT) mints unlinkable Blind Auth Tokens (BATs)</a>).</p>
 </div>
 <div id="fig_ch11_clear_and_blind_auth" class="imageblock">
 <div class="content">
 <img src="/book/images/ch11-clear-and-blind-auth.svg" alt="Two-tier NUT-21 and NUT-22 authentication flow" width="100%">
 </div>
-<div class="title">Figure 1. Two-tier authentication: OIDC Clear Auth (CAT) mints unlinkable Blind Auth Tokens (BATs)</div>
+<div class="title">Figure 19. Two-tier authentication: OIDC Clear Auth (CAT) mints unlinkable Blind Auth Tokens (BATs)</div>
 </div>
 <div class="paragraph">
 <p>Cryptographically, blind signatures prevent the Mint from linking the <code>Clear-auth</code> request that minted a batch of BATs to the later API calls that spend them—provided every user receives signatures under the same shared <code>auth</code> keyset (<code>NUT-12</code> DLEQ proves the Mint signed with the published key the wallet fetched, while independent out-of-band observation ensures the Mint is not serving per-user keysets).
 Privacy holds across the anonymity set of all authorized users, though external metadata such as request timing or IP addresses can still correlate issuance and redemption if a user spends a BAT seconds after minting it.</p>
 </div>
 <div class="sect3">
-<h4 id="_minting_bats_directly_no_quote_required">Minting BATs Directly (No Quote Required)</h4>
+<h4 id="_minting_bats_directly_no_quote_required">11.2.1. Minting BATs Directly (No Quote Required)</h4>
 <div class="paragraph">
 <p>A Mint advertising <code>NUT-22</code> exposes auth-specific key endpoints and a direct mint endpoint:</p>
 </div>
@@ -178,9 +178,9 @@ Missing or invalid BATs return <code>31001</code> ("Endpoint requires blind auth
 </div>
 </div>
 <div class="sect3">
-<h4 id="_mandatory_dleq_on_issuance_mandatory_stripping_on_use">Mandatory DLEQ on Issuance, Mandatory Stripping on Use</h4>
+<h4 id="_mandatory_dleq_on_issuance_mandatory_stripping_on_use">11.2.2. Mandatory DLEQ on Issuance, Mandatory Stripping on Use</h4>
 <div class="paragraph">
-<p><code>NUT-22</code> formally depends on <code>NUT-12</code> (<a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">[ch04_blind_signatures]</a>).
+<p><code>NUT-22</code> formally depends on <code>NUT-12</code> (<a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">Blind Signatures: BDHKE and DLEQ Proofs</a>).
 Without DLEQ proofs, a malicious Mint could silently sign Alice&#8217;s BATs with a unique secret key <code>k_alice</code> tied to her CAT, and then recognize her later when she redeems them.</p>
 </div>
 <div class="ulist">
@@ -195,7 +195,7 @@ Without DLEQ proofs, a malicious Mint could silently sign Alice&#8217;s BATs wit
 </div>
 </div>
 <div class="sect3">
-<h4 id="_implementation_details_and_trade_offs">Implementation Details and Trade-Offs</h4>
+<h4 id="_implementation_details_and_trade_offs">11.2.3. Implementation Details and Trade-Offs</h4>
 <div class="ulist">
 <ul>
 <li>
@@ -215,7 +215,7 @@ Without DLEQ proofs, a malicious Mint could silently sign Alice&#8217;s BATs wit
 </div>
 </div>
 <div class="sect2">
-<h3 id="_isolating_signing_keys_behind_a_signatory_boundary">Isolating Signing Keys Behind a <code>Signatory</code> Boundary</h3>
+<h3 id="_isolating_signing_keys_behind_a_signatory_boundary">11.3. Isolating Signing Keys Behind a <code>Signatory</code> Boundary</h3>
 <div class="paragraph">
 <p>Think of a bank&#8217;s notary locked inside a separate room with a narrow mail slot.
 Clerks in the public lobby handle untrusted visitors, count cash, and check paperwork, then slide a document through the slot to be stamped.
@@ -228,7 +228,7 @@ Even if an intruder breaks into the lobby, they cannot grab the notary&#8217;s s
 <div class="content">
 <img src="/book/images/ch11-signatory-boundary.svg" alt="Signatory key-isolation boundary" width="100%">
 </div>
-<div class="title">Figure 2. Signatory key-isolation boundary separating the public Mint from master seed and private keys</div>
+<div class="title">Figure 20. Signatory key-isolation boundary separating the public Mint from master seed and private keys</div>
 </div>
 <div class="paragraph">
 <p>Three design choices define this boundary:</p>
@@ -247,7 +247,7 @@ Even if an intruder breaks into the lobby, they cannot grab the notary&#8217;s s
 </ol>
 </div>
 <div class="sect3">
-<h4 id="_embedded_vs_remote_mtls_signatory">Embedded vs. Remote mTLS Signatory</h4>
+<h4 id="_embedded_vs_remote_mtls_signatory">11.3.1. Embedded vs. Remote mTLS Signatory</h4>
 <div class="ulist">
 <ul>
 <li>
@@ -277,14 +277,14 @@ It does <strong>not</strong> make the signatory unreachable while the compromise
 </div>
 </div>
 <div class="sect2">
-<h3 id="_crash_safe_operations_swap_and_melt_sagas">Crash-Safe Operations: Swap and Melt Sagas</h3>
+<h3 id="_crash_safe_operations_swap_and_melt_sagas">11.4. Crash-Safe Operations: Swap and Melt Sagas</h3>
 <div class="paragraph">
 <p>A single SQL transaction cannot span both a database and the Lightning Network.
 If Alice melts 1,000 sats and power cuts 50 milliseconds after the Mint calls its Lightning node, blindly releasing her <code>PENDING</code> proofs back to <code>UNSPENT</code> on reboot risks paying her invoice <strong>and</strong> letting her keep her ecash.
 Production Mints solve this with <strong>persistent sagas</strong>: before every external side effect, the Mint persists a durable state-machine checkpoint, and on startup—before accepting new traffic—scans incomplete sagas to finalize or <strong>compensate</strong> them.</p>
 </div>
 <div class="sect3">
-<h4 id="_swap_saga_recovery">Swap Saga Recovery</h4>
+<h4 id="_swap_saga_recovery">11.4.1. Swap Saga Recovery</h4>
 <div class="paragraph">
 <p>A swap has no external Lightning leg, so its persisted saga has one setup checkpoint (<code>SetupComplete</code>; <code>Signed</code> is an in-memory typestate):</p>
 </div>
@@ -306,7 +306,7 @@ Production Mints solve this with <strong>persistent sagas</strong>: before every
 </div>
 </div>
 <div class="sect3">
-<h4 id="_melt_saga_recovery_and_the_paymentattempted_barrier">Melt Saga Recovery and the <code>PaymentAttempted</code> Barrier</h4>
+<h4 id="_melt_saga_recovery_and_the_paymentattempted_barrier">11.4.2. Melt Saga Recovery and the <code>PaymentAttempted</code> Barrier</h4>
 <div class="paragraph">
 <p>Melts move through explicit persisted states anchored by the <strong><code>PaymentAttempted</code></strong> write-ahead barrier—persisted to disk <strong>before</strong> calling the Lightning node&#8217;s <code>pay</code> RPC (<a href="#fig_ch11_melt_saga_states">Crash-safe melt saga state machine with PaymentAttempted write-ahead barrier</a>):</p>
 </div>
@@ -314,13 +314,13 @@ Production Mints solve this with <strong>persistent sagas</strong>: before every
 <div class="content">
 <img src="/book/images/ch11-melt-saga-states.svg" alt="Crash-safe melt saga state machine" width="100%">
 </div>
-<div class="title">Figure 3. Crash-safe melt saga state machine with PaymentAttempted write-ahead barrier</div>
+<div class="title">Figure 21. Crash-safe melt saga state machine with PaymentAttempted write-ahead barrier</div>
 </div>
 <div class="paragraph">
 <p>Production Mints combine an in-memory lock with a time-limited <strong>database lease</strong> (<code>MELT_LEASE_SECONDS = 60</code> in <code>cdk</code>) and conditional DB writes to coordinate saga ownership, relying on Lightning payment-hash deduplication and an authoritative terminal backend result before compensating after <code>PaymentAttempted</code>.
 Startup recovery follows a fail-closed matrix:</p>
 </div>
-<table class="tableblock frame-all grid-all stretch">
+<div class="book-table-wrap"><table class="tableblock frame-all grid-all stretch">
 <colgroup>
 <col style="width: 28.5714%;">
 <col style="width: 71.4286%;">
@@ -352,10 +352,10 @@ Startup recovery follows a fail-closed matrix:</p>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>cdk</code> can persist <code>Finalizing</code> <strong>before</strong> the transaction that marks proofs <code>SPENT</code> and the quote <code>PAID</code>. Recovery verifies the finalization data (completing <code>SPENT</code>/<code>PAID</code> and signing persisted <code>NUT-08</code> change if not yet committed) and deletes the saga; if data is missing and the backend is not <code>Paid</code>, escalate to manual intervention.</p></td>
 </tr>
 </tbody>
-</table>
+</table></div>
 </div>
 <div class="sect3">
-<h4 id="_three_production_lessons">Three Production Lessons</h4>
+<h4 id="_three_production_lessons">11.4.3. Three Production Lessons</h4>
 <div class="ulist">
 <ul>
 <li>
@@ -365,19 +365,19 @@ Startup recovery follows a fail-closed matrix:</p>
 <p><strong>Coordinate multi-process recovery:</strong> Never run two Mint processes against one database without shared leases; drain and stop older binaries before lock-schema upgrades.</p>
 </li>
 <li>
-<p><strong>Size proof and witness caps realistically:</strong> Overly tight secret/witness caps on <code>/v1/swap</code> reject legitimately minted multisig or HTLC proofs (<a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">[ch09_spending_conditions]</a>).</p>
+<p><strong>Size proof and witness caps realistically:</strong> Overly tight secret/witness caps on <code>/v1/swap</code> reject legitimately minted multisig or HTLC proofs (<a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">Spending Conditions: P2PK, Multisig, Timelocks, and HTLCs</a>).</p>
 </li>
 </ul>
 </div>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_contributor_map_auth_signatory_and_sagas_in_production_codebases">Contributor Map: Auth, Signatory, and Sagas in Production Codebases</h3>
+<h3 id="_contributor_map_auth_signatory_and_sagas_in_production_codebases">11.5. Contributor Map: Auth, Signatory, and Sagas in Production Codebases</h3>
 <div class="paragraph">
 <p>Use the map below to navigate <code>NUT-21</code>, <code>NUT-22</code>, <code>Signatory</code>, and saga recovery across the four production repositories:</p>
 </div>
 <table id="tbl_ch11_contributor_map" class="tableblock frame-all grid-all stretch">
-<caption class="title">Table 1. Where to find NUT-21 clear auth, NUT-22 blind auth, Signatory isolation, and saga recovery across production Cashu repositories</caption>
+<caption class="title">Table 7. Where to find NUT-21 clear auth, NUT-22 blind auth, Signatory isolation, and saga recovery across production Cashu repositories</caption>
 <colgroup>
 <col style="width: 28.5714%;">
 <col style="width: 71.4286%;">
@@ -418,13 +418,13 @@ Startup recovery follows a fail-closed matrix:</p>
 </table>
 </div>
 <div class="sect2">
-<h3 id="_minimal_proof_of_concept_signatory_blindauthgate_and_browser_native_auth_ts">Minimal Proof of Concept: <code>Signatory</code>, <code>BlindAuthGate</code>, and Browser-Native <code>auth.ts</code></h3>
+<h3 id="_minimal_proof_of_concept_signatory_blindauthgate_and_browser_native_auth_ts">11.6. Minimal Proof of Concept: <code>Signatory</code>, <code>BlindAuthGate</code>, and Browser-Native <code>auth.ts</code></h3>
 <div class="paragraph">
 <p>In <code>rust-mint-poc</code>, we add two standalone library modules (not wired into <code>http.rs</code>)—<code>src/signatory.rs</code> (narrow key-isolation trait + <code>InMemorySignatory</code>) and <code>src/auth.rs</code> (non-regex matcher, padded/unpadded <code>authA</code> decoder, duplicate-<code>B_</code> batch guard, and an in-memory SQLite BAT burn store, with CAT validity passed in by the caller and <code>31002</code> used as a compact catch-all for malformed mint requests)—declared via a 2-line append to <code>src/lib.rs</code>.
 In <code>ts-wallet-poc</code>, we add zero-dependency browser-native <code>src/auth.ts</code> implementing non-regex endpoint matching, <code>dleq</code>-stripping <code>authA</code> serialization, mandatory-DLEQ BAT minting (<code>prepareBatOutputs</code> / <code>finalizeBatMint</code>), single-use <code>BatPool</code>, and <code>buildAuthHeaders</code> (refusing overlapping clear+blind rules on one request and flagging <code>skipNut19Retry</code>).</p>
 </div>
 <div class="sect3">
-<h4 id="_rust_mint_signatory_boundary_srcsignatory_rs">Rust Mint: <code>Signatory</code> Boundary (<code>src/signatory.rs</code>)</h4>
+<h4 id="_rust_mint_signatory_boundary_srcsignatory_rs">11.6.1. Rust Mint: <code>Signatory</code> Boundary (<code>src/signatory.rs</code>)</h4>
 <div class="listingblock">
 <div class="title">rust-mint-poc/src/signatory.rs</div>
 <div class="content">
@@ -628,7 +628,7 @@ In <code>ts-wallet-poc</code>, we add zero-dependency browser-native <code>src/a
 </div>
 </div>
 <div class="sect3">
-<h4 id="_rust_mint_nut_21nut_22_gate_and_bat_minting_srcauth_rs">Rust Mint: <code>NUT-21</code>/<code>NUT-22</code> Gate and BAT Minting (<code>src/auth.rs</code>)</h4>
+<h4 id="_rust_mint_nut_21nut_22_gate_and_bat_minting_srcauth_rs">11.6.2. Rust Mint: <code>NUT-21</code>/<code>NUT-22</code> Gate and BAT Minting (<code>src/auth.rs</code>)</h4>
 <div class="listingblock">
 <div class="title">rust-mint-poc/src/auth.rs</div>
 <div class="content">
@@ -898,7 +898,7 @@ In <code>ts-wallet-poc</code>, we add zero-dependency browser-native <code>src/a
 </div>
 </div>
 <div class="sect3">
-<h4 id="_typescript_wallet_non_regex_matcher_autha_batpool_and_mandatory_dleq_minting_srcauth_ts">TypeScript Wallet: Non-Regex Matcher, <code>authA</code>, <code>BatPool</code>, and Mandatory-DLEQ Minting (<code>src/auth.ts</code>)</h4>
+<h4 id="_typescript_wallet_non_regex_matcher_autha_batpool_and_mandatory_dleq_minting_srcauth_ts">11.6.3. TypeScript Wallet: Non-Regex Matcher, <code>authA</code>, <code>BatPool</code>, and Mandatory-DLEQ Minting (<code>src/auth.ts</code>)</h4>
 <div class="listingblock">
 <div class="title">ts-wallet-poc/src/auth.ts</div>
 <div class="content">
@@ -1190,7 +1190,7 @@ In <code>ts-wallet-poc</code>, we add zero-dependency browser-native <code>src/a
 </div>
 </div>
 <div class="sect2">
-<h3 id="_exercises">Exercises</h3>
+<h3 id="_exercises_4">11.7. Exercises</h3>
 <div class="olist arabic">
 <ol class="arabic">
 <li>
@@ -1209,7 +1209,7 @@ In <code>ts-wallet-poc</code>, we add zero-dependency browser-native <code>src/a
 </div>
 </div>
 <div class="sect2">
-<h3 id="_review_questions">Review Questions</h3>
+<h3 id="_review_questions_11">11.8. Review Questions</h3>
 <div class="paragraph">
 <p>Check your intuition before moving on (answers appear in <a href="/book/appd#appd_answer_key" data-book-nav="appd">Appendix D</a>).</p>
 </div>
@@ -1224,13 +1224,13 @@ In <code>ts-wallet-poc</code>, we add zero-dependency browser-native <code>src/a
 <p><a href="/book/appd#ans-ch11-q1-A" data-book-nav="appd">A. DLEQ encrypts the CAT inside the BAT during minting, and stripping dleq keeps the HTTP header length safely below 1,024 bytes.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch11-q1-B">B. DLEQ proves the Mint signed with its published key at issuance, while stripping dleq stops linking redemption back via e, s, and r.</a></p>
+<p><a href="/book/appd#ans-ch11-q1-B" data-book-nav="appd">B. DLEQ proves the Mint signed with its published key at issuance, while stripping dleq stops linking redemption back via e, s, and r.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch11-q1-C">C. DLEQ lets the Mint verify BATs without holding private key k, while stripping dleq stops an HTTP proxy from replaying the BAT elsewhere.</a></p>
+<p><a href="/book/appd#ans-ch11-q1-C" data-book-nav="appd">C. DLEQ lets the Mint verify BATs without holding private key k, while stripping dleq stops an HTTP proxy from replaying the BAT elsewhere.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch11-q1-D">D. DLEQ proves the user&#8217;s OIDC access token has not expired, while stripping dleq avoids base64url failures on nested JSON objects.</a></p>
+<p><a href="/book/appd#ans-ch11-q1-D" data-book-nav="appd">D. DLEQ proves the user&#8217;s OIDC access token has not expired, while stripping dleq avoids base64url failures on nested JSON objects.</a></p>
 </li>
 </ul>
 </div>
@@ -1247,13 +1247,13 @@ In <code>ts-wallet-poc</code>, we add zero-dependency browser-native <code>src/a
 <p><a href="/book/appd#ans-ch11-q2-A" data-book-nav="appd">A. Regexes cannot match HTTP query strings reliably, so NUT-21 permits glob wildcards (* and ?) anywhere inside a path segment.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch11-q2-B">B. Unbounded regexes risk backtracking, so NUT-21 permits only short anchored patterns under 64 characters without nested quantifiers.</a></p>
+<p><a href="/book/appd#ans-ch11-q2-B" data-book-nav="appd">B. Unbounded regexes risk backtracking, so NUT-21 permits only short anchored patterns under 64 characters without nested quantifiers.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch11-q2-C">C. Regex matching is case-insensitive by default, so NUT-21 permits only a leading * wildcard for matching Mint subdomains.</a></p>
+<p><a href="/book/appd#ans-ch11-q2-C" data-book-nav="appd">C. Regex matching is case-insensitive by default, so NUT-21 permits only a leading * wildcard for matching Mint subdomains.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch11-q2-D">D. Untrusted regexes risk ReDoS CPU stalls in wallets, so only exact path matches or a single trailing * prefix are allowed.</a></p>
+<p><a href="/book/appd#ans-ch11-q2-D" data-book-nav="appd">D. Untrusted regexes risk ReDoS CPU stalls in wallets, so only exact path matches or a single trailing * prefix are allowed.</a></p>
 </li>
 </ul>
 </div>
@@ -1270,13 +1270,13 @@ In <code>ts-wallet-poc</code>, we add zero-dependency browser-native <code>src/a
 <p><a href="/book/appd#ans-ch11-q3-A" data-book-nav="appd">A. Checking C == k*Y needs private key k on secp256k1, and a compromised Mint holding its mTLS cert can still call blind_sign online.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch11-q3-B">B. Checking P2PK witnesses needs the Signatory&#8217;s clock, and a remote Signatory cannot stop offline seed theft if the Mint DB leaks.</a></p>
+<p><a href="/book/appd#ans-ch11-q3-B" data-book-nav="appd">B. Checking P2PK witnesses needs the Signatory&#8217;s clock, and a remote Signatory cannot stop offline seed theft if the Mint DB leaks.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch11-q3-C">C. Checking double-spends needs private key k, and a remote Signatory cannot produce NUT-12 DLEQ proofs across an mTLS gRPC channel.</a></p>
+<p><a href="/book/appd#ans-ch11-q3-C" data-book-nav="appd">C. Checking double-spends needs private key k, and a remote Signatory cannot produce NUT-12 DLEQ proofs across an mTLS gRPC channel.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch11-q3-D">D. Checking OIDC JWT signatures needs private key k, and a remote Signatory cannot rotate keysets without restarting the HTTP Mint.</a></p>
+<p><a href="/book/appd#ans-ch11-q3-D" data-book-nav="appd">D. Checking OIDC JWT signatures needs private key k, and a remote Signatory cannot rotate keysets without restarting the HTTP Mint.</a></p>
 </li>
 </ul>
 </div>
@@ -1293,13 +1293,13 @@ In <code>ts-wallet-poc</code>, we add zero-dependency browser-native <code>src/a
 <p><a href="/book/appd#ans-ch11-q4-A" data-book-nav="appd">A. Wait one lease interval and then compensate to UNSPENT, assuming an unconfirmed payment was never routed over Lightning.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch11-q4-B">B. Mark the inputs SPENT and the quote PAID immediately, since persisting PaymentAttempted proves the Lightning payment succeeded.</a></p>
+<p><a href="/book/appd#ans-ch11-q4-B" data-book-nav="appd">B. Mark the inputs SPENT and the quote PAID immediately, since persisting PaymentAttempted proves the Lightning payment succeeded.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch11-q4-C">C. Fail closed and leave inputs PENDING, because refunding while an HTLC may settle risks paying the invoice and refunding ecash.</a></p>
+<p><a href="/book/appd#ans-ch11-q4-C" data-book-nav="appd">C. Fail closed and leave inputs PENDING, because refunding while an HTLC may settle risks paying the invoice and refunding ecash.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch11-q4-D">D. Delete the MeltSaga row and trigger a NUT-09 restore, because PaymentAttempted means the Lightning pay RPC was never dispatched.</a></p>
+<p><a href="/book/appd#ans-ch11-q4-D" data-book-nav="appd">D. Delete the MeltSaga row and trigger a NUT-09 restore, because PaymentAttempted means the Lightning pay RPC was never dispatched.</a></p>
 </li>
 </ul>
 </div>
@@ -1307,10 +1307,10 @@ In <code>ts-wallet-poc</code>, we add zero-dependency browser-native <code>src/a
 </div>
 </div>
 <div class="sect2">
-<h3 id="_looking_ahead">Looking Ahead</h3>
+<h3 id="_looking_ahead_4">11.9. Looking Ahead</h3>
 <div class="paragraph">
 <p>Two compromises in this chapter stem directly from <code>secp256k1</code> BDHKE: <code>Signatory::verify_proofs</code> needs private <code>k</code>, and <code>NUT-22</code> needs <code>NUT-12</code> DLEQ proofs on issuance (stripped on use).
-In <a href="/book/ch12#ch12_v3_bls_and_transcripts" data-book-nav="ch12">[ch12_v3_bls_and_transcripts]</a>, we step into Cashu&#8217;s draft <strong>Keysets v3</strong> architecture, where <strong>BLS12-381 pairings</strong> enable public signature verification without DLEQ and canonical TLV transcripts bind every transaction—and even request-bound v3 blind-auth tokens (<code>0xF1</code>)—cleanly.</p>
+In <a href="/book/ch12#ch12_v3_bls_and_transcripts" data-book-nav="ch12">Keysets v3: BLS12-381 Pairings and Whole-Transaction Transcripts</a>, we step into Cashu&#8217;s draft <strong>Keysets v3</strong> architecture, where <strong>BLS12-381 pairings</strong> enable public signature verification without DLEQ and canonical TLV transcripts bind every transaction—and even request-bound v3 blind-auth tokens (<code>0xF1</code>)—cleanly.</p>
 </div>
 </div>
 </div>

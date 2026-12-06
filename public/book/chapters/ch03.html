@@ -1,14 +1,14 @@
 <div class="sect1">
-<h2 id="ch03_cryptographic_foundations">Cryptographic Foundations</h2>
+<h2 id="ch03_cryptographic_foundations">Chapter 3. Cryptographic Foundations</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p>In <a href="/book/ch01#ch01_intro" data-book-nav="ch01">[ch01_intro]</a>, we checked blind-signature cancellation using ordinary integers (<code>G = 10</code>, <code>k = 7</code>, <code>K = 70</code>), and immediately saw why ordinary integers are insecure: anyone can divide <code>K / G = 7</code> to steal Bob&#8217;s private key. In <a href="/book/ch02#ch02_how_cashu_works" data-book-nav="ch02">[ch02_how_cashu_works]</a>, we treated <code>B_</code>, <code>C_</code>, and <code>C</code> as placeholder hex strings.</p>
+<p>In <a href="/book/ch01#ch01_intro" data-book-nav="ch01">Introduction</a>, we checked blind-signature cancellation using ordinary integers (<code>G = 10</code>, <code>k = 7</code>, <code>K = 70</code>), and immediately saw why ordinary integers are insecure: anyone can divide <code>K / G = 7</code> to steal Bob&#8217;s private key. In <a href="/book/ch02#ch02_how_cashu_works" data-book-nav="ch02">How Cashu Works</a>, we treated <code>B_</code>, <code>C_</code>, and <code>C</code> as placeholder hex strings.</p>
 </div>
 <div class="paragraph">
 <p>This chapter builds finite fields, modular inverses, elliptic-curve point arithmetic, compressed point encoding, and Cashu&#8217;s <code>hash_to_curve</code> function from scratch—using a tiny prime curve in prose so you can verify every step by hand, and implementing real 256-bit <code>secp256k1</code> primitives in both Rust and TypeScript.</p>
 </div>
 <div class="sect2">
-<h3 id="_finite_fields_clock_arithmetic_mod_p">Finite Fields: Clock Arithmetic (<code>mod p</code>)</h3>
+<h3 id="_finite_fields_clock_arithmetic_mod_p">3.1. Finite Fields: Clock Arithmetic (<code>mod p</code>)</h3>
 <div class="paragraph">
 <p>Elliptic-curve cryptography operates inside a <strong>finite field</strong> <code>F_p</code> (shorthand for "the finite field of size <code>p</code>")—the integers <code>{0, 1, 2, …, p - 1}</code> where <code>p</code> is a prime number, and every addition, subtraction, or multiplication wraps around <code>p</code> like hours on a clock. We write <code>a ≡ b (mod p)</code> (read "congruent to") to mean <code>a</code> and <code>b</code> land on the same clock position.</p>
 </div>
@@ -41,7 +41,7 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_elliptic_curves_over_a_finite_field">Elliptic Curves Over a Finite Field</h3>
+<h3 id="_elliptic_curves_over_a_finite_field">3.2. Elliptic Curves Over a Finite Field</h3>
 <div class="paragraph">
 <p>Bitcoin and deployed Cashu (<code>NUT-00</code>) use the <strong><code>secp256k1</code></strong> curve, defined by the equation:</p>
 </div>
@@ -78,7 +78,7 @@
 <p>Notice there are two different primes at work: <code>p = 43</code> is the clock size for coordinates <code>(x, y)</code>, while <code>n = 31</code> is the total number of points (the loop length before repeated additions wrap back to <code>O</code>). Because <code>n = 31</code> is prime (just like <code>secp256k1</code>), repeatedly adding any point except <code>O</code> to itself eventually visits every point on the curve.</p>
 </div>
 <div class="sect3">
-<h4 id="_point_negation_addition_and_doubling">Point Negation, Addition, and Doubling</h4>
+<h4 id="_point_negation_addition_and_doubling">3.2.1. Point Negation, Addition, and Doubling</h4>
 <div class="paragraph">
 <p>Over real numbers, elliptic-curve addition has a geometric <strong>chord-and-tangent rule</strong>: draw a straight line through two points <code>P</code> and <code>Q</code> (or the tangent line touching <code>P</code> when doubling <code>P + P</code>), find the third point <code>R'</code> where the line hits the curve, and reflect it vertically across the x-axis to get <code>R = P + Q</code>. A vertical line through <code>P</code> and its vertical mirror <code>-P</code> never hits the curve a third time—which is why we define the <strong>point at infinity <code>O</code></strong> as the group&#8217;s zero element:</p>
 </div>
@@ -142,9 +142,9 @@ y3 = (λ × (x1 - x3) - y1) mod p</code></pre>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_scalar_multiplication_k_g_and_one_way_hardness">Scalar Multiplication (<code>k · G</code>) and One-Way Hardness</h3>
+<h3 id="_scalar_multiplication_k_g_and_one_way_hardness">3.3. Scalar Multiplication (<code>k · G</code>) and One-Way Hardness</h3>
 <div class="paragraph">
-<p>Scalar multiplication <code>k · G</code> adds <code>k</code> copies of <code>G</code> starting from the identity <code>O</code>. Rather than adding <code>G</code> one step at a time, we use <strong>double-and-add</strong>—writing <code>k</code> in binary, doubling the running point at every bit, and adding it to the accumulator only when that bit is <code>1</code>. Watch <code>k = 13</code> (binary <code>1101</code>, echoing <a href="/book/ch02#ch02_how_cashu_works" data-book-nav="ch02">[ch02_how_cashu_works]</a>'s 13-sat split) on our <code>p = 43</code> curve:</p>
+<p>Scalar multiplication <code>k · G</code> adds <code>k</code> copies of <code>G</code> starting from the identity <code>O</code>. Rather than adding <code>G</code> one step at a time, we use <strong>double-and-add</strong>—writing <code>k</code> in binary, doubling the running point at every bit, and adding it to the accumulator only when that bit is <code>1</code>. Watch <code>k = 13</code> (binary <code>1101</code>, echoing <a href="/book/ch02#ch02_how_cashu_works" data-book-nav="ch02">How Cashu Works</a>'s 13-sat split) on our <code>p = 43</code> curve:</p>
 </div>
 <div class="imageblock">
 <div class="content">
@@ -181,12 +181,12 @@ n = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 </div>
 </div>
 <div class="sect2">
-<h3 id="_sec1_point_compression_02_and_03_prefixes">SEC1 Point Compression (<code>02</code> and <code>03</code> Prefixes)</h3>
+<h3 id="_sec1_point_compression_02_and_03_prefixes">3.4. SEC1 Point Compression (<code>02</code> and <code>03</code> Prefixes)</h3>
 <div class="paragraph">
 <p>A raw <code>secp256k1</code> point <code>(x, y)</code> has two 32-byte coordinates (64 bytes, or 65 bytes with a <code>0x04</code> prefix byte). <code>NUT-00</code> serializes curve points using the SEC1 elliptic-curve encoding standard as <strong>compressed public keys</strong>—just <strong>33 bytes</strong> (66 hex characters).</p>
 </div>
 <div class="paragraph">
-<p>Because <code>y² ≡ x³ + 7 (mod p)</code> has exactly two solutions for any valid <code>x</code>, every root <code>y</code> is paired with <code>p - y</code>.<sup class="footnote">[<a id="_footnoteref_1" class="footnote" href="#_footnotedef_1" title="View footnote.">1</a>]</sup> Since <code>p</code> is odd, one of <code>y</code> and <code>p - y</code> is always <strong>even</strong> and the other is always <strong>odd</strong>. Writing <code>||</code> for <strong>byte concatenation</strong> (gluing bytes end-to-end, not logical OR), a single prefix byte plus big-endian <code>x</code> (most-significant byte first) identifies the point uniquely:</p>
+<p>Because <code>y² ≡ x³ + 7 (mod p)</code> has exactly two solutions for any valid <code>x</code>, every root <code>y</code> is paired with <code>p - y</code>.<sup class="footnote">[<a id="_footnoteref_12" class="footnote" href="#_footnotedef_12" title="View footnote.">12</a>]</sup> Since <code>p</code> is odd, one of <code>y</code> and <code>p - y</code> is always <strong>even</strong> and the other is always <strong>odd</strong>. Writing <code>||</code> for <strong>byte concatenation</strong> (gluing bytes end-to-end, not logical OR), a single prefix byte plus big-endian <code>x</code> (most-significant byte first) identifies the point uniquely:</p>
 </div>
 <div class="ulist">
 <ul>
@@ -203,9 +203,9 @@ n = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 </div>
 </div>
 <div class="sect2">
-<h3 id="_hashing_to_the_curve_hash_to_curve">Hashing to the Curve (<code>hash_to_curve</code>)</h3>
+<h3 id="_hashing_to_the_curve_hash_to_curve">3.5. Hashing to the Curve (<code>hash_to_curve</code>)</h3>
 <div class="paragraph">
-<p>In <a href="/book/ch01#ch01_intro" data-book-nav="ch01">[ch01_intro]</a>, we noted that Alice starts with a random secret string <code>x</code> (following <code>NUT-00</code>, <code>x</code> here is the secret, not a curve x-coordinate) and converts it into a curve point <code>Y = hash_to_curve(x)</code>. Why can&#8217;t Alice just turn her secret <code>x</code> into a scalar <code>a</code> (for example, by hashing <code>x</code> into a number) and set <code>Y = a · G</code>?</p>
+<p>In <a href="/book/ch01#ch01_intro" data-book-nav="ch01">Introduction</a>, we noted that Alice starts with a random secret string <code>x</code> (following <code>NUT-00</code>, <code>x</code> here is the secret, not a curve x-coordinate) and converts it into a curve point <code>Y = hash_to_curve(x)</code>. Why can&#8217;t Alice just turn her secret <code>x</code> into a scalar <code>a</code> (for example, by hashing <code>x</code> into a number) and set <code>Y = a · G</code>?</p>
 </div>
 <div class="paragraph">
 <p>Because Bob&#8217;s public key <code>K = k · G</code> is already public! If Alice knows a scalar <code>a</code> such that <code>Y = a · G</code>, she can <strong>forge a valid Mint signature on that secret without ever contacting Bob</strong>:</p>
@@ -240,9 +240,9 @@ n = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 <p>Roughly half of all candidate <code>x</code> values make <code>x³ + 7</code> a square modulo <code>p</code>, so the loop succeeds in about two tries on average. Although <code>NUT-00</code> leaves the upper bound unstated, <code>cdk</code>, <code>cashu-ts</code>, and <code>nutshell</code> all cap the loop at <code>2^16 = 65,536</code> attempts (under uniform SHA-256 outputs, the chance of exhausting all tries is roughly <code>1 in 2^65536</code>—effectively zero).</p>
 </div>
 <div class="paragraph">
-<p>Here are the three official <code>NUT-00</code> test vectors (<code>tests/00-tests.md</code>):<sup class="footnote">[<a id="_footnoteref_2" class="footnote" href="#_footnotedef_2" title="View footnote.">2</a>]</sup></p>
+<p>Here are the three official <code>NUT-00</code> test vectors (<code>tests/00-tests.md</code>):<sup class="footnote">[<a id="_footnoteref_13" class="footnote" href="#_footnotedef_13" title="View footnote.">13</a>]</sup></p>
 </div>
-<table class="tableblock frame-all grid-all stretch">
+<div class="book-table-wrap"><table class="tableblock frame-all grid-all stretch">
 <colgroup>
 <col style="width: 33.3333%;">
 <col style="width: 16.6666%;">
@@ -272,12 +272,12 @@ n = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>026cdbe15362df59cd1dd3c9c11de8aedac2106eca69236ecd9fbe117af897be4f</code></p></td>
 </tr>
 </tbody>
-</table>
+</table></div>
 </div>
 <div class="sect2">
-<h3 id="_putting_it_together_hand_checkable_bdhke_preview">Putting It Together: Hand-Checkable BDHKE Preview</h3>
+<h3 id="_putting_it_together_hand_checkable_bdhke_preview">3.6. Putting It Together: Hand-Checkable BDHKE Preview</h3>
 <div class="paragraph">
-<p>As a bridge to <a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">[ch04_blind_signatures]</a>, watch <a href="/book/ch01#ch01_intro" data-book-nav="ch01">[ch01_intro]</a>'s blind signature run on our <code>p = 43</code> small curve (<code>G = (2, 12)</code>, Bob&#8217;s private key <code>k = 7</code>, public key <code>K = 7 · G = (25, 18)</code>):</p>
+<p>As a bridge to <a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">Blind Signatures: BDHKE and DLEQ Proofs</a>, watch <a href="/book/ch01#ch01_intro" data-book-nav="ch01">Introduction</a>'s blind signature run on our <code>p = 43</code> small curve (<code>G = (2, 12)</code>, Bob&#8217;s private key <code>k = 7</code>, public key <code>K = 7 · G = (25, 18)</code>):</p>
 </div>
 <div class="olist arabic">
 <ol class="arabic">
@@ -300,11 +300,11 @@ n = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 </div>
 </div>
 <div class="sect2">
-<h3 id="_contributor_map_where_secp256k1_hash_to_curve_live">Contributor Map: Where <code>secp256k1</code> &amp; <code>hash_to_curve</code> Live</h3>
+<h3 id="_contributor_map_where_secp256k1_hash_to_curve_live">3.7. Contributor Map: Where <code>secp256k1</code> &amp; <code>hash_to_curve</code> Live</h3>
 <div class="paragraph">
 <p>To inspect or contribute to curve parsing and <code>hash_to_curve</code> in the upstream repositories, start here:</p>
 </div>
-<table class="tableblock frame-all grid-all stretch">
+<div class="book-table-wrap"><table class="tableblock frame-all grid-all stretch">
 <colgroup>
 <col style="width: 24%;">
 <col style="width: 31%;">
@@ -341,15 +341,15 @@ n = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 <code>tests/test_crypto.py</code></p></td>
 </tr>
 </tbody>
-</table>
+</table></div>
 </div>
 <div class="sect2">
-<h3 id="_minimal_poc_milestone_real_secp256k1_hash_to_curve">Minimal PoC Milestone: Real <code>secp256k1</code> &amp; <code>hash_to_curve</code></h3>
+<h3 id="_minimal_poc_milestone_real_secp256k1_hash_to_curve">3.8. Minimal PoC Milestone: Real <code>secp256k1</code> &amp; <code>hash_to_curve</code></h3>
 <div class="paragraph">
 <p>We now add real 256-bit <code>secp256k1</code> point validation and <code>NUT-00</code> <code>hash_to_curve</code> to both halves of our book-extracted PoC—never shipping a toy curve in code. In Rust, we build directly on the <code>secp256k1</code> and <code>sha2</code> crates (mirroring <code>cashubtc/cdk</code>). In TypeScript, we implement the exact 256-bit <code>secp256k1</code> field, point addition, double-and-add scalar multiplication, SEC1 compression/decompression, a minimal self-contained SHA-256 helper, and <code>hashToCurve</code> from scratch using native <code>BigInt</code>—with zero third-party or Node-only dependencies so it runs identically in Node and browsers!</p>
 </div>
 <div class="sect3">
-<h4 id="_rust_secp256k1_primitives_coderust_mint_pocsrccurve_rs">Rust <code>secp256k1</code> Primitives (<code>code/rust-mint-poc/src/curve.rs</code>)</h4>
+<h4 id="_rust_secp256k1_primitives_coderust_mint_pocsrccurve_rs">3.8.1. Rust <code>secp256k1</code> Primitives (<code>code/rust-mint-poc/src/curve.rs</code>)</h4>
 <div class="paragraph">
 <p>First, export <code>pub mod curve;</code> from <code>src/lib.rs</code>:</p>
 </div>
@@ -438,7 +438,7 @@ n = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 </div>
 </div>
 <div class="sect3">
-<h4 id="_typescript_256_bit_secp256k1_from_scratch_codets_wallet_pocsrccurve_ts">TypeScript 256-Bit <code>secp256k1</code> From Scratch (<code>code/ts-wallet-poc/src/curve.ts</code>)</h4>
+<h4 id="_typescript_256_bit_secp256k1_from_scratch_codets_wallet_pocsrccurve_ts">3.8.2. TypeScript 256-Bit <code>secp256k1</code> From Scratch (<code>code/ts-wallet-poc/src/curve.ts</code>)</h4>
 <div class="paragraph">
 <p>In TypeScript, we implement the exact formulas from earlier in this chapter—modular exponentiation, Fermat inverse, point addition/doubling, double-and-add scalar multiplication, SEC1 decompression via <code>rhs^((p + 1) / 4) mod p</code>, a minimal FIPS 180-4 SHA-256 helper, and <code>NUT-00</code> <code>hashToCurve</code>—directly on 256-bit <code>secp256k1</code> with zero external or Node-only dependencies (note: this educational <code>BigInt</code> implementation is variable-time; production native code should use an audited constant-time library such as <code>libsecp256k1</code>, and production JavaScript should use an audited library such as <code>@noble/curves</code>, bearing in mind that JS JIT/GC runtimes cannot guarantee strict hardware-level constant time):</p>
 </div>
@@ -680,29 +680,29 @@ n = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 </div>
 </div>
 <div class="sect2">
-<h3 id="_real_world_cryptographic_footguns">Real-World Cryptographic Footguns</h3>
+<h3 id="_real_world_cryptographic_footguns">3.9. Real-World Cryptographic Footguns</h3>
 <div class="paragraph">
 <p>Production Cashu libraries have hit four subtle traps around these exact primitives:</p>
 </div>
 <div class="ulist">
 <ul>
 <li>
-<p><strong>UTF-8 ASCII bytes vs. hex-decoded bytes (the most common cross-implementation trap):</strong> The <code>tests/00-tests.md</code> test vectors feed 32 raw hex-decoded bytes into <code>hash_to_curve</code>. In production, however, the recommended format for a plain <code>Proof.secret</code> is a 64-character hex string, and <code>cdk</code> (<code>secret.as_bytes()</code>), <code>cashu-ts</code> (<code>new TextEncoder().encode(secret)</code>), and <code>nutshell</code> (<code>secret.encode("utf-8")</code>) all hash the <strong>64 UTF-8 ASCII bytes</strong> of that string—not the 32 decoded bytes! For example, the two-character text <code>"00"</code> is one byte (<code>0x00</code>) when hex-decoded, but two ASCII bytes (<code>0x30 0x30</code>) as UTF-8 text.<sup class="footnote">[<a id="_footnoteref_3" class="footnote" href="#_footnotedef_3" title="View footnote.">3</a>]</sup> Always hash the UTF-8 bytes of <code>Proof.secret</code>.</p>
+<p><strong>UTF-8 ASCII bytes vs. hex-decoded bytes (the most common cross-implementation trap):</strong> The <code>tests/00-tests.md</code> test vectors feed 32 raw hex-decoded bytes into <code>hash_to_curve</code>. In production, however, the recommended format for a plain <code>Proof.secret</code> is a 64-character hex string, and <code>cdk</code> (<code>secret.as_bytes()</code>), <code>cashu-ts</code> (<code>new TextEncoder().encode(secret)</code>), and <code>nutshell</code> (<code>secret.encode("utf-8")</code>) all hash the <strong>64 UTF-8 ASCII bytes</strong> of that string—not the 32 decoded bytes! For example, the two-character text <code>"00"</code> is one byte (<code>0x00</code>) when hex-decoded, but two ASCII bytes (<code>0x30 0x30</code>) as UTF-8 text.<sup class="footnote">[<a id="_footnoteref_14" class="footnote" href="#_footnotedef_14" title="View footnote.">14</a>]</sup> Always hash the UTF-8 bytes of <code>Proof.secret</code>.</p>
 </li>
 <li>
-<p><strong>Little-endian <code>hash_to_curve</code> counter:</strong> <code>NUT-00</code> mandates a 4-byte little-endian counter. Always serialize explicitly (<code>to_le_bytes()</code> in Rust, <code>DataView.setUint32(0, counter, true)</code> in JavaScript) rather than relying on host byte order.<sup class="footnote">[<a id="_footnoteref_4" class="footnote" href="#_footnotedef_4" title="View footnote.">4</a>]</sup></p>
+<p><strong>Little-endian <code>hash_to_curve</code> counter:</strong> <code>NUT-00</code> mandates a 4-byte little-endian counter. Always serialize explicitly (<code>to_le_bytes()</code> in Rust, <code>DataView.setUint32(0, counter, true)</code> in JavaScript) rather than relying on host byte order.<sup class="footnote">[<a id="_footnoteref_15" class="footnote" href="#_footnotedef_15" title="View footnote.">15</a>]</sup></p>
 </li>
 <li>
-<p><strong>Lenient UTF-8 / lone UTF-16 surrogates:</strong> JavaScript&#8217;s <code>TextDecoder</code> and <code>TextEncoder</code> silently replace malformed byte sequences or lone UTF-16 surrogates with <code>U+FFFD</code>, which can make two distinct malformed inputs hash to identical <code>Y</code> points.<sup class="footnote">[<a id="_footnoteref_5" class="footnote" href="#_footnotedef_5" title="View footnote.">5</a>]</sup> Reject lone surrogates before hashing (<code>hashSecretToCurve</code> above).</p>
+<p><strong>Lenient UTF-8 / lone UTF-16 surrogates:</strong> JavaScript&#8217;s <code>TextDecoder</code> and <code>TextEncoder</code> silently replace malformed byte sequences or lone UTF-16 surrogates with <code>U+FFFD</code>, which can make two distinct malformed inputs hash to identical <code>Y</code> points.<sup class="footnote">[<a id="_footnoteref_16" class="footnote" href="#_footnotedef_16" title="View footnote.">16</a>]</sup> Reject lone surrogates before hashing (<code>hashSecretToCurve</code> above).</p>
 </li>
 <li>
-<p><strong>Uncompressed, off-curve, and infinity points:</strong> For <code>NUT-00</code>'s <code>secp256k1</code> wire format, enforce strict 33-byte (<code>02</code>/<code>03</code>) compressed SEC1 encoding (later v3 BLS12-381 extensions use 48-byte points; <a href="/book/ch12#ch12_v3_bls_and_transcripts" data-book-nav="ch12">[ch12_v3_bls_and_transcripts]</a>), check <code>x &lt; p</code> and <code>y² ≡ x³ + 7 (mod p)</code>, and reject the point at infinity (<code>O</code>) wherever a real public key, blinded message, or signature is expected.<sup class="footnote">[<a id="_footnoteref_6" class="footnote" href="#_footnotedef_6" title="View footnote.">6</a>]</sup></p>
+<p><strong>Uncompressed, off-curve, and infinity points:</strong> For <code>NUT-00</code>'s <code>secp256k1</code> wire format, enforce strict 33-byte (<code>02</code>/<code>03</code>) compressed SEC1 encoding (later v3 BLS12-381 extensions use 48-byte points; <a href="/book/ch12#ch12_v3_bls_and_transcripts" data-book-nav="ch12">Keysets v3: BLS12-381 Pairings and Whole-Transaction Transcripts</a>), check <code>x &lt; p</code> and <code>y² ≡ x³ + 7 (mod p)</code>, and reject the point at infinity (<code>O</code>) wherever a real public key, blinded message, or signature is expected.<sup class="footnote">[<a id="_footnoteref_17" class="footnote" href="#_footnotedef_17" title="View footnote.">17</a>]</sup></p>
 </li>
 </ul>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_hands_on_exercises">Hands-On Exercises</h3>
+<h3 id="_hands_on_exercises_3">3.10. Hands-On Exercises</h3>
 <div class="olist arabic">
 <ol class="arabic">
 <li>
@@ -718,7 +718,7 @@ n = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 </div>
 </div>
 <div class="sect2">
-<h3 id="_review_questions">Review Questions</h3>
+<h3 id="_review_questions_3">3.11. Review Questions</h3>
 <div class="paragraph">
 <p>Check your intuition before moving on (answers appear in <a href="/book/appd#appd_answer_key" data-book-nav="appd">Appendix D</a>).</p>
 </div>
@@ -733,13 +733,13 @@ n = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 <p><a href="/book/appd#ans-ch03-q1-A" data-book-nav="appd">A. Scalar multiplication a * G produces an uncompressed 65-byte point that Cashu tokens reject.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch03-q1-B">B. Knowing a lets Alice forge a valid signature C = a * K = k * Y without ever contacting Bob.</a></p>
+<p><a href="/book/appd#ans-ch03-q1-B" data-book-nav="appd">B. Knowing a lets Alice forge a valid signature C = a * K = k * Y without ever contacting Bob.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch03-q1-C">C. Points generated as a * G cannot be negated when Alice later tries to unblind Bob&#8217;s C_.</a></p>
+<p><a href="/book/appd#ans-ch03-q1-C" data-book-nav="appd">C. Points generated as a * G cannot be negated when Alice later tries to unblind Bob&#8217;s C_.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch03-q1-D">D. Bob&#8217;s Mint cannot verify C == k * Y unless Y has an even y-coordinate from hash_to_curve.</a></p>
+<p><a href="/book/appd#ans-ch03-q1-D" data-book-nav="appd">D. Bob&#8217;s Mint cannot verify C == k * Y unless Y has an even y-coordinate from hash_to_curve.</a></p>
 </li>
 </ul>
 </div>
@@ -756,13 +756,13 @@ n = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 <p><a href="/book/appd#ans-ch03-q2-A" data-book-nav="appd">A. Field prime p, because private keys are multiplied directly against curve coordinates (x, y).</a></p>
 </li>
 <li>
-<p><a href="#ans-ch03-q2-B">B. Either p or n works interchangeably because both primes have identical 256-bit lengths.</a></p>
+<p><a href="/book/appd#ans-ch03-q2-B" data-book-nav="appd">B. Either p or n works interchangeably because both primes have identical 256-bit lengths.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch03-q2-C">C. Group order n, because repeated additions of G wrap back to O after n steps.</a></p>
+<p><a href="/book/appd#ans-ch03-q2-C" data-book-nav="appd">C. Group order n, because repeated additions of G wrap back to O after n steps.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch03-q2-D">D. The smaller 32-bit hash_to_curve counter modulus so scalars stay compatible with LE32.</a></p>
+<p><a href="/book/appd#ans-ch03-q2-D" data-book-nav="appd">D. The smaller 32-bit hash_to_curve counter modulus so scalars stay compatible with LE32.</a></p>
 </li>
 </ul>
 </div>
@@ -779,13 +779,13 @@ n = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 <p><a href="/book/appd#ans-ch03-q3-A" data-book-nav="appd">A. The 64 UTF-8 ASCII bytes of the secret string itself, not the 32 hex-decoded bytes.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch03-q3-B">B. The 32 raw hex-decoded bytes, matching how the three tests/00-tests.md vectors are written.</a></p>
+<p><a href="/book/appd#ans-ch03-q3-B" data-book-nav="appd">B. The 32 raw hex-decoded bytes, matching how the three tests/00-tests.md vectors are written.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch03-q3-C">C. Either encoding works as long as the wallet prepends a 0x02 prefix before hashing.</a></p>
+<p><a href="/book/appd#ans-ch03-q3-C" data-book-nav="appd">C. Either encoding works as long as the wallet prepends a 0x02 prefix before hashing.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch03-q3-D">D. The 32-byte SHA-256 digest of the secret with no NUT-00 domain separator prefix.</a></p>
+<p><a href="/book/appd#ans-ch03-q3-D" data-book-nav="appd">D. The 32-byte SHA-256 digest of the secret with no NUT-00 domain separator prefix.</a></p>
 </li>
 </ul>
 </div>
@@ -802,13 +802,13 @@ n = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 <p><a href="/book/appd#ans-ch03-q4-A" data-book-nav="appd">A. Every valid x-coordinate has one positive root y, and 0x02/0x03 flags whether x is compressed.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch03-q4-B">B. 0x02 means the point came from hash_to_curve, while 0x03 means it is a Mint public key K.</a></p>
+<p><a href="/book/appd#ans-ch03-q4-B" data-book-nav="appd">B. 0x02 means the point came from hash_to_curve, while 0x03 means it is a Mint public key K.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch03-q4-C">C. The 32-byte x-coordinate already stores y in its lowest bit, so the prefix is just padding.</a></p>
+<p><a href="/book/appd#ans-ch03-q4-C" data-book-nav="appd">C. The 32-byte x-coordinate already stores y in its lowest bit, so the prefix is just padding.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch03-q4-D">D. For any valid x, y^2 = x^3 + 7 (mod p) has one even and one odd root, which 0x02/0x03 selects.</a></p>
+<p><a href="/book/appd#ans-ch03-q4-D" data-book-nav="appd">D. For any valid x, y^2 = x^3 + 7 (mod p) has one even and one odd root, which 0x02/0x03 selects.</a></p>
 </li>
 </ul>
 </div>
@@ -816,31 +816,30 @@ n = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 </div>
 </div>
 <div class="sect2">
-<h3 id="_what_comes_next">What Comes Next</h3>
+<h3 id="_what_comes_next_3">3.12. What Comes Next</h3>
 <div class="paragraph">
-<p>You now have working 256-bit <code>secp256k1</code> primitives in both Rust (<code>libsecp256k1</code>) and TypeScript (pure educational <code>BigInt</code> matching every <code>NUT-00</code> <code>hash_to_curve</code> vector): finite fields, modular inverses, point addition and scalar multiplication, strict 33-byte SEC1 compression, and <code>NUT-00</code> <code>hash_to_curve</code>. In <a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">[ch04_blind_signatures]</a>, we put these exact primitives to work implementing full BDHKE blinding, signing, unblinding, verification, and <code>NUT-12</code> DLEQ proofs across our Rust Mint and TypeScript Wallet.</p>
+<p>You now have working 256-bit <code>secp256k1</code> primitives in both Rust (<code>libsecp256k1</code>) and TypeScript (pure educational <code>BigInt</code> matching every <code>NUT-00</code> <code>hash_to_curve</code> vector): finite fields, modular inverses, point addition and scalar multiplication, strict 33-byte SEC1 compression, and <code>NUT-00</code> <code>hash_to_curve</code>. In <a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">Blind Signatures: BDHKE and DLEQ Proofs</a>, we put these exact primitives to work implementing full BDHKE blinding, signing, unblinding, verification, and <code>NUT-12</code> DLEQ proofs across our Rust Mint and TypeScript Wallet.</p>
 </div>
 </div>
 </div>
 </div>
 <div id="footnotes">
-<hr>
-<div class="footnote" id="_footnotedef_1">
-<a href="#_footnoteref_1">1</a>. Neither our <code>n = 31</code> small curve nor <code>secp256k1</code> has any <code>(x, y)</code> point with <code>y = 0</code>, because a point with <code>y = 0</code> would be its own negative (order 2), which cannot occur in a group of odd prime order.
+<div class="footnote" id="_footnotedef_12">
+<a href="#_footnoteref_12">12</a>. Neither our <code>n = 31</code> small curve nor <code>secp256k1</code> has any <code>(x, y)</code> point with <code>y = 0</code>, because a point with <code>y = 0</code> would be its own negative (order 2), which cannot occur in a group of odd prime order.
 </div>
-<div class="footnote" id="_footnotedef_2">
-<a href="#_footnoteref_2">2</a>. The <code>Counter</code> column is independently verified; <code>tests/00-tests.md</code> only comments that vector 3 takes multiple iterations, though vector 2 also hits on <code>counter = 3</code>.
+<div class="footnote" id="_footnotedef_13">
+<a href="#_footnoteref_13">13</a>. The <code>Counter</code> column is independently verified; <code>tests/00-tests.md</code> only comments that vector 3 takes multiple iterations, though vector 2 also hits on <code>counter = 3</code>.
 </div>
-<div class="footnote" id="_footnotedef_3">
-<a href="#_footnoteref_3">3</a>. <code>cashubtc/nuts#452</code>.
+<div class="footnote" id="_footnotedef_14">
+<a href="#_footnoteref_14">14</a>. <code>cashubtc/nuts#452</code>.
 </div>
-<div class="footnote" id="_footnotedef_4">
-<a href="#_footnoteref_4">4</a>. <code>cashubtc/cashu-ts#1123</code>.
+<div class="footnote" id="_footnotedef_15">
+<a href="#_footnoteref_15">15</a>. <code>cashubtc/cashu-ts#1123</code>.
 </div>
-<div class="footnote" id="_footnotedef_5">
-<a href="#_footnoteref_5">5</a>. <code>cashubtc/cashu-ts#1097</code>.
+<div class="footnote" id="_footnotedef_16">
+<a href="#_footnoteref_16">16</a>. <code>cashubtc/cashu-ts#1097</code>.
 </div>
-<div class="footnote" id="_footnotedef_6">
-<a href="#_footnoteref_6">6</a>. <code>cashubtc/cashu-ts#781</code>.
+<div class="footnote" id="_footnotedef_17">
+<a href="#_footnoteref_17">17</a>. <code>cashubtc/cashu-ts#781</code>.
 </div>
 </div>

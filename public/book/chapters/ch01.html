@@ -1,5 +1,5 @@
 <div class="sect1 pagenumrestart">
-<h2 id="ch01_intro">Introduction</h2>
+<h2 id="ch01_intro">Chapter 1. Introduction</h2>
 <div class="sectionbody">
 <div class="paragraph">
 <p>Every Bitcoin transaction leaves a permanent public record on-chain. Lightning Network payments often require liquidity channels, online nodes, and routing hops. Cashu adds a third layer sitting above Bitcoin and Lightning: bitcoin-denominated digital bearer ecash issued by a server called a <strong>Mint</strong>, where blind signatures stop the Mint from linking the coins it issues to the coins it later redeems when the protocol is used normally.</p>
@@ -8,7 +8,7 @@
 <p>The price is <strong>custody</strong>. The Mint holds the underlying bitcoin and issues cryptographic IOUs in return. Understanding what a Mint can see, what it cannot see, and what happens if it misbehaves decides whether Cashu fits your use case.</p>
 </div>
 <div class="sect2">
-<h3 id="_what_is_chaumian_ecash">What Is Chaumian Ecash?</h3>
+<h3 id="_what_is_chaumian_ecash">1.1. What Is Chaumian Ecash?</h3>
 <div class="paragraph">
 <p>In a traditional digital ledger (a bank or a custodial Lightning wallet), the server maintains an account table: <em>Alice has 10,000 sats (satoshis, the smallest unit of Bitcoin); Alice sends 2,000 sats to Carol</em>. The server sees every balance, every counterparty, and every payment graph.</p>
 </div>
@@ -21,7 +21,7 @@
 <div class="openblock">
 <div class="content">
 <div class="paragraph">
-<p>Think of a physical envelope lined with carbon paper (simplified from the two-step quote-then-mint flow in <a href="/book/ch02#ch02_how_cashu_works" data-book-nav="ch02">[ch02_how_cashu_works]</a>):</p>
+<p>Think of a physical envelope lined with carbon paper (simplified from the two-step quote-then-mint flow in <a href="/book/ch02#ch02_how_cashu_works" data-book-nav="ch02">How Cashu Works</a>):</p>
 </div>
 <div class="imageblock">
 <div class="content">
@@ -64,12 +64,12 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_blind_signature_intuition_checkable_toy_numbers">Blind-Signature Intuition: Checkable Toy Numbers</h3>
+<h3 id="_blind_signature_intuition_checkable_toy_numbers">1.2. Blind-Signature Intuition: Checkable Toy Numbers</h3>
 <div class="paragraph">
-<p>Before introducing elliptic curves in <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">[ch03_cryptographic_foundations]</a> and <a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">[ch04_blind_signatures]</a>, we can verify the exact algebraic cancellation behind Cashu&#8217;s blind signatures using grade-school arithmetic.</p>
+<p>Before introducing elliptic curves in <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">Cryptographic Foundations</a> and <a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">Blind Signatures: BDHKE and DLEQ Proofs</a>, we can verify the exact algebraic cancellation behind Cashu&#8217;s blind signatures using grade-school arithmetic.</p>
 </div>
 <div class="paragraph">
-<p>A Cashu Mint maintains a separate key pair for each coin denomination it supports (for example, 1, 2, 4, …, 64 sats), grouped into a <strong>keyset</strong> and published via <code>GET /v1/keys</code> (<code>NUT-01</code>, <a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">[ch05_keysets_and_mints]</a>). Each denomination needs its own key because the signing key itself binds a coin to its face value—a signature made with Bob&#8217;s 64-sat key can only be redeemed for 64 sats (on the wire, each coin carries its <code>amount</code> and keyset <code>id</code> so Bob knows which key to check, <a href="/book/ch02#ch02_how_cashu_works" data-book-nav="ch02">[ch02_how_cashu_works]</a>). Suppose Bob is issuing 64-sat notes: everyone agrees on a public base number <code>G = 10</code> (the <strong>generator</strong>), and Bob picks a secret multiplier <code>k = 7</code> (his <strong>private key</strong>) and publishes <code>K = k * G = 7 * 10 = 70</code> (his <strong>public key</strong>).</p>
+<p>A Cashu Mint maintains a separate key pair for each coin denomination it supports (for example, 1, 2, 4, …, 64 sats), grouped into a <strong>keyset</strong> and published via <code>GET /v1/keys</code> (<code>NUT-01</code>, <a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">Keysets, Denominations, Fees, and Mint Info</a>). Each denomination needs its own key because the signing key itself binds a coin to its face value—a signature made with Bob&#8217;s 64-sat key can only be redeemed for 64 sats (on the wire, each coin carries its <code>amount</code> and keyset <code>id</code> so Bob knows which key to check, <a href="/book/ch02#ch02_how_cashu_works" data-book-nav="ch02">How Cashu Works</a>). Suppose Bob is issuing 64-sat notes: everyone agrees on a public base number <code>G = 10</code> (the <strong>generator</strong>), and Bob picks a secret multiplier <code>k = 7</code> (his <strong>private key</strong>) and publishes <code>K = k * G = 7 * 10 = 70</code> (his <strong>public key</strong>).</p>
 </div>
 <div class="paragraph">
 <p>Cashu marks blinded values with a trailing underscore (<code>_</code>). Walk through each step by hand:</p>
@@ -140,7 +140,7 @@
 <p><strong>Why ordinary integers are only a teaching model:</strong> Ordinary arithmetic proves the cancellation algebra, not security. With <code>G = 10</code>, the last digit of <code>B_ = 36</code> gives away <code>Y = 6</code>, and anyone can divide <code>K / G = 70 / 10 = 7</code> to recover Bob&#8217;s private key <code>k</code>. Real Cashu runs this exact algebra on the <code>secp256k1</code> elliptic curve (using <code>·</code> for curve multiplication)—the <strong>Blind Diffie-Hellman Key Exchange (BDHKE)</strong>—where <code>K = k · G</code> is fast to compute, recovering <code>k</code> from <code>K</code> is infeasible, and computing <code>C = k · Y</code> from <code>(G, K, Y)</code> without <code>k</code> (the computational Diffie-Hellman problem) is likewise infeasible.</p>
 </div>
 <div class="paragraph">
-<p><strong>From secret <code>x</code> to curve point <code>Y</code>:</strong> In real Cashu, Alice does not pick <code>Y</code> directly (otherwise she could pick <code>Y</code> as a known multiple of <code>G</code> and forge <code>C</code> from <code>K</code>—we prove why in <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">[ch03_cryptographic_foundations]</a>). She picks a random secret text string <code>x</code>, runs a one-way converter <code>Y = hash_to_curve(x)</code>, and sends <code>(x, C)</code> to Carol. At spend time, Bob recomputes <code>Y = hash_to_curve(x)</code> to verify <code>C</code> and record the coin spent (<code>NUT-00</code> speaks of recording <code>x</code>; <code>NUT-07</code> identifies proof state by <code>Y</code>).</p>
+<p><strong>From secret <code>x</code> to curve point <code>Y</code>:</strong> In real Cashu, Alice does not pick <code>Y</code> directly (otherwise she could pick <code>Y</code> as a known multiple of <code>G</code> and forge <code>C</code> from <code>K</code>—we prove why in <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">Cryptographic Foundations</a>). She picks a random secret text string <code>x</code>, runs a one-way converter <code>Y = hash_to_curve(x)</code>, and sends <code>(x, C)</code> to Carol. At spend time, Bob recomputes <code>Y = hash_to_curve(x)</code> to verify <code>C</code> and record the coin spent (<code>NUT-00</code> speaks of recording <code>x</code>; <code>NUT-07</code> identifies proof state by <code>Y</code>).</p>
 </div>
 </td>
 </tr>
@@ -148,11 +148,11 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_where_cashu_fits_in_the_bitcoin_stack">Where Cashu Fits in the Bitcoin Stack</h3>
+<h3 id="_where_cashu_fits_in_the_bitcoin_stack">1.3. Where Cashu Fits in the Bitcoin Stack</h3>
 <div class="paragraph">
 <p>Each layer of the Bitcoin stack trades off self-custody, privacy, and infrastructure complexity differently:</p>
 </div>
-<table class="tableblock frame-all grid-all stretch">
+<div class="book-table-wrap"><table class="tableblock frame-all grid-all stretch">
 <colgroup>
 <col style="width: 25%;">
 <col style="width: 25%;">
@@ -199,18 +199,18 @@
 <td class="tableblock halign-left valign-top"><p class="tableblock">Plain HTTP client storing small bearer tokens</p></td>
 </tr>
 </tbody>
-</table>
+</table></div>
 <div class="paragraph">
 <p>Most Cashu Mints use standard Lightning payment invoices (called <code>BOLT11</code> invoices) to accept deposits and pay withdrawals, turning one Lightning node into an ecash issuer for thousands of lightweight wallets. Receiving ecash requires no inbound Lightning liquidity—only an HTTP call to swap at the Mint—though funding a Mint or melting out to Lightning still depends on the Mint&#8217;s Lightning liquidity.</p>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_trust_and_privacy_trade_offs">Trust and Privacy Trade-Offs</h3>
+<h3 id="_trust_and_privacy_trade_offs">1.4. Trust and Privacy Trade-Offs</h3>
 <div class="paragraph">
 <p>Separate what the math guarantees from what you must trust.</p>
 </div>
 <div class="sect3">
-<h4 id="_what_you_must_trust_the_mint_with">What You Must Trust the Mint With</h4>
+<h4 id="_what_you_must_trust_the_mint_with">1.4.1. What You Must Trust the Mint With</h4>
 <div class="ulist">
 <ul>
 <li>
@@ -223,20 +223,20 @@
 <p><strong>Availability:</strong> If a Mint goes offline, coins issued by that Mint cannot be swapped or melted until it returns.</p>
 </li>
 <li>
-<p><strong>Bearer &amp; backup risk:</strong> Ecash is a bearer instrument: lose your device without a backup—or paste a token into the wrong chat—and whoever swaps it first owns the sats. Optional deterministic secrets (<code>NUT-13</code>, <a href="/book/ch08#ch08_wallets_and_recovery" data-book-nav="ch08">[ch08_wallets_and_recovery]</a>) let wallets recover unspent coins from a single seed phrase.</p>
+<p><strong>Bearer &amp; backup risk:</strong> Ecash is a bearer instrument: lose your device without a backup—or paste a token into the wrong chat—and whoever swaps it first owns the sats. Optional deterministic secrets (<code>NUT-13</code>, <a href="/book/ch08#ch08_wallets_and_recovery" data-book-nav="ch08">Deterministic Wallets, Counters, and Recovery</a>) let wallets recover unspent coins from a single seed phrase.</p>
 </li>
 </ul>
 </div>
 </div>
 <div class="sect3">
-<h4 id="_what_blind_signatures_protectand_their_real_world_limits">What Blind Signatures Protect—and Their Real-World Limits</h4>
+<h4 id="_what_blind_signatures_protectand_their_real_world_limits">1.4.2. What Blind Signatures Protect—and Their Real-World Limits</h4>
 <div class="paragraph">
 <p>For a uniformly random blinding factor <code>r</code>, <code>B_ = Y + r · G</code> reveals no information about <code>Y</code> (and wallets must use fresh, never-reused secrets <code>x</code> so coins remain unlinkable and unspent). Blinding alone, however, does not stop leaks or attacks around the math:</p>
 </div>
 <div class="ulist">
 <ul>
 <li>
-<p><strong>Key mismatch vs. unique keysets (<code>NUT-12</code> DLEQ):</strong> Because Alice does not know Bob&#8217;s secret <code>k</code>, a malicious Mint could sign Alice&#8217;s coin with a mismatched private key <code>k' ≠ k</code> (silently corrupting <code>C</code> under <code>K</code>). Optional <code>NUT-12</code> DLEQ proofs (Discrete Log Equality—a zero-knowledge receipt proving Bob signed with the key behind <code>K</code>) let Alice detect any mismatch against <code>K</code> and also let Carol verify Bob&#8217;s signature offline; whenever a Mint or token supplies a DLEQ proof, a <code>NUT-12</code>-supporting wallet <strong>MUST</strong> verify it. By contrast, if a Mint advertises a valid, <strong>unique</strong> keyset <code>K'</code> solely for Alice and signs consistently with <code>k'</code>, DLEQ against <code>K'</code> will pass—so defending against targeted keysets also relies on checking keys against a shared public view. Wallets <strong>SHOULD</strong> strip the entire <code>dleq</code> field before sending a proof back to the Mint, because the DLEQ challenge <code>e</code> and response <code>s</code> Bob issued—as well as Alice&#8217;s blinding factor <code>r</code>—can each link the redeemed coin back to issuance (<a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">[ch04_blind_signatures]</a>).</p>
+<p><strong>Key mismatch vs. unique keysets (<code>NUT-12</code> DLEQ):</strong> Because Alice does not know Bob&#8217;s secret <code>k</code>, a malicious Mint could sign Alice&#8217;s coin with a mismatched private key <code>k' ≠ k</code> (silently corrupting <code>C</code> under <code>K</code>). Optional <code>NUT-12</code> DLEQ proofs (Discrete Log Equality—a zero-knowledge receipt proving Bob signed with the key behind <code>K</code>) let Alice detect any mismatch against <code>K</code> and also let Carol verify Bob&#8217;s signature offline; whenever a Mint or token supplies a DLEQ proof, a <code>NUT-12</code>-supporting wallet <strong>MUST</strong> verify it. By contrast, if a Mint advertises a valid, <strong>unique</strong> keyset <code>K'</code> solely for Alice and signs consistently with <code>k'</code>, DLEQ against <code>K'</code> will pass—so defending against targeted keysets also relies on checking keys against a shared public view. Wallets <strong>SHOULD</strong> strip the entire <code>dleq</code> field before sending a proof back to the Mint, because the DLEQ challenge <code>e</code> and response <code>s</code> Bob issued—as well as Alice&#8217;s blinding factor <code>r</code>—can each link the redeemed coin back to issuance (<a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">Blind Signatures: BDHKE and DLEQ Proofs</a>).</p>
 </li>
 <li>
 <p><strong>Wallet fingerprinting:</strong> If different wallet apps format the plain secret string <code>x</code> differently, a Mint can identify which software created a coin. <code>NUT-00</code> recommends generating plain secrets as 64-character hex strings from 32 random bytes.<sup class="footnote">[<a id="_footnoteref_4" class="footnote" href="#_footnotedef_4" title="View footnote.">4</a>]</sup></p>
@@ -252,11 +252,11 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_the_nuts_specification">The NUTs Specification</h3>
+<h3 id="_the_nuts_specification">1.5. The NUTs Specification</h3>
 <div class="paragraph">
 <p>Cashu is specified by a numbered set of Markdown documents in <code>cashubtc/nuts</code> called <strong>NUTs</strong>—short for <strong>N</strong>otation, <strong>U</strong>sage, and <strong>T</strong>erminology.<sup class="footnote">[<a id="_footnoteref_6" class="footnote" href="#_footnotedef_6" title="View footnote.">6</a>]</sup> Every Mint and Wallet must implement the seven mandatory NUTs and may implement optional extensions:</p>
 </div>
-<table class="tableblock frame-all grid-all stretch">
+<div class="book-table-wrap"><table class="tableblock frame-all grid-all stretch">
 <colgroup>
 <col style="width: 20%;">
 <col style="width: 60%;">
@@ -277,13 +277,13 @@
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-07</code> – <code>NUT-30</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Token state checks (<code>07</code>), spending conditions (<code>10</code>/<code>11</code>/<code>14</code>), offline ecash signature validation via DLEQ proofs (<code>12</code>), deterministic secrets (<code>13</code>), payment requests (<code>18</code>/<code>26</code>), Lightning <code>BOLT11</code>/<code>BOLT12</code> (<code>23</code>/<code>25</code>), and more (see <a href="/book/appa#appa_nuts_index" data-book-nav="appa">[appa_nuts_index]</a>)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Token state checks (<code>07</code>), spending conditions (<code>10</code>/<code>11</code>/<code>14</code>), offline ecash signature validation via DLEQ proofs (<code>12</code>), deterministic secrets (<code>13</code>), payment requests (<code>18</code>/<code>26</code>), Lightning <code>BOLT11</code>/<code>BOLT12</code> (<code>23</code>/<code>25</code>), and more (see <a href="/book/appa#appa_nuts_index" data-book-nav="appa">NUTs Specification Index</a>)</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Optional</p></td>
 </tr>
 </tbody>
-</table>
+</table></div>
 <div class="paragraph">
-<p>Draft v3 proposals (such as BLS12-381 signatures and Nutroot spending conditions) are not yet merged into the core spec; we cover them separately in <a href="/book/ch12#ch12_v3_bls_and_transcripts" data-book-nav="ch12">[ch12_v3_bls_and_transcripts]</a> and <a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">[ch13_v3_nutroot_and_blinding]</a>.</p>
+<p>Draft v3 proposals (such as BLS12-381 signatures and Nutroot spending conditions) are not yet merged into the core spec; we cover them separately in <a href="/book/ch12#ch12_v3_bls_and_transcripts" data-book-nav="ch12">Keysets v3: BLS12-381 Pairings and Whole-Transaction Transcripts</a> and <a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">Nutroot and Key Blinding: Private Spending Trees</a>.</p>
 </div>
 <div class="admonitionblock tip">
 <table>
@@ -304,11 +304,11 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_contributor_map_where_this_lives_in_production">Contributor Map: Where This Lives in Production</h3>
+<h3 id="_contributor_map_where_this_lives_in_production">1.6. Contributor Map: Where This Lives in Production</h3>
 <div class="paragraph">
 <p>Before we write our minimal Mint and Wallet, note how the three primary upstream implementations organize these exact layers so you can jump straight into their repositories:</p>
 </div>
-<table class="tableblock frame-all grid-all stretch">
+<div class="book-table-wrap"><table class="tableblock frame-all grid-all stretch">
 <colgroup>
 <col style="width: 25%;">
 <col style="width: 37.5%;">
@@ -338,12 +338,12 @@
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>cashu/mint/app.py</code>, <code>cashu/mint/ledger.py</code>, <code>cashu/wallet/wallet.py</code></p></td>
 </tr>
 </tbody>
-</table>
+</table></div>
 </div>
 <div class="sect2">
-<h3 id="_minimal_proof_of_concept_poc_milestone_initializing_the_workspace">Minimal Proof-of-Concept (PoC) Milestone: Initializing the Workspace</h3>
+<h3 id="_minimal_proof_of_concept_poc_milestone_initializing_the_workspace">1.7. Minimal Proof-of-Concept (PoC) Milestone: Initializing the Workspace</h3>
 <div class="paragraph">
-<p>As outlined in the Preface, this chapter lays the foundation for both codebases (<code>code/rust-mint-poc/</code> and <code>code/ts-wallet-poc/</code> hold the finished Chapter 14 codebase and manifests—including <code>Cargo.toml</code> with <code>[lints.rust] unsafe_code = "forbid"</code>, <code>package.json</code>, and <code>tsconfig.json</code>—while <code>generated/ch01/</code> holds the extracted Chapter 1 snapshot; see <a href="/book/appb#appb_minimal_poc_architecture" data-book-nav="appb">[appb_minimal_poc_architecture]</a>):</p>
+<p>As outlined in the Preface, this chapter lays the foundation for both codebases (<code>code/rust-mint-poc/</code> and <code>code/ts-wallet-poc/</code> hold the finished Chapter 14 codebase and manifests—including <code>Cargo.toml</code> with <code>[lints.rust] unsafe_code = "forbid"</code>, <code>package.json</code>, and <code>tsconfig.json</code>—while <code>generated/ch01/</code> holds the extracted Chapter 1 snapshot; see <a href="/book/appb#appb_minimal_poc_architecture" data-book-nav="appb">Minimal Proof-of-Concept Architecture</a>):</p>
 </div>
 <div class="ulist">
 <ul>
@@ -356,10 +356,10 @@
 </ul>
 </div>
 <div class="paragraph">
-<p>We wire up our first HTTP handshake: a PoC-only <code>GET /health</code> endpoint outside the Cashu spec (production Mints do not serve <code>/health</code>, so <code>Wallet.connect()</code> targets our local Mint until we add <code>/v1/keys</code> in <a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">[ch05_keysets_and_mints]</a>), a minimal <code>GET /v1/info</code> stub (production <code>cdk</code> and <code>cashu-ts</code> wallets expect the <code>nuts</code> object added in <a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">[ch05_keysets_and_mints]</a>), and a JSON error helper borrowing <code>NUT-00</code>'s <code>{"detail": "route not found", "code": 10000}</code> shape (using an unregistered PoC-local code <code>10000</code>).</p>
+<p>We wire up our first HTTP handshake: a PoC-only <code>GET /health</code> endpoint outside the Cashu spec (production Mints do not serve <code>/health</code>, so <code>Wallet.connect()</code> targets our local Mint until we add <code>/v1/keys</code> in <a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">Keysets, Denominations, Fees, and Mint Info</a>), a minimal <code>GET /v1/info</code> stub (production <code>cdk</code> and <code>cashu-ts</code> wallets expect the <code>nuts</code> object added in <a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">Keysets, Denominations, Fees, and Mint Info</a>), and a JSON error helper borrowing <code>NUT-00</code>'s <code>{"detail": "route not found", "code": 10000}</code> shape (using an unregistered PoC-local code <code>10000</code>).</p>
 </div>
 <div class="sect3">
-<h4 id="_the_rust_mint_coderust_mint_poc">The Rust Mint (<code>code/rust-mint-poc/</code>)</h4>
+<h4 id="_the_rust_mint_coderust_mint_poc">1.7.1. The Rust Mint (<code>code/rust-mint-poc/</code>)</h4>
 <div class="paragraph">
 <p>First, <code>src/lib.rs</code> declares <code>MintConfig</code> and exports our transport-agnostic <code>http</code> module:</p>
 </div>
@@ -525,7 +525,7 @@
 </div>
 </div>
 <div class="sect3">
-<h4 id="_the_typescript_wallet_codets_wallet_poc">The TypeScript Wallet (<code>code/ts-wallet-poc/</code>)</h4>
+<h4 id="_the_typescript_wallet_codets_wallet_poc">1.7.2. The TypeScript Wallet (<code>code/ts-wallet-poc/</code>)</h4>
 <div class="paragraph">
 <p><code>NUT-00</code> requires stripping trailing slashes from Mint URLs in serialized tokens, and <code>MintClient</code> applies the same normalization to its HTTP base URL while accepting an injectable <code>fetchFn</code> for deterministic unit tests:</p>
 </div>
@@ -624,7 +624,7 @@
 </div>
 </div>
 <div class="sect3">
-<h4 id="_running_the_live_handshake">Running the Live Handshake</h4>
+<h4 id="_running_the_live_handshake">1.7.3. Running the Live Handshake</h4>
 <div class="openblock">
 <div class="content">
 <div class="paragraph">
@@ -649,7 +649,7 @@ node <span class="nt">--input-type</span><span class="o">=</span>module <span cl
 </div>
 </div>
 <div class="sect2">
-<h3 id="_hands_on_exercises">Hands-On Exercises</h3>
+<h3 id="_hands_on_exercises">1.8. Hands-On Exercises</h3>
 <div class="olist arabic">
 <ol class="arabic">
 <li>
@@ -665,7 +665,7 @@ node <span class="nt">--input-type</span><span class="o">=</span>module <span cl
 </div>
 </div>
 <div class="sect2">
-<h3 id="_review_questions">Review Questions</h3>
+<h3 id="_review_questions">1.9. Review Questions</h3>
 <div class="paragraph">
 <p>Check your intuition before moving on (answers appear in <a href="/book/appd#appd_answer_key" data-book-nav="appd">Appendix D</a>).</p>
 </div>
@@ -680,13 +680,13 @@ node <span class="nt">--input-type</span><span class="o">=</span>module <span cl
 <p><a href="/book/appd#ans-ch01-q1-A" data-book-nav="appd">A. Alice encrypts the serial number with Carol&#8217;s public key before handing the sealed envelope to Bob.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch01-q1-B">B. Bob deletes his database of issued blind signatures as soon as Alice disconnects from the Mint.</a></p>
+<p><a href="/book/appd#ans-ch01-q1-B" data-book-nav="appd">B. Bob deletes his database of issued blind signatures as soon as Alice disconnects from the Mint.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch01-q1-C">C. Bob stamps the sealed envelope without seeing the serial, and Alice unseals it before paying Carol.</a></p>
+<p><a href="/book/appd#ans-ch01-q1-C" data-book-nav="appd">C. Bob stamps the sealed envelope without seeing the serial, and Alice unseals it before paying Carol.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch01-q1-D">D. Bob compares his mint stamp C_ with Carol&#8217;s C, but Lightning routing scrambles C in transit.</a></p>
+<p><a href="/book/appd#ans-ch01-q1-D" data-book-nav="appd">D. Bob compares his mint stamp C_ with Carol&#8217;s C, but Lightning routing scrambles C in transit.</a></p>
 </li>
 </ul>
 </div>
@@ -703,13 +703,13 @@ node <span class="nt">--input-type</span><span class="o">=</span>module <span cl
 <p><a href="/book/appd#ans-ch01-q2-A" data-book-nav="appd">A. Double-spending, by recording every redeemed serial in a spent list and rejecting repeats.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch01-q2-B">B. Double-spending, because a valid blind signature mathematically proves the coin is fresh.</a></p>
+<p><a href="/book/appd#ans-ch01-q2-B" data-book-nav="appd">B. Double-spending, because a valid blind signature mathematically proves the coin is fresh.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch01-q2-C">C. Custodial loss, by letting Carol reclaim her sats on-chain even if Bob shuts down.</a></p>
+<p><a href="/book/appd#ans-ch01-q2-C" data-book-nav="appd">C. Custodial loss, by letting Carol reclaim her sats on-chain even if Bob shuts down.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch01-q2-D">D. Fractional-reserve issuance, because blind signatures publish every satoshi to a public ledger.</a></p>
+<p><a href="/book/appd#ans-ch01-q2-D" data-book-nav="appd">D. Fractional-reserve issuance, because blind signatures publish every satoshi to a public ledger.</a></p>
 </li>
 </ul>
 </div>
@@ -726,13 +726,13 @@ node <span class="nt">--input-type</span><span class="o">=</span>module <span cl
 <p><a href="/book/appd#ans-ch01-q3-A" data-book-nav="appd">A. Alice actually divides C_ by her blinding factor r = 3 rather than subtracting either value.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch01-q3-B">B. Multiplying (Y + r × G) by k scaled the mask into r × (k × G) = r × K, which public K cancels.</a></p>
+<p><a href="/book/appd#ans-ch01-q3-B" data-book-nav="appd">B. Multiplying (Y + r × G) by k scaled the mask into r × (k × G) = r × K, which public K cancels.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch01-q3-C">C. Subtracting r × G (30) is enough because Alice added 30 before Bob signed the blinded message.</a></p>
+<p><a href="/book/appd#ans-ch01-q3-C" data-book-nav="appd">C. Subtracting r × G (30) is enough because Alice added 30 before Bob signed the blinded message.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch01-q3-D">D. Subtracting 210 only works because Alice applies SHA-256 to C_ to remove both r and G.</a></p>
+<p><a href="/book/appd#ans-ch01-q3-D" data-book-nav="appd">D. Subtracting 210 only works because Alice applies SHA-256 to C_ to remove both r and G.</a></p>
 </li>
 </ul>
 </div>
@@ -749,13 +749,13 @@ node <span class="nt">--input-type</span><span class="o">=</span>module <span cl
 <p><a href="/book/appd#ans-ch01-q4-A" data-book-nav="appd">A. It proves the coin is still unspent so Carol never swaps it; stripping it keeps tokens compact.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch01-q4-B">B. It detects a key mismatch against public key K; stripping it removes r, e, and s that link issuance.</a></p>
+<p><a href="/book/appd#ans-ch01-q4-B" data-book-nav="appd">B. It detects a key mismatch against public key K; stripping it removes r, e, and s that link issuance.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch01-q4-C">C. It proves Bob holds matching Bitcoin reserves on Lightning; stripping it hides Alice&#8217;s balance.</a></p>
+<p><a href="/book/appd#ans-ch01-q4-C" data-book-nav="appd">C. It proves Bob holds matching Bitcoin reserves on Lightning; stripping it hides Alice&#8217;s balance.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch01-q4-D">D. It is mandatory under NUT-00 for every proof, and wallets only strip it when melting to Lightning.</a></p>
+<p><a href="/book/appd#ans-ch01-q4-D" data-book-nav="appd">D. It is mandatory under NUT-00 for every proof, and wallets only strip it when melting to Lightning.</a></p>
 </li>
 </ul>
 </div>
@@ -763,15 +763,14 @@ node <span class="nt">--input-type</span><span class="o">=</span>module <span cl
 </div>
 </div>
 <div class="sect2">
-<h3 id="_what_comes_next">What Comes Next</h3>
+<h3 id="_what_comes_next">1.10. What Comes Next</h3>
 <div class="paragraph">
-<p>Our Mint and Wallet can talk over HTTP, and you have checked the blind-signature cancellation algebra by hand. But there is a hole: Bob checks his spent-secrets list at redemption, and even if Carol asks a supporting Mint for proof state (<code>NUT-07</code>), a state check neither reserves the proof nor proves it was ever issued. When and how must Carol swap a coin (<code>NUT-03</code>) to be sure Alice did not already spend a copy, and what exact bytes travel between the three parties? In <a href="/book/ch02#ch02_how_cashu_works" data-book-nav="ch02">[ch02_how_cashu_works]</a>, we answer both questions by tracing 13 sats through their full four-stage lifecycle—Minting, Peer-to-Peer Transfer, Swapping, and Melting—and defining the four core <code>NUT-00</code> data structures (<code>BlindedMessage</code>, <code>BlindSignature</code>, <code>Proof</code>, and <code>Token</code>) in both Rust and TypeScript.</p>
+<p>Our Mint and Wallet can talk over HTTP, and you have checked the blind-signature cancellation algebra by hand. But there is a hole: Bob checks his spent-secrets list at redemption, and even if Carol asks a supporting Mint for proof state (<code>NUT-07</code>), a state check neither reserves the proof nor proves it was ever issued. When and how must Carol swap a coin (<code>NUT-03</code>) to be sure Alice did not already spend a copy, and what exact bytes travel between the three parties? In <a href="/book/ch02#ch02_how_cashu_works" data-book-nav="ch02">How Cashu Works</a>, we answer both questions by tracing 13 sats through their full four-stage lifecycle—Minting, Peer-to-Peer Transfer, Swapping, and Melting—and defining the four core <code>NUT-00</code> data structures (<code>BlindedMessage</code>, <code>BlindSignature</code>, <code>Proof</code>, and <code>Token</code>) in both Rust and TypeScript.</p>
 </div>
 </div>
 </div>
 </div>
 <div id="footnotes">
-<hr>
 <div class="footnote" id="_footnotedef_1">
 <a href="#_footnoteref_1">1</a>. <code>cashubtc/nuts#45</code>.
 </div>

@@ -1,12 +1,12 @@
 <div class="sect1">
-<h2 id="ch06_tokens_and_swaps">Proofs, Tokens, Swaps, and Double-Spend Prevention</h2>
+<h2 id="ch06_tokens_and_swaps">Chapter 6. Proofs, Tokens, Swaps, and Double-Spend Prevention</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p>With Mint discovery, verified keysets, and fee math in place (<a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">[ch05_keysets_and_mints]</a>), we can now move ecash between users.
+<p>With Mint discovery, verified keysets, and fee math in place (<a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">Keysets, Denominations, Fees, and Mint Info</a>), we can now move ecash between users.
 In this chapter we pack proofs into compact offline tokens (<code>cashuB</code> and <code>crawB</code>), select coins accurately under fees, settle proofs at the Mint (<code>POST /v1/swap</code>), inspect spent states (<code>POST /v1/checkstate</code>), and defend against concurrent double-spends.</p>
 </div>
 <div class="sect2">
-<h3 id="_why_offline_tokens_need_a_swap_to_settle">Why Offline Tokens Need a Swap to Settle</h3>
+<h3 id="_why_offline_tokens_need_a_swap_to_settle">6.1. Why Offline Tokens Need a Swap to Settle</h3>
 <div class="paragraph">
 <p>Because a Cashu <code>Proof</code> is pure data—<code>{amount, id, secret, C}</code>—Alice can hand a token to Carol over a chat message, a QR code, or an NFC tap without either wallet touching the Mint.
 That offline handoff is fast and private, <strong>but it is not yet settled</strong>.
@@ -20,31 +20,31 @@ Once the Mint marks Alice&#8217;s proofs <code>SPENT</code>, Alice&#8217;s copie
 </div>
 </div>
 <div class="sect2">
-<h3 id="_token_v4_serialization_cashub_cbor_and_crawb_binary">Token V4 Serialization: <code>cashuB</code> (CBOR) and <code>crawB</code> (Binary)</h3>
+<h3 id="_token_v4_serialization_cashub_cbor_and_crawb_binary">6.2. Token V4 Serialization: <code>cashuB</code> (CBOR) and <code>crawB</code> (Binary)</h3>
 <div class="paragraph">
 <p>Early Cashu serialized tokens as base64-encoded JSON (<code>cashuA</code>, V3, deprecated in <code>NUT-00</code>).
 JSON is easy to read, but it bloats QR codes and text messages: every 33-byte compressed signature <code>C</code> expands into 66 ASCII hex characters, and every proof repeats the same keyset <code>id</code>.</p>
 </div>
 <div class="paragraph">
-<p><code>NUT-00</code> replaces V3 with <strong>Token V4</strong> (<code>cashuB</code>), which encodes a single-Mint token using <strong>CBOR</strong> (Concise Binary Object Representation, RFC 8949—a compact binary cousin of JSON that stores byte arrays directly instead of hex strings)<sup class="footnote">[<a id="_footnoteref_1" class="footnote" href="#_footnotedef_1" title="View footnote.">1</a>]</sup>.
-For text transports, the CBOR bytes are wrapped in <code>base64url</code> (a text-safe encoding for links and QR codes); for byte-oriented transports like NFC, the raw binary form (<code>crawB</code>) drops base64 entirely<sup class="footnote">[<a id="_footnoteref_2" class="footnote" href="#_footnotedef_2" title="View footnote.">2</a>]</sup>:</p>
+<p><code>NUT-00</code> replaces V3 with <strong>Token V4</strong> (<code>cashuB</code>), which encodes a single-Mint token using <strong>CBOR</strong> (Concise Binary Object Representation, RFC 8949—a compact binary cousin of JSON that stores byte arrays directly instead of hex strings)<sup class="footnote">[<a id="_footnoteref_35" class="footnote" href="#_footnotedef_35" title="View footnote.">35</a>]</sup>.
+For text transports, the CBOR bytes are wrapped in <code>base64url</code> (a text-safe encoding for links and QR codes); for byte-oriented transports like NFC, the raw binary form (<code>crawB</code>) drops base64 entirely<sup class="footnote">[<a id="_footnoteref_36" class="footnote" href="#_footnotedef_36" title="View footnote.">36</a>]</sup>:</p>
 </div>
 <div id="fig_token_v4_cbor" class="imageblock text-center">
 <div class="content">
 <img src="/book/images/ch06-token-v4-cbor.svg" alt="Token V4 cashuB and crawB CBOR schema" width="100%">
 </div>
-<div class="title">Figure 1. Token V4 text (cashuB) and raw binary (crawB) envelopes wrapping the same RFC 8949 CBOR map</div>
+<div class="title">Figure 4. Token V4 text (cashuB) and raw binary (crawB) envelopes wrapping the same RFC 8949 CBOR map</div>
 </div>
 <div class="paragraph">
 <p>For <code>cashuB</code>, encoders may omit trailing <code>=</code> padding characters (and may prepend an optional <code>cashu:</code> URI scheme), while decoders <strong>MUST</strong> accept both padded and unpadded strings.
 Decoders <strong>MUST</strong> also ignore unknown map keys so newer protocol extensions do not break older wallets; map key order is insignificant, meaning two compliant encoders can produce different byte sequences for the same token.</p>
 </div>
 <div class="sect3">
-<h4 id="_the_token_v4_cbor_map_schema">The Token V4 CBOR Map Schema</h4>
+<h4 id="_the_token_v4_cbor_map_schema">6.2.1. The Token V4 CBOR Map Schema</h4>
 <div class="paragraph">
 <p>To eliminate repeated fields, Token V4 groups proofs by keyset ID and uses single-letter keys:</p>
 </div>
-<table class="tableblock frame-all grid-all stretch">
+<div class="book-table-wrap"><table class="tableblock frame-all grid-all stretch">
 <colgroup>
 <col style="width: 12.5%;">
 <col style="width: 12.5%;">
@@ -124,10 +124,10 @@ Decoders <strong>MUST</strong> also ignore unknown map keys so newer protocol ex
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>p[]</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>w</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">text string (optional)</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Spending-condition witness (<a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">[ch09_spending_conditions]</a>)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Spending-condition witness (<a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">Spending Conditions: P2PK, Multisig, Timelocks, and HTLCs</a>)</p></td>
 </tr>
 </tbody>
-</table>
+</table></div>
 <div class="paragraph">
 <p>On <code>NUT-00</code>'s official single-keyset vector (<code>tests/00-tests.md</code>), the 234-character padded <code>cashuB...=</code> string and the 175-byte <code>crawB</code> payload (5-byte <code>crawB</code> prefix + 170 CBOR bytes) wrap the exact same 170 CBOR bytes.
 The sketch below uses CBOR diagnostic notation (where <code>h'...'</code> marks raw hex byte strings, abbreviated); keys are shown in <code>m, u, d, t</code> order for readability, whereas the raw vector begins with <code>t</code> (permitted by <code>NUT-00</code>'s order-insensitivity rule):</p>
@@ -147,7 +147,7 @@ The sketch below uses CBOR diagnostic notation (where <code>h'...'</code> marks 
 </div>
 </div>
 <div class="sect2">
-<h3 id="_swapping_proofs_nut_03_post_v1swap">Swapping Proofs (<code>NUT-03</code>: <code>POST /v1/swap</code>)</h3>
+<h3 id="_swapping_proofs_nut_03_post_v1swap">6.3. Swapping Proofs (<code>NUT-03</code>: <code>POST /v1/swap</code>)</h3>
 <div class="paragraph">
 <p>A swap exchanges existing <code>Proof</code> inputs for freshly blind-signed <code>BlindSignature</code> outputs in one HTTP round-trip.
 On a keyset charging <code>100 ppk</code> (<code>1</code> sat fee for one input), Carol settles a <code>4</code>-sat proof received from Alice into <code>1 + 2 = 3</code> sats of fresh outputs:</p>
@@ -178,9 +178,9 @@ On a keyset charging <code>100 ppk</code> (<code>1</code> sat fee for one input)
 </div>
 </div>
 <div class="paragraph">
-<p>A Mint enforces five <strong>pre-database validation rules</strong> before acquiring a write lock, followed by <strong>database reservation checks</strong> during the reservation transaction<sup class="footnote">[<a id="_footnoteref_3" class="footnote" href="#_footnotedef_3" title="View footnote.">3</a>]</sup>:</p>
+<p>A Mint enforces five <strong>pre-database validation rules</strong> before acquiring a write lock, followed by <strong>database reservation checks</strong> during the reservation transaction<sup class="footnote">[<a id="_footnoteref_37" class="footnote" href="#_footnotedef_37" title="View footnote.">37</a>]</sup>:</p>
 </div>
-<table class="tableblock frame-all grid-all stretch">
+<div class="book-table-wrap"><table class="tableblock frame-all grid-all stretch">
 <colgroup>
 <col style="width: 25%;">
 <col style="width: 50%;">
@@ -196,7 +196,7 @@ On a keyset charging <code>100 ppk</code> (<code>1</code> sat fee for one input)
 <tbody>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><strong>Pre-DB:</strong> Bounds</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Non-empty <code>inputs</code>/<code>outputs</code> (<code>11005</code> in <code>cdk</code> and our PoC); lengths at most <code>max_array_length</code> (advertised in <code>NUT-06</code>)<sup class="footnote">[<a id="_footnoteref_4" class="footnote" href="#_footnotedef_4" title="View footnote.">4</a>]</sup></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Non-empty <code>inputs</code>/<code>outputs</code> (<code>11005</code> in <code>cdk</code> and our PoC); lengths at most <code>max_array_length</code> (advertised in <code>NUT-06</code>)<sup class="footnote">[<a id="_footnoteref_38" class="footnote" href="#_footnotedef_38" title="View footnote.">38</a>]</sup></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>11005</code>, <code>11014</code>, <code>11015</code></p></td>
 </tr>
 <tr>
@@ -211,7 +211,7 @@ On a keyset charging <code>100 ppk</code> (<code>1</code> sat fee for one input)
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><strong>Pre-DB:</strong> Signatures</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Every input satisfies <code>C == k · Y</code> (<code>10001</code>), plus <code>NUT-10</code>/<code>11</code>/<code>14</code> spending conditions in production Mints (<a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">[ch09_spending_conditions]</a>)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Every input satisfies <code>C == k · Y</code> (<code>10001</code>), plus <code>NUT-10</code>/<code>11</code>/<code>14</code> spending conditions in production Mints (<a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">Spending Conditions: P2PK, Multisig, Timelocks, and HTLCs</a>)</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>10001</code></p></td>
 </tr>
 <tr>
@@ -225,10 +225,10 @@ On a keyset charging <code>100 ppk</code> (<code>1</code> sat fee for one input)
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>11001</code>, <code>11002</code>, <code>11003</code>, <code>11004</code></p></td>
 </tr>
 </tbody>
-</table>
+</table></div>
 <div class="paragraph">
 <p>Why does the Mint reject reusing a previously signed <code>B_</code> even if the inputs pay for it?
-Because <code>NUT-09</code> restore maps each blinded point <code>B_</code> to one stored blind signature <code>C_</code> (and DLEQ): persisting <code>B_</code> prevents re-signing the same blinded point, and persisting its corresponding <code>C_</code> enables recovery in <a href="/book/ch08#ch08_wallets_and_recovery" data-book-nav="ch08">[ch08_wallets_and_recovery]</a>.</p>
+Because <code>NUT-09</code> restore maps each blinded point <code>B_</code> to one stored blind signature <code>C_</code> (and DLEQ): persisting <code>B_</code> prevents re-signing the same blinded point, and persisting its corresponding <code>C_</code> enables recovery in <a href="/book/ch08#ch08_wallets_and_recovery" data-book-nav="ch08">Deterministic Wallets, Counters, and Recovery</a>.</p>
 </div>
 <div class="paragraph">
 <p>Two wallet-side rules protect user privacy on every swap:</p>
@@ -239,32 +239,32 @@ Because <code>NUT-09</code> restore maps each blinded point <code>B_</code> to o
 <p><strong>Sort output amounts ascending (<code>NUT-03</code> SHOULD):</strong> Ordering outputs as <code>[1, 2, 4, 8]</code> rather than <code>[send_split, change_split]</code> removes the obvious payment-versus-change ordering signal (though total amounts and request timing remain observable).</p>
 </li>
 <li>
-<p><strong>Strip <code>dleq</code> from inputs (<code>NUT-12</code>):</strong> As established in <a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">[ch04_blind_signatures]</a>, sending <code>Proof.dleq</code> back to the Mint leaks the blinding factor <code>r</code> (and lets Bob link <code>{e, s}</code> to issuance); wallets should strip the entire <code>dleq</code> object before serializing <code>PostSwapRequest</code>.</p>
+<p><strong>Strip <code>dleq</code> from inputs (<code>NUT-12</code>):</strong> As established in <a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">Blind Signatures: BDHKE and DLEQ Proofs</a>, sending <code>Proof.dleq</code> back to the Mint leaks the blinding factor <code>r</code> (and lets Bob link <code>{e, s}</code> to issuance); wallets should strip the entire <code>dleq</code> object before serializing <code>PostSwapRequest</code>.</p>
 </li>
 </ul>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_the_proof_state_machine_nut_07_and_concurrency">The Proof State Machine (<code>NUT-07</code>) and Concurrency</h3>
+<h3 id="_the_proof_state_machine_nut_07_and_concurrency">6.4. The Proof State Machine (<code>NUT-07</code>) and Concurrency</h3>
 <div class="paragraph">
-<p>To prevent double-spends while handling concurrent requests—including slow Lightning melts in <a href="/book/ch07#ch07_minting_and_melting" data-book-nav="ch07">[ch07_minting_and_melting]</a>—a Mint tracks every proof&#8217;s <code>Y = hash_to_curve(secret)</code> through a three-state machine (<code>NUT-07</code>), shown in <a href="#fig_proof_state_machine">NUT-07 proof state transitions tracked per Y-point on the Mint</a>:</p>
+<p>To prevent double-spends while handling concurrent requests—including slow Lightning melts in <a href="/book/ch07#ch07_minting_and_melting" data-book-nav="ch07">Minting and Melting: Lightning and Quotes</a>—a Mint tracks every proof&#8217;s <code>Y = hash_to_curve(secret)</code> through a three-state machine (<code>NUT-07</code>), shown in <a href="#fig_proof_state_machine">NUT-07 proof state transitions tracked per Y-point on the Mint</a>:</p>
 </div>
 <div id="fig_proof_state_machine" class="imageblock text-center">
 <div class="content">
 <img src="/book/images/ch06-proof-state-machine.svg" alt="NUT-07 proof state machine" width="100%">
 </div>
-<div class="title">Figure 2. NUT-07 proof state transitions tracked per Y-point on the Mint</div>
+<div class="title">Figure 5. NUT-07 proof state transitions tracked per Y-point on the Mint</div>
 </div>
 <div class="ulist">
 <ul>
 <li>
-<p><strong><code>UNSPENT</code>:</strong> The Mint has no record of <code>Y</code> as pending or spent. Because blind signing hid <code>Y</code> at issuance, a Mint cannot tell an unspent coin apart from an unseen <code>Y</code>, so Mints return <code>UNSPENT</code> for unknown <code>Y</code> points<sup class="footnote">[<a id="_footnoteref_5" class="footnote" href="#_footnotedef_5" title="View footnote.">5</a>]</sup>.</p>
+<p><strong><code>UNSPENT</code>:</strong> The Mint has no record of <code>Y</code> as pending or spent. Because blind signing hid <code>Y</code> at issuance, a Mint cannot tell an unspent coin apart from an unseen <code>Y</code>, so Mints return <code>UNSPENT</code> for unknown <code>Y</code> points<sup class="footnote">[<a id="_footnoteref_39" class="footnote" href="#_footnotedef_39" title="View footnote.">39</a>]</sup>.</p>
 </li>
 <li>
 <p><strong><code>PENDING</code>:</strong> The proof is locked inside an in-flight swap or melt. A competing request observing <code>PENDING</code> is rejected with <code>11002</code> (<code>proofs are pending</code>). If local signing fails—or a Lightning payment is <strong>confirmed</strong> failed—a compensating write deletes the <code>PENDING</code> row so <code>Y</code> returns to <code>UNSPENT</code>. If a Lightning backend times out with an <strong>unknown</strong> outcome, the Mint must keep the proofs <code>PENDING</code> until reconciliation establishes whether the payment succeeded.</p>
 </li>
 <li>
-<p><strong><code>SPENT</code>:</strong> The proof can no longer be spent. Any replay fails with <code>11001</code> (<code>proofs already spent</code>) for as long as the Mint retains the keyset&#8217;s spent-point records (which may be discarded after <code>final_expiry</code>, <a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">[ch05_keysets_and_mints]</a>).</p>
+<p><strong><code>SPENT</code>:</strong> The proof can no longer be spent. Any replay fails with <code>11001</code> (<code>proofs already spent</code>) for as long as the Mint retains the keyset&#8217;s spent-point records (which may be discarded after <code>final_expiry</code>, <a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">Keysets, Denominations, Fees, and Mint Info</a>).</p>
 </li>
 </ul>
 </div>
@@ -274,9 +274,9 @@ Querying by <code>Y</code> lets a wallet check spent status without exposing the
 However, <code>NUT-07</code> warns that repeatedly polling <code>/v1/checkstate</code> to watch whether a recipient has claimed a sent token helps the Mint correlate sender and receiver.</p>
 </div>
 <div class="sect3">
-<h4 id="_stopping_concurrent_double_spends_the_two_transaction_saga">Stopping Concurrent Double-Spends: The Two-Transaction Saga</h4>
+<h4 id="_stopping_concurrent_double_spends_the_two_transaction_saga">6.4.1. Stopping Concurrent Double-Spends: The Two-Transaction Saga</h4>
 <div class="paragraph">
-<p>Without locking around state checks, two concurrent requests carrying the same <code>Y</code> can both read <code>UNSPENT</code>, sign fresh outputs, and redeem the same coin twice<sup class="footnote">[<a id="_footnoteref_6" class="footnote" href="#_footnotedef_6" title="View footnote.">6</a>]</sup>.
+<p>Without locking around state checks, two concurrent requests carrying the same <code>Y</code> can both read <code>UNSPENT</code>, sign fresh outputs, and redeem the same coin twice<sup class="footnote">[<a id="_footnoteref_40" class="footnote" href="#_footnotedef_40" title="View footnote.">40</a>]</sup>.
 So why not hold one database lock across the entire swap or melt?
 Holding a lock during signing or external Lightning payments would freeze other users while one request is in flight.</p>
 </div>
@@ -287,7 +287,7 @@ Holding a lock during signing or external Lightning payments would freeze other 
 <div class="content">
 <img src="/book/images/ch06-swap-saga.svg" alt="Two-transaction swap saga sequence" width="100%">
 </div>
-<div class="title">Figure 3. Two-transaction atomic swap saga preventing concurrent double-spends</div>
+<div class="title">Figure 6. Two-transaction atomic swap saga preventing concurrent double-spends</div>
 </div>
 <div class="paragraph">
 <p>How databases enforce TX1 depends on their concurrency model:</p>
@@ -298,7 +298,7 @@ Holding a lock during signing or external Lightning payments would freeze other 
 <p><strong>SQLite (one writer at a time):</strong> <code>BEGIN IMMEDIATE</code> acquires the write lock up front before reading <code>proofs</code>, serializing concurrent writers. A competing writer either waits, times out with <code>SQLITE_BUSY</code> (surfacing as <code>10000</code> in our PoC), observes <code>PENDING</code> (<code>11002</code>) after TX1 commits, or observes <code>SPENT</code> (<code>11001</code>) after TX2 commits.</p>
 </li>
 <li>
-<p><strong>PostgreSQL (many concurrent writers):</strong> <code>SELECT ... FOR UPDATE</code> locks existing rows, but an <code>UNSPENT</code> proof has no row yet to lock. Mints therefore combine a <code>UNIQUE(y)</code> primary-key constraint (rejecting duplicate inserts) with ordered locking: <code>cdk</code> uses ordered <code>FOR UPDATE</code> + <code>UNIQUE</code> insert (<code>crates/cdk-sql-common/src/mint/proofs.rs</code>), while <code>nutshell</code> acquires sorted per-<code>Y</code> non-blocking advisory locks (<code>pg_try_advisory_xact_lock</code> over a sorted array with exponential-backoff retries) so overlapping swaps never deadlock, raising reported 64-wallet benchmark throughput from ~19 to ~150 swaps/s<sup class="footnote">[<a id="_footnoteref_7" class="footnote" href="#_footnotedef_7" title="View footnote.">7</a>]</sup>.</p>
+<p><strong>PostgreSQL (many concurrent writers):</strong> <code>SELECT ... FOR UPDATE</code> locks existing rows, but an <code>UNSPENT</code> proof has no row yet to lock. Mints therefore combine a <code>UNIQUE(y)</code> primary-key constraint (rejecting duplicate inserts) with ordered locking: <code>cdk</code> uses ordered <code>FOR UPDATE</code> + <code>UNIQUE</code> insert (<code>crates/cdk-sql-common/src/mint/proofs.rs</code>), while <code>nutshell</code> acquires sorted per-<code>Y</code> non-blocking advisory locks (<code>pg_try_advisory_xact_lock</code> over a sorted array with exponential-backoff retries) so overlapping swaps never deadlock, raising reported 64-wallet benchmark throughput from ~19 to ~150 swaps/s<sup class="footnote">[<a id="_footnoteref_41" class="footnote" href="#_footnotedef_41" title="View footnote.">41</a>]</sup>.</p>
 </li>
 </ul>
 </div>
@@ -306,13 +306,13 @@ Holding a lock during signing or external Lightning payments would freeze other 
 <p>(<code>PENDING</code> reservation is one valid design; Exercise 3 explores how a <code>UNIQUE(y)</code> constraint committed before returning signatures also prevents double-spends.)</p>
 </div>
 <div class="paragraph">
-<p>If a network error drops the HTTP response <strong>after</strong> TX2 commits, a wallet can recover its signed outputs via <code>NUT-09</code> restore (<a href="/book/ch08#ch08_wallets_and_recovery" data-book-nav="ch08">[ch08_wallets_and_recovery]</a>), provided the Mint persisted blind signatures in TX2 and the wallet retained its output secrets and blinding factors.
+<p>If a network error drops the HTTP response <strong>after</strong> TX2 commits, a wallet can recover its signed outputs via <code>NUT-09</code> restore (<a href="/book/ch08#ch08_wallets_and_recovery" data-book-nav="ch08">Deterministic Wallets, Counters, and Recovery</a>), provided the Mint persisted blind signatures in TX2 and the wallet retained its output secrets and blinding factors.
 Note two explicit failure windows in our minimal Chapter 06 PoC: because it omits crash-recovery saga tables, signature persistence, and <code>/v1/restore</code>, (a) a crash or failed compensation after TX1 can strand <code>PENDING</code> reservations, and (b) a lost HTTP response after TX2 leaves inputs spent with no stored signatures to restore.</p>
 </div>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_fee_aware_coin_selection_on_the_wallet_side">Fee-Aware Coin Selection on the Wallet Side</h3>
+<h3 id="_fee_aware_coin_selection_on_the_wallet_side">6.5. Fee-Aware Coin Selection on the Wallet Side</h3>
 <div class="paragraph">
 <p>When Alice asks her wallet to send <code>amount</code> sats, the wallet chooses between two paths:</p>
 </div>
@@ -322,7 +322,7 @@ Note two explicit failure windows in our minimal Chapter 06 PoC: because it omit
 <p><strong>Offline exact match:</strong> If a subset of Alice&#8217;s proofs sums exactly to <code>amount</code> (plus the receiver&#8217;s swap fee, if Alice adds extra value so Carol nets the full <code>amount</code>), the wallet encodes those proofs directly into <code>cashuB</code> with zero Mint contact.</p>
 </li>
 <li>
-<p><strong>Swap with change:</strong> Otherwise, the wallet selects proofs covering <code>amount + swap_fee</code>, swaps them at the Mint for power-of-two denominations covering <code>amount</code> plus change (using <code>splitAmount</code> from <a href="/book/ch02#ch02_how_cashu_works" data-book-nav="ch02">[ch02_how_cashu_works]</a>, with all outputs sorted ascending), and encodes only the <code>send</code> subset into <code>cashuB</code>.</p>
+<p><strong>Swap with change:</strong> Otherwise, the wallet selects proofs covering <code>amount + swap_fee</code>, swaps them at the Mint for power-of-two denominations covering <code>amount</code> plus change (using <code>splitAmount</code> from <a href="/book/ch02#ch02_how_cashu_works" data-book-nav="ch02">How Cashu Works</a>, with all outputs sorted ascending), and encodes only the <code>send</code> subset into <code>cashuB</code>.</p>
 </li>
 </ol>
 </div>
@@ -346,17 +346,17 @@ Note two explicit failure windows in our minimal Chapter 06 PoC: because it omit
 </ul>
 </div>
 <div class="paragraph">
-<p>Production wallets balance two goals during selection: <strong>draining inactive keysets first</strong> (which <code>cashu-ts</code> does by default via <code>selectProofsRotating</code>, delegating search to bounded randomized <code>selectProofsRGLI</code>, and <code>cdk</code> does via <code>select_proofs</code> + <code>include_fees</code>) and <strong>recomputing the set-level fee after every added proof</strong> so crossing a <code>1,000 ppk</code> boundary never under-selects inputs (<a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">[ch05_keysets_and_mints]</a>).
+<p>Production wallets balance two goals during selection: <strong>draining inactive keysets first</strong> (which <code>cashu-ts</code> does by default via <code>selectProofsRotating</code>, delegating search to bounded randomized <code>selectProofsRGLI</code>, and <code>cdk</code> does via <code>select_proofs</code> + <code>include_fees</code>) and <strong>recomputing the set-level fee after every added proof</strong> so crossing a <code>1,000 ppk</code> boundary never under-selects inputs (<a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">Keysets, Denominations, Fees, and Mint Info</a>).
 (Our minimal PoC below uses a simplified single-proof zero-fee exact fast path followed by smallest-first greedy selection; production wallets prefer larger proofs or multi-trial search to minimize input count and fees.)
-Wallets must also reject duplicate proofs <strong>before</strong> filtering by optional fields like <code>dleq</code>—otherwise dropping the copy without <code>dleq</code> first leaves only one proof behind and hides the duplicate<sup class="footnote">[<a id="_footnoteref_8" class="footnote" href="#_footnotedef_8" title="View footnote.">8</a>]</sup>.</p>
+Wallets must also reject duplicate proofs <strong>before</strong> filtering by optional fields like <code>dleq</code>—otherwise dropping the copy without <code>dleq</code> first leaves only one proof behind and hides the duplicate<sup class="footnote">[<a id="_footnoteref_42" class="footnote" href="#_footnotedef_42" title="View footnote.">42</a>]</sup>.</p>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_contributor_map_where_tokens_swaps_and_locking_live">Contributor Map: Where Tokens, Swaps, and Locking Live</h3>
+<h3 id="_contributor_map_where_tokens_swaps_and_locking_live">6.6. Contributor Map: Where Tokens, Swaps, and Locking Live</h3>
 <div class="paragraph">
 <p>Use this map to jump straight to the production implementations of Token V4, <code>NUT-03</code> swaps, <code>NUT-07</code> checkstate, and fee-aware coin selection:</p>
 </div>
-<table class="tableblock frame-all grid-all stretch">
+<div class="book-table-wrap"><table class="tableblock frame-all grid-all stretch">
 <colgroup>
 <col style="width: 18.1818%;">
 <col style="width: 27.2727%;">
@@ -414,17 +414,17 @@ Wallets must also reject duplicate proofs <strong>before</strong> filtering by o
 <code>transactions.py</code> (<code>coinselect</code>, <code>coinselect_fee</code>)</p></td>
 </tr>
 </tbody>
-</table>
+</table></div>
 </div>
 <div class="sect2">
-<h3 id="_minimal_proof_of_concept_sqlite_swaps_checkstate_and_token_v4">Minimal Proof-of-Concept: SQLite Swaps, Checkstate, and Token V4</h3>
+<h3 id="_minimal_proof_of_concept_sqlite_swaps_checkstate_and_token_v4">6.7. Minimal Proof-of-Concept: SQLite Swaps, Checkstate, and Token V4</h3>
 <div class="paragraph">
 <p>We now upgrade both PoCs to execute SQLite-backed <code>POST /v1/swap</code> and <code>POST /v1/checkstate</code> over HTTP alongside standalone RFC 8949 CBOR <code>cashuB</code>/<code>crawB</code> token codecs (with <code>sendTokens</code>/<code>receiveToken</code> using <code>cashuB</code> strings).
 With <code>POST /v1/swap</code> and <code>POST /v1/checkstate</code> live, our Rust Mint&#8217;s <code>GET /v1/info</code> now advertises <code>"7":{"supported":true}</code> and <code>"12":{"supported":true}</code>.
-Our PoC server handles HTTP connections sequentially (so reservation transitions are tested directly against <code>MintStore</code>), and its swap verifier checks BDHKE signatures only—use plain bearer secrets until <a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">[ch09_spending_conditions]</a> adds <code>NUT-10</code>/<code>11</code>/<code>14</code> lock enforcement.</p>
+Our PoC server handles HTTP connections sequentially (so reservation transitions are tested directly against <code>MintStore</code>), and its swap verifier checks BDHKE signatures only—use plain bearer secrets until <a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">Spending Conditions: P2PK, Multisig, Timelocks, and HTLCs</a> adds <code>NUT-10</code>/<code>11</code>/<code>14</code> lock enforcement.</p>
 </div>
 <div class="sect3">
-<h4 id="_rust_mint_srcstore_rs_srcswap_rs_srclib_rs_srchttp_rs_and_srcmain_rs">Rust Mint: <code>src/store.rs</code>, <code>src/swap.rs</code>, <code>src/lib.rs</code>, <code>src/http.rs</code>, and <code>src/main.rs</code></h4>
+<h4 id="_rust_mint_srcstore_rs_srcswap_rs_srclib_rs_srchttp_rs_and_srcmain_rs">6.7.1. Rust Mint: <code>src/store.rs</code>, <code>src/swap.rs</code>, <code>src/lib.rs</code>, <code>src/http.rs</code>, and <code>src/main.rs</code></h4>
 <div class="paragraph">
 <p>First, <code>src/store.rs</code> implements our SQLite-backed <code>MintStore</code> using <code>rusqlite</code> with WAL mode on disk (and in-memory SQLite for tests). <code>reserve_swap</code> runs TX1 under <code>TransactionBehavior::Immediate</code> to atomically guard against both double-spends (<code>11001</code>/<code>11002</code>) and replayed blinded outputs (<code>11003</code>):</p>
 </div>
@@ -1299,7 +1299,7 @@ Our PoC server handles HTTP connections sequentially (so reservation transitions
 </div>
 </div>
 <div class="sect3">
-<h4 id="_typescript_wallet_srccbor_ts_srcswap_ts_srcmint_ts_and_srcindex_ts">TypeScript Wallet: <code>src/cbor.ts</code>, <code>src/swap.ts</code>, <code>src/mint.ts</code>, and <code>src/index.ts</code></h4>
+<h4 id="_typescript_wallet_srccbor_ts_srcswap_ts_srcmint_ts_and_srcindex_ts">6.7.2. TypeScript Wallet: <code>src/cbor.ts</code>, <code>src/swap.ts</code>, <code>src/mint.ts</code>, and <code>src/index.ts</code></h4>
 <div class="paragraph">
 <p>On the wallet side, <code>src/cbor.ts</code> implements a 100% zero-dependency, browser-compatible RFC 8949 CBOR codec plus <code>cashuB</code> / <code>crawB</code> Token V4 encoders and decoders.
 It emits definite-length, untagged CBOR (matching the official vectors and <code>cashu-ts</code>), preserves leading UTF-8 BOM characters with <code>ignoreBOM: true</code>, strips trailing slashes on <code>m</code>, and defensively accepts indefinite-length containers on decode.</p>
@@ -2271,7 +2271,7 @@ It emits definite-length, untagged CBOR (matching the official vectors and <code
 </div>
 </div>
 <div class="sect2">
-<h3 id="_hands_on_exercises">Hands-On Exercises</h3>
+<h3 id="_hands_on_exercises_6">6.8. Hands-On Exercises</h3>
 <div class="olist arabic">
 <ol class="arabic">
 <li>
@@ -2290,7 +2290,7 @@ It emits definite-length, untagged CBOR (matching the official vectors and <code
 </div>
 </div>
 <div class="sect2">
-<h3 id="_review_questions">Review Questions</h3>
+<h3 id="_review_questions_6">6.9. Review Questions</h3>
 <div class="paragraph">
 <p>Check your intuition before moving on (answers appear in <a href="/book/appd#appd_answer_key" data-book-nav="appd">Appendix D</a>).</p>
 </div>
@@ -2305,13 +2305,13 @@ It emits definite-length, untagged CBOR (matching the official vectors and <code
 <p><a href="/book/appd#ans-ch06-q1-A" data-book-nav="appd">A. Top-level "d" holds the optional memo text, proof-level "d" holds the optional DLEQ map, and proof "s" stays a UTF-8 text string.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch06-q1-B">B. Top-level "d" holds the shared DLEQ map, proof-level "d" holds a per-proof memo string, and proof "s" is a 32-byte CBOR byte string.</a></p>
+<p><a href="/book/appd#ans-ch06-q1-B" data-book-nav="appd">B. Top-level "d" holds the shared DLEQ map, proof-level "d" holds a per-proof memo string, and proof "s" is a 32-byte CBOR byte string.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch06-q1-C">C. Top-level "d" holds the optional memo text, proof-level "d" holds the keyset ID bytes, and proof "s" is hex-decoded into raw bytes.</a></p>
+<p><a href="/book/appd#ans-ch06-q1-C" data-book-nav="appd">C. Top-level "d" holds the optional memo text, proof-level "d" holds the keyset ID bytes, and proof "s" is hex-decoded into raw bytes.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch06-q1-D">D. Top-level "d" holds the currency unit string, proof-level "d" holds the optional DLEQ map, and proof "s" stays a UTF-8 text string.</a></p>
+<p><a href="/book/appd#ans-ch06-q1-D" data-book-nav="appd">D. Top-level "d" holds the currency unit string, proof-level "d" holds the optional DLEQ map, and proof "s" stays a UTF-8 text string.</a></p>
 </li>
 </ul>
 </div>
@@ -2328,13 +2328,13 @@ It emits definite-length, untagged CBOR (matching the official vectors and <code
 <p><a href="/book/appd#ans-ch06-q2-A" data-book-nav="appd">A. Because re-signing the same B_ under a different denomination would leak the Mint&#8217;s private key k via DLEQ nonce reuse.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch06-q2-B">B. Because NUT-09 restore maps each blinded point B_ to one stored blind signature C_, so each B_ must be signed at most once.</a></p>
+<p><a href="/book/appd#ans-ch06-q2-B" data-book-nav="appd">B. Because NUT-09 restore maps each blinded point B_ to one stored blind signature C_, so each B_ must be signed at most once.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch06-q2-C">C. Because NUT-03 requires every swap output to use a distinct denomination amount so the Mint can detect duplicate change.</a></p>
+<p><a href="/book/appd#ans-ch06-q2-C" data-book-nav="appd">C. Because NUT-03 requires every swap output to use a distinct denomination amount so the Mint can detect duplicate change.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch06-q2-D">D. Because B_ is stored in the proofs table as the spent-coin nullifier instead of Y = hash_to_curve(secret).</a></p>
+<p><a href="/book/appd#ans-ch06-q2-D" data-book-nav="appd">D. Because B_ is stored in the proofs table as the spent-coin nullifier instead of Y = hash_to_curve(secret).</a></p>
 </li>
 </ul>
 </div>
@@ -2351,13 +2351,13 @@ It emits definite-length, untagged CBOR (matching the official vectors and <code
 <p><a href="/book/appd#ans-ch06-q3-A" data-book-nav="appd">A. Checkstate is read-only: UNSPENT neither verifies signature C nor reserves Y against Alice racing to spend the proofs first.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch06-q3-B">B. Checkstate verifies signature C but only reserves each proof as PENDING for 60 seconds before releasing it back to Alice.</a></p>
+<p><a href="/book/appd#ans-ch06-q3-B" data-book-nav="appd">B. Checkstate verifies signature C but only reserves each proof as PENDING for 60 seconds before releasing it back to Alice.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch06-q3-C">C. Checkstate validates the token&#8217;s keyset ID and fee balance, but skips checking proofs belonging to inactive keysets.</a></p>
+<p><a href="/book/appd#ans-ch06-q3-C" data-book-nav="appd">C. Checkstate validates the token&#8217;s keyset ID and fee balance, but skips checking proofs belonging to inactive keysets.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch06-q3-D">D. Checkstate confirms the Mint issued each Y point, but only marks the coins settled once Carol broadcasts them over Nostr.</a></p>
+<p><a href="/book/appd#ans-ch06-q3-D" data-book-nav="appd">D. Checkstate confirms the Mint issued each Y point, but only marks the coins settled once Carol broadcasts them over Nostr.</a></p>
 </li>
 </ul>
 </div>
@@ -2374,13 +2374,13 @@ It emits definite-length, untagged CBOR (matching the official vectors and <code
 <p><a href="/book/appd#ans-ch06-q4-A" data-book-nav="appd">A. Holding a write lock during signing is forbidden in SQLite WAL mode because concurrent readers cannot verify keysets.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch06-q4-B">B. PENDING rows from TX1 block concurrent spends of those Ys while letting unrelated swaps avoid stalling on signing or I/O.</a></p>
+<p><a href="/book/appd#ans-ch06-q4-B" data-book-nav="appd">B. PENDING rows from TX1 block concurrent spends of those Ys while letting unrelated swaps avoid stalling on signing or I/O.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch06-q4-C">C. Releasing the lock allows two concurrent swaps spending the same proof to merge their outputs into a single signature batch.</a></p>
+<p><a href="/book/appd#ans-ch06-q4-C" data-book-nav="appd">C. Releasing the lock allows two concurrent swaps spending the same proof to merge their outputs into a single signature batch.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch06-q4-D">D. Releasing the lock guarantees that any dropped HTTP response after TX2 automatically rolls back the spent proofs to UNSPENT.</a></p>
+<p><a href="/book/appd#ans-ch06-q4-D" data-book-nav="appd">D. Releasing the lock guarantees that any dropped HTTP response after TX2 automatically rolls back the spent proofs to UNSPENT.</a></p>
 </li>
 </ul>
 </div>
@@ -2388,39 +2388,38 @@ It emits definite-length, untagged CBOR (matching the official vectors and <code
 </div>
 </div>
 <div class="sect2">
-<h3 id="_what_comes_next">What Comes Next</h3>
+<h3 id="_what_comes_next_6">6.10. What Comes Next</h3>
 <div class="paragraph">
 <p>Our Mint can now swap proofs, track spent <code>Y</code> points in SQLite, and answer <code>NUT-07</code> state queries, while our wallet encodes and decodes compact <code>cashuB</code>/<code>crawB</code> tokens and selects coins with exact integer fees.
 Right now, however, our Mint&#8217;s initial proofs only exist inside unit tests.
-In <a href="/book/ch07#ch07_minting_and_melting" data-book-nav="ch07">[ch07_minting_and_melting]</a>, we cover Lightning mint and melt quotes (<code>NUT-04</code>, <code>NUT-05</code>, <code>NUT-23</code> BOLT11, <code>NUT-25</code> BOLT12), quote-locking signatures (<code>NUT-20</code>), overpaid fee return via blank outputs (<code>NUT-08</code>), and implement BOLT11 minting and melting against a fake Lightning backend in our PoC.</p>
+In <a href="/book/ch07#ch07_minting_and_melting" data-book-nav="ch07">Minting and Melting: Lightning and Quotes</a>, we cover Lightning mint and melt quotes (<code>NUT-04</code>, <code>NUT-05</code>, <code>NUT-23</code> BOLT11, <code>NUT-25</code> BOLT12), quote-locking signatures (<code>NUT-20</code>), overpaid fee return via blank outputs (<code>NUT-08</code>), and implement BOLT11 minting and melting against a fake Lightning backend in our PoC.</p>
 </div>
 </div>
 </div>
 </div>
 <div id="footnotes">
-<hr>
-<div class="footnote" id="_footnotedef_1">
-<a href="#_footnoteref_1">1</a>. <code>cashubtc/nuts#109</code> (CBOR TokenV4, ~40% smaller than V3).
+<div class="footnote" id="_footnotedef_35">
+<a href="#_footnoteref_35">35</a>. <code>cashubtc/nuts#109</code> (CBOR TokenV4, ~40% smaller than V3).
 </div>
-<div class="footnote" id="_footnotedef_2">
-<a href="#_footnoteref_2">2</a>. <code>cashubtc/nuts#199</code> and <code>cashubtc/nuts#202</code> (raw binary <code>crawB</code> framing without base64).
+<div class="footnote" id="_footnotedef_36">
+<a href="#_footnoteref_36">36</a>. <code>cashubtc/nuts#199</code> and <code>cashubtc/nuts#202</code> (raw binary <code>crawB</code> framing without base64).
 </div>
-<div class="footnote" id="_footnotedef_3">
-<a href="#_footnoteref_3">3</a>. Unit consistency is stated directly in <code>NUT-03</code>, while the numeric error codes come from <code>error_codes.md</code> and reference Mints such as <code>cdk</code>.
+<div class="footnote" id="_footnotedef_37">
+<a href="#_footnoteref_37">37</a>. Unit consistency is stated directly in <code>NUT-03</code>, while the numeric error codes come from <code>error_codes.md</code> and reference Mints such as <code>cdk</code>.
 </div>
-<div class="footnote" id="_footnotedef_4">
-<a href="#_footnoteref_4">4</a>. <code>cashubtc/nuts#425</code> (adding <code>max_array_length</code> to <code>NUT-06</code>).
+<div class="footnote" id="_footnotedef_38">
+<a href="#_footnoteref_38">38</a>. <code>cashubtc/nuts#425</code> (adding <code>max_array_length</code> to <code>NUT-06</code>).
 </div>
-<div class="footnote" id="_footnotedef_5">
-<a href="#_footnoteref_5">5</a>. <code>cashubtc/nuts#432</code> (clarifying that unknown <code>Y</code> returns <code>UNSPENT</code>) and <code>cashubtc/nuts#71</code> (introducing <code>POST /v1/checkstate</code>).
+<div class="footnote" id="_footnotedef_39">
+<a href="#_footnoteref_39">39</a>. <code>cashubtc/nuts#432</code> (clarifying that unknown <code>Y</code> returns <code>UNSPENT</code>) and <code>cashubtc/nuts#71</code> (introducing <code>POST /v1/checkstate</code>).
 </div>
-<div class="footnote" id="_footnotedef_6">
-<a href="#_footnoteref_6">6</a>. <code>cashubtc/nutshell#586</code> (moving spendability checks inside the pending-lock transaction).
+<div class="footnote" id="_footnotedef_40">
+<a href="#_footnoteref_40">40</a>. <code>cashubtc/nutshell#586</code> (moving spendability checks inside the pending-lock transaction).
 </div>
-<div class="footnote" id="_footnotedef_7">
-<a href="#_footnoteref_7">7</a>. <code>cashubtc/nutshell#1271</code> (per-<code>Y</code> Postgres advisory locks replacing an exclusive pending-table lock).
+<div class="footnote" id="_footnotedef_41">
+<a href="#_footnoteref_41">41</a>. <code>cashubtc/nutshell#1271</code> (per-<code>Y</code> Postgres advisory locks replacing an exclusive pending-table lock).
 </div>
-<div class="footnote" id="_footnotedef_8">
-<a href="#_footnoteref_8">8</a>. <code>cashubtc/cashu-ts#1546</code> (duplicate-proof check reordered before the <code>requireDleq</code> filter).
+<div class="footnote" id="_footnotedef_42">
+<a href="#_footnoteref_42">42</a>. <code>cashubtc/cashu-ts#1546</code> (duplicate-proof check reordered before the <code>requireDleq</code> filter).
 </div>
 </div>

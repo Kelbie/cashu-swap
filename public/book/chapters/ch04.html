@@ -1,13 +1,13 @@
 <div class="sect1">
-<h2 id="ch04_blind_signatures">Blind Signatures: BDHKE and DLEQ Proofs</h2>
+<h2 id="ch04_blind_signatures">Chapter 4. Blind Signatures: BDHKE and DLEQ Proofs</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p>With <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">[ch03_cryptographic_foundations]</a>'s real 256-bit <code>secp256k1</code> primitives and <code>hash_to_curve</code> in hand, we now build Cashu&#8217;s full blind-signature protocol (<strong>BDHKE</strong>, <code>NUT-00</code>), then walk through a hand-checkable <strong>DLEQ proof</strong> (<code>NUT-12</code>) that lets wallets verify the Mint signed with the expected denomination key, and wire both directly on top of <code>curve.rs</code> and <code>curve.ts</code>.</p>
+<p>With <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">Cryptographic Foundations</a>'s real 256-bit <code>secp256k1</code> primitives and <code>hash_to_curve</code> in hand, we now build Cashu&#8217;s full blind-signature protocol (<strong>BDHKE</strong>, <code>NUT-00</code>), then walk through a hand-checkable <strong>DLEQ proof</strong> (<code>NUT-12</code>) that lets wallets verify the Mint signed with the expected denomination key, and wire both directly on top of <code>curve.rs</code> and <code>curve.ts</code>.</p>
 </div>
 <div class="sect2">
-<h3 id="_production_bdhke_on_secp256k1_nut_00">Production BDHKE on <code>secp256k1</code> (<code>NUT-00</code>)</h3>
+<h3 id="_production_bdhke_on_secp256k1_nut_00">4.1. Production BDHKE on <code>secp256k1</code> (<code>NUT-00</code>)</h3>
 <div class="paragraph">
-<p>Every Cashu Mint holds one private scalar <code>k</code> (<code>1 &lt;= k &lt; n</code>) per denomination within a keyset and publishes <code>K = k · G</code>. With <code>secp256k1</code> arithmetic and <code>hash_to_curve</code> from <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">[ch03_cryptographic_foundations]</a>, the four-step BDHKE protocol is complete:</p>
+<p>Every Cashu Mint holds one private scalar <code>k</code> (<code>1 &lt;= k &lt; n</code>) per denomination within a keyset and publishes <code>K = k · G</code>. With <code>secp256k1</code> arithmetic and <code>hash_to_curve</code> from <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">Cryptographic Foundations</a>, the four-step BDHKE protocol is complete:</p>
 </div>
 <div class="olist arabic">
 <ol class="arabic">
@@ -33,7 +33,7 @@
 </td>
 <td class="content">
 <div class="paragraph">
-<p><strong>Reject <code>r = 0</code> and out-of-range scalars:</strong> If <code>r = 0</code>, then <code>B_ = Y + 0 · G = Y</code>, sending the unblinded secret point straight to Bob and destroying privacy. Always enforce <code>1 &lt;= r &lt; n</code> before blinding or unblinding.<sup class="footnote">[<a id="_footnoteref_1" class="footnote" href="#_footnotedef_1" title="View footnote.">1</a>]</sup></p>
+<p><strong>Reject <code>r = 0</code> and out-of-range scalars:</strong> If <code>r = 0</code>, then <code>B_ = Y + 0 · G = Y</code>, sending the unblinded secret point straight to Bob and destroying privacy. Always enforce <code>1 &lt;= r &lt; n</code> before blinding or unblinding.<sup class="footnote">[<a id="_footnoteref_18" class="footnote" href="#_footnotedef_18" title="View footnote.">18</a>]</sup></p>
 </div>
 </td>
 </tr>
@@ -41,14 +41,14 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_why_bdhke_alone_is_not_enough_mismatched_signatures_and_offline_checks">Why BDHKE Alone Is Not Enough: Mismatched Signatures and Offline Checks</h3>
+<h3 id="_why_bdhke_alone_is_not_enough_mismatched_signatures_and_offline_checks">4.2. Why BDHKE Alone Is Not Enough: Mismatched Signatures and Offline Checks</h3>
 <div class="paragraph">
 <p>BDHKE leaves two gaps:</p>
 </div>
 <div class="olist arabic">
 <ol class="arabic">
 <li>
-<p><strong>Undetectable bad or mismatched signatures (silently corrupting <code>C</code> from <a href="/book/ch01#ch01_intro" data-book-nav="ch01">[ch01_intro]</a>):</strong> When Bob returns <code>C_</code>, Alice does not know Bob&#8217;s secret <code>k</code>. If Bob signs Alice&#8217;s <code>B_</code> with a wrong or undisclosed key <code>k' ≠ k</code> instead of the advertised key <code>K = k · G</code>, Alice unblinds with <code>K</code> to obtain a corrupted, worthless <code>C = k' · Y + r · (k' - k) · G</code>—and cannot detect the failure until she tries to spend it later.</p>
+<p><strong>Undetectable bad or mismatched signatures (silently corrupting <code>C</code> from <a href="/book/ch01#ch01_intro" data-book-nav="ch01">Introduction</a>):</strong> When Bob returns <code>C_</code>, Alice does not know Bob&#8217;s secret <code>k</code>. If Bob signs Alice&#8217;s <code>B_</code> with a wrong or undisclosed key <code>k' ≠ k</code> instead of the advertised key <code>K = k · G</code>, Alice unblinds with <code>K</code> to obtain a corrupted, worthless <code>C = k' · Y + r · (k' - k) · G</code>—and cannot detect the failure until she tries to spend it later.</p>
 </li>
 <li>
 <p><strong>No offline signature check:</strong> Without knowing <code>k</code>, Carol cannot verify that <code>(x, C)</code> bears a genuine signature under <code>K</code> until she contacts Bob online.</p>
@@ -66,7 +66,7 @@
 </td>
 <td class="content">
 <div class="paragraph">
-<p><strong>Split-view key distribution:</strong> A DLEQ proof proves Bob signed with the private key behind the public key <code>K</code> Alice was <strong>given</strong>. By itself, DLEQ cannot detect a split-view Mint that advertises a unique public key <code>K' = k' · G</code> exclusively to Alice and proves consistency with <code>K'</code>; verifying keyset-ID integrity (<a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">[ch05_keysets_and_mints]</a>) plus out-of-band comparison across users is required to catch split views.</p>
+<p><strong>Split-view key distribution:</strong> A DLEQ proof proves Bob signed with the private key behind the public key <code>K</code> Alice was <strong>given</strong>. By itself, DLEQ cannot detect a split-view Mint that advertises a unique public key <code>K' = k' · G</code> exclusively to Alice and proves consistency with <code>K'</code>; verifying keyset-ID integrity (<a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">Keysets, Denominations, Fees, and Mint Info</a>) plus out-of-band comparison across users is required to catch split views.</p>
 </div>
 </td>
 </tr>
@@ -80,7 +80,7 @@
 </td>
 <td class="content">
 <div class="paragraph">
-<p><strong>Notation bridge (<code>NUT-00</code> vs. <code>NUT-12</code>):</strong> <code>NUT-12</code> writes Bob&#8217;s key pair as <code>(a, A)</code> instead of <code>(k, K)</code>, and writes <code>B'</code>/<code>C'</code> instead of <code>B_</code>/<code>C_</code>. <code>NUT-12</code> also reuses the letter <code>r</code> for Bob&#8217;s temporary DLEQ nonce, even though <code>NUT-00</code> uses <code>r</code> for Alice&#8217;s blinding factor.<sup class="footnote">[<a id="_footnoteref_2" class="footnote" href="#_footnotedef_2" title="View footnote.">2</a>]</sup> We keep <code>k</code>/<code>K</code>/<code>B_</code>/<code>C_</code> through the hand-checkable walkthrough below, then switch to <code>NUT-12</code>'s <code>a</code>/<code>A</code>/<code>B'</code>/<code>C'</code> from <a href="#ch04_prod_nut12">Production <code>NUT-12</code> Wire Rules and Offline Verification</a> onward—and we write <code>r_dleq</code> for Bob&#8217;s DLEQ nonce and <code>r</code> for Alice&#8217;s blinding factor throughout.</p>
+<p><strong>Notation bridge (<code>NUT-00</code> vs. <code>NUT-12</code>):</strong> <code>NUT-12</code> writes Bob&#8217;s key pair as <code>(a, A)</code> instead of <code>(k, K)</code>, and writes <code>B'</code>/<code>C'</code> instead of <code>B_</code>/<code>C_</code>. <code>NUT-12</code> also reuses the letter <code>r</code> for Bob&#8217;s temporary DLEQ nonce, even though <code>NUT-00</code> uses <code>r</code> for Alice&#8217;s blinding factor.<sup class="footnote">[<a id="_footnoteref_19" class="footnote" href="#_footnotedef_19" title="View footnote.">19</a>]</sup> We keep <code>k</code>/<code>K</code>/<code>B_</code>/<code>C_</code> through the hand-checkable walkthrough below, then switch to <code>NUT-12</code>'s <code>a</code>/<code>A</code>/<code>B'</code>/<code>C'</code> from <a href="#ch04_prod_nut12">Production <code>NUT-12</code> Wire Rules and Offline Verification</a> onward—and we write <code>r_dleq</code> for Bob&#8217;s DLEQ nonce and <code>r</code> for Alice&#8217;s blinding factor throughout.</p>
 </div>
 </td>
 </tr>
@@ -88,7 +88,7 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_dleq_intuition_checkable_small_curve_numbers">DLEQ Intuition: Checkable Small-Curve Numbers</h3>
+<h3 id="_dleq_intuition_checkable_small_curve_numbers">4.3. DLEQ Intuition: Checkable Small-Curve Numbers</h3>
 <div class="paragraph">
 <p>A DLEQ proof follows a three-step <strong>commit → challenge → response</strong> rhythm: Bob commits to a fresh secret <strong>nonce</strong> ("number used once") by computing two commitment points <code>(R1, R2)</code> and locking them into a hash <strong>challenge</strong> <code>e</code>, then replies with a single masked scalar <code>s</code> that proves he knows <code>k</code> without leaking it:</p>
 </div>
@@ -98,7 +98,7 @@
 </div>
 </div>
 <div class="paragraph">
-<p>Check every step by hand on our <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">[ch03_cryptographic_foundations]</a> small curve (<code>p = 43</code>, group order <code>n = 31</code>, <code>G = (2, 12)</code>), using Bob&#8217;s key <code>k = 7</code>, <code>K = (25, 18)</code>, Alice&#8217;s <code>Y = (12, 12)</code>, <code>r = 3</code>, <code>B_ = (32, 40)</code>, <code>C_ = (29, 12)</code>, and <code>C = (21, 18)</code>:</p>
+<p>Check every step by hand on our <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">Cryptographic Foundations</a> small curve (<code>p = 43</code>, group order <code>n = 31</code>, <code>G = (2, 12)</code>), using Bob&#8217;s key <code>k = 7</code>, <code>K = (25, 18)</code>, Alice&#8217;s <code>Y = (12, 12)</code>, <code>r = 3</code>, <code>B_ = (32, 40)</code>, <code>C_ = (29, 12)</code>, and <code>C = (21, 18)</code>:</p>
 </div>
 <div class="olist arabic">
 <ol class="arabic">
@@ -115,7 +115,7 @@ R2 = 6 · B_ = (34, 3)</code></pre>
 <p><strong>Challenge (<code>e = 4</code>):</strong> In real <code>NUT-12</code>, <code>e</code> is computed by hashing <code>(R1, R2, K, C_)</code> so Bob cannot choose a convenient <code>e</code> after the fact. For our hand check, suppose that hash gives <code>e = 4</code>.</p>
 </li>
 <li>
-<p><strong>Response (<code>s = 3</code>):</strong> Bob blends his nonce <code>r_dleq = 6</code> with his private key <code>k = 7</code> modulo <code>n = 31</code> (the curve&#8217;s group order from <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">[ch03_cryptographic_foundations]</a>):</p>
+<p><strong>Response (<code>s = 3</code>):</strong> Bob blends his nonce <code>r_dleq = 6</code> with his private key <code>k = 7</code> modulo <code>n = 31</code> (the curve&#8217;s group order from <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">Cryptographic Foundations</a>):</p>
 <div class="listingblock">
 <div class="content">
 <pre class="rouge highlight"><code>s = (r_dleq + e × k) mod 31
@@ -142,7 +142,7 @@ R2_chk = s·B_ - e·C_ = 3·B_ - 4·(7·B_) = -25·B_ = 6·B_ = (34, 3)</code></
 </ol>
 </div>
 <div class="sect3">
-<h4 id="_why_nonce_reuse_leaks_the_mints_private_key">Why Nonce Reuse Leaks the Mint&#8217;s Private Key</h4>
+<h4 id="_why_nonce_reuse_leaks_the_mints_private_key">4.3.1. Why Nonce Reuse Leaks the Mint&#8217;s Private Key</h4>
 <div class="paragraph">
 <p>What happens if Bob ever reuses the same nonce <code>r_dleq = 6</code> under the same denomination key <code>k = 7</code> on a second, distinct challenge <code>e2 = 9</code>? His second response is <code>s2 = (6 + 9 × 7) mod 31 = 69 mod 31 = 7</code>. Anyone who sees <code>(e1 = 4, s1 = 3)</code> and <code>(e2 = 9, s2 = 7)</code> subtracts the two equations—canceling <code>r_dleq</code> completely—and solves for <code>k</code>:</p>
 </div>
@@ -163,14 +163,14 @@ k = (s2 - s1) × (e2 - e1)^(-1) mod 31
 </div>
 </div>
 <div class="sect2">
-<h3 id="ch04_prod_nut12">Production <code>NUT-12</code> Wire Rules and Offline Verification</h3>
+<h3 id="ch04_prod_nut12">4.4. Production <code>NUT-12</code> Wire Rules and Offline Verification</h3>
 <div class="paragraph">
 <p>Using <code>NUT-12</code> notation (<code>a</code>/<code>A</code>, <code>B'</code>/<code>C'</code>) from here on, the scalars <code>e</code>, <code>s</code>, and Alice&#8217;s <code>r</code> (in <code>Proof.dleq</code>) are 32-byte big-endian values encoded in JSON as 64-character lowercase hex strings (and as raw 32-byte values in V4 CBOR tokens).</p>
 </div>
 <div class="sect3">
-<h4 id="_deterministic_nonce_derivation_and_the_hash_e_quirk">Deterministic Nonce Derivation and the <code>hash_e</code> Quirk</h4>
+<h4 id="_deterministic_nonce_derivation_and_the_hash_e_quirk">4.4.1. Deterministic Nonce Derivation and the <code>hash_e</code> Quirk</h4>
 <div class="paragraph">
-<p>To eliminate random-number-generator (RNG) nonce-reuse bugs, <code>NUT-12</code> derives <code>r_dleq</code> using <strong>HMAC-SHA256</strong> (a keyed hash: only the holder of <code>a</code> can reproduce its output) with <strong>rejection sampling</strong> (<code>0 &lt; r_dleq &lt; n</code>):<sup class="footnote">[<a id="_footnoteref_3" class="footnote" href="#_footnotedef_3" title="View footnote.">3</a>]</sup></p>
+<p>To eliminate random-number-generator (RNG) nonce-reuse bugs, <code>NUT-12</code> derives <code>r_dleq</code> using <strong>HMAC-SHA256</strong> (a keyed hash: only the holder of <code>a</code> can reproduce its output) with <strong>rejection sampling</strong> (<code>0 &lt; r_dleq &lt; n</code>):<sup class="footnote">[<a id="_footnoteref_20" class="footnote" href="#_footnotedef_20" title="View footnote.">20</a>]</sup></p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -203,13 +203,13 @@ error("nonce derivation failed")</code></pre>
 <p><strong>Nonce HMAC input:</strong> hashes <strong>raw 65-byte uncompressed SEC1 points</strong> (<code>0x04 || X || Y</code>) — <code>15 + 3 × 65 + 1 = 211</code> raw bytes.</p>
 </li>
 <li>
-<p><strong>Challenge <code>hash_e(R1, R2, A, C')</code>:</strong> serializes each of the four points as 65-byte uncompressed SEC1, encodes each to <strong>130 lowercase ASCII hex characters</strong>, concatenates all four into a <strong>520-character ASCII string</strong>, and computes <code>SHA256</code> over those 520 ASCII bytes.<sup class="footnote">[<a id="_footnoteref_4" class="footnote" href="#_footnotedef_4" title="View footnote.">4</a>]</sup></p>
+<p><strong>Challenge <code>hash_e(R1, R2, A, C')</code>:</strong> serializes each of the four points as 65-byte uncompressed SEC1, encodes each to <strong>130 lowercase ASCII hex characters</strong>, concatenates all four into a <strong>520-character ASCII string</strong>, and computes <code>SHA256</code> over those 520 ASCII bytes.<sup class="footnote">[<a id="_footnoteref_21" class="footnote" href="#_footnotedef_21" title="View footnote.">21</a>]</sup></p>
 </li>
 </ul>
 </div>
 </div>
 <div class="sect3">
-<h4 id="_alice_online_vs_carol_offline_verification">Alice Online vs. Carol Offline Verification</h4>
+<h4 id="_alice_online_vs_carol_offline_verification">4.4.2. Alice Online vs. Carol Offline Verification</h4>
 <div class="paragraph">
 <p>Bob&#8217;s receipt <code>{ e, s }</code> was issued for Alice&#8217;s <strong>blinded</strong> coin <code>(B', C')</code>. When Alice passes the unblinded <code>Proof</code> <code>(secret, C)</code> to Carol, Carol uses Alice&#8217;s blinding factor <code>r</code> to temporarily put the blindfold back on—reconstructing <code>(B', C')</code>—and runs the exact same DLEQ check:</p>
 </div>
@@ -222,7 +222,7 @@ error("nonce derivation failed")</code></pre>
 <p>Carol&#8217;s reblinding works because <code>C + r · A = a · Y + r · (a · G) = a · (Y + r · G) = a · B'</code>, recovering the exact blinded pair Bob proved against.</p>
 </div>
 <div class="paragraph">
-<p>To enable offline verification, Alice <strong>MUST</strong> attach <code>r</code> (<code>Proof.dleq = { e, s, r }</code>) when sending a DLEQ-equipped proof to Carol (<code>NUT-12</code>), and whenever a wallet receives a <code>BlindSignature</code> or <code>Token</code> containing a <code>dleq</code> field, it <strong>MUST</strong> verify it against Bob&#8217;s advertised denomination key <code>A</code> (<a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">[ch05_keysets_and_mints]</a>). Keep the boundary clear: Carol&#8217;s offline DLEQ check proves the <strong>signature</strong> is genuine under <code>A</code>, while checking spent state requires querying the Mint (<code>NUT-07</code>) and settling against double-spends still requires swapping the proof (<code>POST /v1/swap</code>, <a href="/book/ch02#ch02_how_cashu_works" data-book-nav="ch02">[ch02_how_cashu_works]</a>).</p>
+<p>To enable offline verification, Alice <strong>MUST</strong> attach <code>r</code> (<code>Proof.dleq = { e, s, r }</code>) when sending a DLEQ-equipped proof to Carol (<code>NUT-12</code>), and whenever a wallet receives a <code>BlindSignature</code> or <code>Token</code> containing a <code>dleq</code> field, it <strong>MUST</strong> verify it against Bob&#8217;s advertised denomination key <code>A</code> (<a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">Keysets, Denominations, Fees, and Mint Info</a>). Keep the boundary clear: Carol&#8217;s offline DLEQ check proves the <strong>signature</strong> is genuine under <code>A</code>, while checking spent state requires querying the Mint (<code>NUT-07</code>) and settling against double-spends still requires swapping the proof (<code>POST /v1/swap</code>, <a href="/book/ch02#ch02_how_cashu_works" data-book-nav="ch02">How Cashu Works</a>).</p>
 </div>
 <div class="admonitionblock warning">
 <table>
@@ -232,7 +232,7 @@ error("nonce derivation failed")</code></pre>
 </td>
 <td class="content">
 <div class="paragraph">
-<p><strong>Privacy rule — strip the ENTIRE <code>dleq</code> object before sending a <code>Proof</code> to the Mint:</strong> <code>NUT-12</code> states that wallets <strong>SHOULD</strong> remove the entire <code>dleq</code> field (<code>e</code>, <code>s</code>, and <code>r</code>) before submitting a <code>Proof</code> back to Bob in <code>/v1/swap</code> or <code>/v1/melt/{method}</code> (and <code>cdk</code>, <code>cashu-ts</code>, and <code>nutshell</code> all strip it unconditionally).<sup class="footnote">[<a id="_footnoteref_5" class="footnote" href="#_footnotedef_5" title="View footnote.">5</a>]</sup> Leaving <code>r</code> lets Bob recompute <code>B' = Y + r · G</code> and link issuance to redemption; leaving <code>{ e, s }</code> lets Bob match stored issuance transcripts—or deterministically re-derive <code>(e, s)</code> from any stored <code>(B', C')</code> pair—to link the coin back to issuance.</p>
+<p><strong>Privacy rule — strip the ENTIRE <code>dleq</code> object before sending a <code>Proof</code> to the Mint:</strong> <code>NUT-12</code> states that wallets <strong>SHOULD</strong> remove the entire <code>dleq</code> field (<code>e</code>, <code>s</code>, and <code>r</code>) before submitting a <code>Proof</code> back to Bob in <code>/v1/swap</code> or <code>/v1/melt/{method}</code> (and <code>cdk</code>, <code>cashu-ts</code>, and <code>nutshell</code> all strip it unconditionally).<sup class="footnote">[<a id="_footnoteref_22" class="footnote" href="#_footnotedef_22" title="View footnote.">22</a>]</sup> Leaving <code>r</code> lets Bob recompute <code>B' = Y + r · G</code> and link issuance to redemption; leaving <code>{ e, s }</code> lets Bob match stored issuance transcripts—or deterministically re-derive <code>(e, s)</code> from any stored <code>(B', C')</code> pair—to link the coin back to issuance.</p>
 </div>
 </td>
 </tr>
@@ -246,7 +246,7 @@ error("nonce derivation failed")</code></pre>
 </td>
 <td class="content">
 <div class="paragraph">
-<p><strong>The Carol-is-Bob trade-off:</strong> Because Alice shares <code>r</code> with Carol, passing <code>dleq</code> only preserves unlinkability if Carol is not colluding with Bob. An alternative design ("Stamps") avoided sharing <code>r</code> via an extra mint round trip, but was closed due to timing-correlation risk and added complexity.<sup class="footnote">[<a id="_footnoteref_6" class="footnote" href="#_footnotedef_6" title="View footnote.">6</a>]</sup></p>
+<p><strong>The Carol-is-Bob trade-off:</strong> Because Alice shares <code>r</code> with Carol, passing <code>dleq</code> only preserves unlinkability if Carol is not colluding with Bob. An alternative design ("Stamps") avoided sharing <code>r</code> via an extra mint round trip, but was closed due to timing-correlation risk and added complexity.<sup class="footnote">[<a id="_footnoteref_23" class="footnote" href="#_footnotedef_23" title="View footnote.">23</a>]</sup></p>
 </div>
 </td>
 </tr>
@@ -255,11 +255,11 @@ error("nonce derivation failed")</code></pre>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_contributor_map_where_bdhke_dleq_live">Contributor Map: Where BDHKE &amp; DLEQ Live</h3>
+<h3 id="_contributor_map_where_bdhke_dleq_live">4.5. Contributor Map: Where BDHKE &amp; DLEQ Live</h3>
 <div class="paragraph">
 <p>To inspect or contribute to BDHKE and <code>NUT-12</code> DLEQ in the upstream repositories, start here:</p>
 </div>
-<table class="tableblock frame-all grid-all stretch">
+<div class="book-table-wrap"><table class="tableblock frame-all grid-all stretch">
 <colgroup>
 <col style="width: 22%;">
 <col style="width: 32%;">
@@ -295,15 +295,15 @@ error("nonce derivation failed")</code></pre>
 <code>cashu/wallet/v1_api.py</code></p></td>
 </tr>
 </tbody>
-</table>
+</table></div>
 </div>
 <div class="sect2">
-<h3 id="_minimal_poc_milestone_bdhke_and_nut_12_dleq">Minimal PoC Milestone: BDHKE and <code>NUT-12</code> DLEQ</h3>
+<h3 id="_minimal_poc_milestone_bdhke_and_nut_12_dleq">4.6. Minimal PoC Milestone: BDHKE and <code>NUT-12</code> DLEQ</h3>
 <div class="paragraph">
-<p>We now add <code>src/dhke.rs</code> to our Rust Mint and <code>src/dhke.ts</code> to our TypeScript Wallet, building directly on <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">[ch03_cryptographic_foundations]</a>'s <code>curve.rs</code> and <code>curve.ts</code> (zero <code>node:crypto</code> dependencies on the TypeScript side!). Both modules operate on in-memory <code>PublicKey</code> / <code>Point</code> values—wiring <code>hash_to_curve</code> into blinding and verification and expanding points to 65-byte uncompressed SEC1 inside <code>derive_dleq_nonce</code> and <code>hash_e</code>—while <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">[ch03_cryptographic_foundations]</a> supplies the 33-byte compressed SEC1 codecs and <a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">[ch05_keysets_and_mints]</a>–<a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">[ch06_tokens_and_swaps]</a> wire these primitives into HTTP endpoints and token serialization. (As in <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">[ch03_cryptographic_foundations]</a>, note that the educational TypeScript <code>BigInt</code> helpers <code>signBlindedMessage</code>, <code>deriveDleqNonce</code>, and <code>createDleq</code> are variable-time and are not for hosting production Mint keys; both Rust and TypeScript also reject the ~<code>1 in 2^128</code> edge cases where <code>e == 0</code>, <code>e &gt;= n</code>, or <code>s == 0</code>, matching <code>cdk</code>.)</p>
+<p>We now add <code>src/dhke.rs</code> to our Rust Mint and <code>src/dhke.ts</code> to our TypeScript Wallet, building directly on <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">Cryptographic Foundations</a>'s <code>curve.rs</code> and <code>curve.ts</code> (zero <code>node:crypto</code> dependencies on the TypeScript side!). Both modules operate on in-memory <code>PublicKey</code> / <code>Point</code> values—wiring <code>hash_to_curve</code> into blinding and verification and expanding points to 65-byte uncompressed SEC1 inside <code>derive_dleq_nonce</code> and <code>hash_e</code>—while <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">Cryptographic Foundations</a> supplies the 33-byte compressed SEC1 codecs and <a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">Keysets, Denominations, Fees, and Mint Info</a>–<a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">Proofs, Tokens, Swaps, and Double-Spend Prevention</a> wire these primitives into HTTP endpoints and token serialization. (As in <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">Cryptographic Foundations</a>, note that the educational TypeScript <code>BigInt</code> helpers <code>signBlindedMessage</code>, <code>deriveDleqNonce</code>, and <code>createDleq</code> are variable-time and are not for hosting production Mint keys; both Rust and TypeScript also reject the ~<code>1 in 2^128</code> edge cases where <code>e == 0</code>, <code>e &gt;= n</code>, or <code>s == 0</code>, matching <code>cdk</code>.)</p>
 </div>
 <div class="sect3">
-<h4 id="_rust_mint_bdhke_deterministic_dleq_coderust_mint_pocsrcdhke_rs">Rust Mint: BDHKE &amp; Deterministic DLEQ (<code>code/rust-mint-poc/src/dhke.rs</code>)</h4>
+<h4 id="_rust_mint_bdhke_deterministic_dleq_coderust_mint_pocsrcdhke_rs">4.6.1. Rust Mint: BDHKE &amp; Deterministic DLEQ (<code>code/rust-mint-poc/src/dhke.rs</code>)</h4>
 <div class="paragraph">
 <p>First, export <code>pub mod dhke;</code> from <code>src/lib.rs</code>:</p>
 </div>
@@ -513,7 +513,7 @@ error("nonce derivation failed")</code></pre>
 </div>
 </div>
 <div class="sect3">
-<h4 id="_typescript_wallet_bdhke_dleq_codets_wallet_pocsrcdhke_ts">TypeScript Wallet: BDHKE &amp; DLEQ (<code>code/ts-wallet-poc/src/dhke.ts</code>)</h4>
+<h4 id="_typescript_wallet_bdhke_dleq_codets_wallet_pocsrcdhke_ts">4.6.2. TypeScript Wallet: BDHKE &amp; DLEQ (<code>code/ts-wallet-poc/src/dhke.ts</code>)</h4>
 <div class="paragraph">
 <p>Our TypeScript module imports directly from <code>./curve.js</code> (zero external or Node-only dependencies!), adds a minimal 10-line <code>hmacSha256</code> built on <code>sha256</code>, validates that every input <code>Point</code> lies canonically on <code>secp256k1</code> (<code>0 &lt;= x, y &lt; p</code> and <code>y² ≡ x³ + 7 (mod p)</code>), and enforces 64-character hex and <code>1 &lt;= scalar &lt; n</code> range checks on <code>e</code>, <code>s</code>, and <code>r</code>:</p>
 </div>
@@ -751,20 +751,20 @@ error("nonce derivation failed")</code></pre>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_real_world_dleq_footguns">Real-World DLEQ Footguns</h3>
+<h3 id="_real_world_dleq_footguns">4.7. Real-World DLEQ Footguns</h3>
 <div class="ulist">
 <ul>
 <li>
-<p><strong>Incomplete <code>{ e, s }</code> proofs without <code>r</code>:</strong> Some early wallets sent <code>{ e, s }</code> without <code>r</code> on proofs, and one workaround padded missing <code>r</code> with <code>0</code>—which asserts the coin was never blinded at all.<sup class="footnote">[<a id="_footnoteref_7" class="footnote" href="#_footnotedef_7" title="View footnote.">7</a>]</sup> A receiving wallet must reject any received <code>Proof</code> whose supplied <code>dleq</code> is incomplete rather than silently stripping <code>dleq</code> and bypassing <code>NUT-12</code> verification.</p>
+<p><strong>Incomplete <code>{ e, s }</code> proofs without <code>r</code>:</strong> Some early wallets sent <code>{ e, s }</code> without <code>r</code> on proofs, and one workaround padded missing <code>r</code> with <code>0</code>—which asserts the coin was never blinded at all.<sup class="footnote">[<a id="_footnoteref_24" class="footnote" href="#_footnotedef_24" title="View footnote.">24</a>]</sup> A receiving wallet must reject any received <code>Proof</code> whose supplied <code>dleq</code> is incomplete rather than silently stripping <code>dleq</code> and bypassing <code>NUT-12</code> verification.</p>
 </li>
 <li>
-<p><strong>Early-return verification bug:</strong> When verifying a batch of proofs where some lack optional DLEQ fields, returning early on the first DLEQ-less proof skips checking all remaining proofs in the array—allowing a forged DLEQ later in the batch to slip through.<sup class="footnote">[<a id="_footnoteref_8" class="footnote" href="#_footnotedef_8" title="View footnote.">8</a>]</sup> Always iterate through every proof in the batch.</p>
+<p><strong>Early-return verification bug:</strong> When verifying a batch of proofs where some lack optional DLEQ fields, returning early on the first DLEQ-less proof skips checking all remaining proofs in the array—allowing a forged DLEQ later in the batch to slip through.<sup class="footnote">[<a id="_footnoteref_25" class="footnote" href="#_footnotedef_25" title="View footnote.">25</a>]</sup> Always iterate through every proof in the batch.</p>
 </li>
 </ul>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_hands_on_exercises">Hands-On Exercises</h3>
+<h3 id="_hands_on_exercises_4">4.8. Hands-On Exercises</h3>
 <div class="olist arabic">
 <ol class="arabic">
 <li>
@@ -780,7 +780,7 @@ error("nonce derivation failed")</code></pre>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_review_questions">Review Questions</h3>
+<h3 id="_review_questions_4">4.9. Review Questions</h3>
 <div class="paragraph">
 <p>Check your intuition before moving on (answers appear in <a href="/book/appd#appd_answer_key" data-book-nav="appd">Appendix D</a>).</p>
 </div>
@@ -795,13 +795,13 @@ error("nonce derivation failed")</code></pre>
 <p><a href="/book/appd#ans-ch04-q1-A" data-book-nav="appd">A. Both proofs produce identical R1 points, which lets Alice link Carol&#8217;s later spend to issuance.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch04-q1-B">B. Subtracting s2 - s1 cancels r_dleq and lets anyone solve for Bob&#8217;s private key k modulo n.</a></p>
+<p><a href="/book/appd#ans-ch04-q1-B" data-book-nav="appd">B. Subtracting s2 - s1 cancels r_dleq and lets anyone solve for Bob&#8217;s private key k modulo n.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch04-q1-C">C. Reusing r_dleq causes hash_e to return zero, making every wallet reject Bob&#8217;s blind signatures.</a></p>
+<p><a href="/book/appd#ans-ch04-q1-C" data-book-nav="appd">C. Reusing r_dleq causes hash_e to return zero, making every wallet reject Bob&#8217;s blind signatures.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch04-q1-D">D. It exposes Alice&#8217;s blinding factor r so Bob can unblind C_ and read Alice&#8217;s secret x.</a></p>
+<p><a href="/book/appd#ans-ch04-q1-D" data-book-nav="appd">D. It exposes Alice&#8217;s blinding factor r so Bob can unblind C_ and read Alice&#8217;s secret x.</a></p>
 </li>
 </ul>
 </div>
@@ -818,13 +818,13 @@ error("nonce derivation failed")</code></pre>
 <p><a href="/book/appd#ans-ch04-q2-A" data-book-nav="appd">A. Mints reject any swap input that contains extra JSON fields beyond amount, id, secret, and C.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch04-q2-B">B. Removing r without removing e and s breaks the Mint&#8217;s C == k * Y signature verification check.</a></p>
+<p><a href="/book/appd#ans-ch04-q2-B" data-book-nav="appd">B. Removing r without removing e and s breaks the Mint&#8217;s C == k * Y signature verification check.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch04-q2-C">C. Even without r, keeping { e, s } lets Bob match or re-derive issued proofs to link the coin.</a></p>
+<p><a href="/book/appd#ans-ch04-q2-C" data-book-nav="appd">C. Even without r, keeping { e, s } lets Bob match or re-derive issued proofs to link the coin.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch04-q2-D">D. Keeping { e, s } inflates the NUT-02 input fee because fees scale with each proof&#8217;s byte length.</a></p>
+<p><a href="/book/appd#ans-ch04-q2-D" data-book-nav="appd">D. Keeping { e, s } inflates the NUT-02 input fee because fees scale with each proof&#8217;s byte length.</a></p>
 </li>
 </ul>
 </div>
@@ -841,13 +841,13 @@ error("nonce derivation failed")</code></pre>
 <p><a href="/book/appd#ans-ch04-q3-A" data-book-nav="appd">A. As 520 ASCII bytes: four 130-character lowercase hex strings of 65-byte uncompressed SEC1 points.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch04-q3-B">B. As 132 raw bytes: four 33-byte compressed SEC1 points (0x02 or 0x03 || x) concatenated directly.</a></p>
+<p><a href="/book/appd#ans-ch04-q3-B" data-book-nav="appd">B. As 132 raw bytes: four 33-byte compressed SEC1 points (0x02 or 0x03 || x) concatenated directly.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch04-q3-C">C. As 260 raw bytes: four 65-byte uncompressed SEC1 points (0x04 || x || y) concatenated directly.</a></p>
+<p><a href="/book/appd#ans-ch04-q3-C" data-book-nav="appd">C. As 260 raw bytes: four 65-byte uncompressed SEC1 points (0x04 || x || y) concatenated directly.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch04-q3-D">D. As 264 ASCII bytes: four 66-character lowercase hex strings of 33-byte compressed SEC1 points.</a></p>
+<p><a href="/book/appd#ans-ch04-q3-D" data-book-nav="appd">D. As 264 ASCII bytes: four 66-character lowercase hex strings of 33-byte compressed SEC1 points.</a></p>
 </li>
 </ul>
 </div>
@@ -864,13 +864,13 @@ error("nonce derivation failed")</code></pre>
 <p><a href="/book/appd#ans-ch04-q4-A" data-book-nav="appd">A. Both that Bob signed the coin under key A and that Alice has not already double-spent it.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch04-q4-B">B. That Bob never showed Alice a different split-view keyset than the one other users received.</a></p>
+<p><a href="/book/appd#ans-ch04-q4-B" data-book-nav="appd">B. That Bob never showed Alice a different split-view keyset than the one other users received.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch04-q4-C">C. That Carol can safely skip swapping the coin at Bob because r locks the proof to her wallet.</a></p>
+<p><a href="/book/appd#ans-ch04-q4-C" data-book-nav="appd">C. That Carol can safely skip swapping the coin at Bob because r locks the proof to her wallet.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch04-q4-D">D. That the signature C is genuine under key A, while settling against double-spends still requires a swap.</a></p>
+<p><a href="/book/appd#ans-ch04-q4-D" data-book-nav="appd">D. That the signature C is genuine under key A, while settling against double-spends still requires a swap.</a></p>
 </li>
 </ul>
 </div>
@@ -878,37 +878,36 @@ error("nonce derivation failed")</code></pre>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_what_comes_next">What Comes Next</h3>
+<h3 id="_what_comes_next_4">4.10. What Comes Next</h3>
 <div class="paragraph">
-<p>Both our Rust Mint and TypeScript Wallet now provide a single-key signing and verification engine for 256-bit <code>secp256k1</code> <code>hash_to_curve</code>, BDHKE, and <code>NUT-12</code> DLEQ proofs against official test vectors. Right now, however, our Mint has no keysets or HTTP key discovery. In <a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">[ch05_keysets_and_mints]</a>, we organize denomination keys into <strong>keysets</strong> (<code>NUT-01</code>/<code>02</code>), derive V1 and V2 Keyset IDs, rotate keys safely, compute input fees, and wire up <code>/v1/keys</code>, <code>/v1/keysets</code>, and full <code>/v1/info</code> (<code>NUT-06</code>).</p>
+<p>Both our Rust Mint and TypeScript Wallet now provide a single-key signing and verification engine for 256-bit <code>secp256k1</code> <code>hash_to_curve</code>, BDHKE, and <code>NUT-12</code> DLEQ proofs against official test vectors. Right now, however, our Mint has no keysets or HTTP key discovery. In <a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">Keysets, Denominations, Fees, and Mint Info</a>, we organize denomination keys into <strong>keysets</strong> (<code>NUT-01</code>/<code>02</code>), derive V1 and V2 Keyset IDs, rotate keys safely, compute input fees, and wire up <code>/v1/keys</code>, <code>/v1/keysets</code>, and full <code>/v1/info</code> (<code>NUT-06</code>).</p>
 </div>
 </div>
 </div>
 </div>
 <div id="footnotes">
-<hr>
-<div class="footnote" id="_footnotedef_1">
-<a href="#_footnoteref_1">1</a>. <code>cashubtc/cashu-ts#572</code>.
+<div class="footnote" id="_footnotedef_18">
+<a href="#_footnoteref_18">18</a>. <code>cashubtc/cashu-ts#572</code>.
 </div>
-<div class="footnote" id="_footnotedef_2">
-<a href="#_footnoteref_2">2</a>. <code>cashubtc/nuts#311</code>.
+<div class="footnote" id="_footnotedef_19">
+<a href="#_footnoteref_19">19</a>. <code>cashubtc/nuts#311</code>.
 </div>
-<div class="footnote" id="_footnotedef_3">
-<a href="#_footnoteref_3">3</a>. <code>cashubtc/nuts#368</code>.
+<div class="footnote" id="_footnotedef_20">
+<a href="#_footnoteref_20">20</a>. <code>cashubtc/nuts#368</code>.
 </div>
-<div class="footnote" id="_footnotedef_4">
-<a href="#_footnoteref_4">4</a>. This is a historical format carried over from the first <code>nutshell</code> implementation (<code>cashubtc/nutshell#175</code>); a raw-byte v2 proposal (<code>cashubtc/nuts#369</code>) was closed to avoid a breaking change.
+<div class="footnote" id="_footnotedef_21">
+<a href="#_footnoteref_21">21</a>. This is a historical format carried over from the first <code>nutshell</code> implementation (<code>cashubtc/nutshell#175</code>); a raw-byte v2 proposal (<code>cashubtc/nuts#369</code>) was closed to avoid a breaking change.
 </div>
-<div class="footnote" id="_footnotedef_5">
-<a href="#_footnoteref_5">5</a>. <code>cashubtc/nuts#444</code>.
+<div class="footnote" id="_footnotedef_22">
+<a href="#_footnoteref_22">22</a>. <code>cashubtc/nuts#444</code>.
 </div>
-<div class="footnote" id="_footnotedef_6">
-<a href="#_footnoteref_6">6</a>. <code>cashubtc/nutshell#295</code>.
+<div class="footnote" id="_footnotedef_23">
+<a href="#_footnoteref_23">23</a>. <code>cashubtc/nutshell#295</code>.
 </div>
-<div class="footnote" id="_footnotedef_7">
-<a href="#_footnoteref_7">7</a>. <code>cashubtc/cashu-ts#1130</code> and <code>#1135</code>.
+<div class="footnote" id="_footnotedef_24">
+<a href="#_footnoteref_24">24</a>. <code>cashubtc/cashu-ts#1130</code> and <code>#1135</code>.
 </div>
-<div class="footnote" id="_footnotedef_8">
-<a href="#_footnoteref_8">8</a>. <code>cashubtc/nutshell#922</code> and <code>#1238</code>.
+<div class="footnote" id="_footnotedef_25">
+<a href="#_footnoteref_25">25</a>. <code>cashubtc/nutshell#922</code> and <code>#1238</code>.
 </div>
 </div>

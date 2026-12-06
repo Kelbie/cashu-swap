@@ -1,5 +1,5 @@
 <div class="sect1">
-<h2 id="ch09_spending_conditions">Spending Conditions: P2PK, Multisig, Timelocks, and HTLCs</h2>
+<h2 id="ch09_spending_conditions">Chapter 9. Spending Conditions: P2PK, Multisig, Timelocks, and HTLCs</h2>
 <div class="sectionbody">
 <div class="paragraph">
 <p>So far, every proof Alice minted, swapped, melted, and recovered was pure bearer cash—anyone who intercepts it can spend it immediately.
@@ -10,7 +10,7 @@ That works for casual payments, but fails when Alice wants to send ecash over an
 Using <strong>NUT-10</strong> (structured secrets), <strong>NUT-11</strong> (Pay-to-Public-Key, multisig, timelocks, and whole-transaction <code>SIG_ALL</code> signatures), and <strong>NUT-14</strong> (Hashed Timelock Contracts), Alice replaces opaque random hex secrets with small JSON instructions that the Mint only sees—and enforces—when the proof is spent.</p>
 </div>
 <div class="sect2">
-<h3 id="_how_blind_signatures_support_spending_rules_nut_10">How Blind Signatures Support Spending Rules (<code>NUT-10</code>)</h3>
+<h3 id="_how_blind_signatures_support_spending_rules_nut_10">9.1. How Blind Signatures Support Spending Rules (<code>NUT-10</code>)</h3>
 <div class="paragraph">
 <p>How can a Mint enforce a spending rule on a coin it signed <strong>blind</strong>?
 The trick is that the Mint does not need to know the rule at minting time—only at <strong>spending</strong> time (<a href="#fig_ch09_blind_envelope">NUT-10 blind envelope lifecycle: blind issuance and spend-time witness enforcement</a>).</p>
@@ -25,10 +25,10 @@ Later, when Carol submits <code>(secret, C)</code> along with a <strong>witness<
 <div class="content">
 <img src="/book/images/ch09-blind-envelope-lifecycle.svg" alt="NUT-10 blind envelope lifecycle" width="100%">
 </div>
-<div class="title">Figure 1. NUT-10 blind envelope lifecycle: blind issuance and spend-time witness enforcement</div>
+<div class="title">Figure 13. NUT-10 blind envelope lifecycle: blind issuance and spend-time witness enforcement</div>
 </div>
 <div class="sect3">
-<h4 id="_the_nut_10_well_known_secret_format">The <code>NUT-10</code> Well-Known Secret Format</h4>
+<h4 id="_the_nut_10_well_known_secret_format">9.1.1. The <code>NUT-10</code> Well-Known Secret Format</h4>
 <div class="paragraph">
 <p>In <code>NUT-10</code>, "well-known" means the secret follows a standard JSON format the Mint recognizes—rather than opaque random hex—encoded as a 2-element UTF-8 JSON array:</p>
 </div>
@@ -97,7 +97,7 @@ Parsing <code>secret</code> into a JSON object and calling <code>JSON.stringify<
 </div>
 </div>
 <div class="sect2">
-<h3 id="_pay_to_public_key_multisig_and_timelocks_nut_11">Pay-to-Public-Key, Multisig, and Timelocks (<code>NUT-11</code>)</h3>
+<h3 id="_pay_to_public_key_multisig_and_timelocks_nut_11">9.2. Pay-to-Public-Key, Multisig, and Timelocks (<code>NUT-11</code>)</h3>
 <div class="paragraph">
 <p>In its simplest form, <strong>Pay-to-Public-Key (P2PK)</strong> locks a proof to Carol&#8217;s public key so only someone holding Carol&#8217;s private key can unlock and spend it.</p>
 </div>
@@ -119,10 +119,10 @@ To spend a standard single-input proof, Carol computes <code>SHA256(UTF-8(proof.
 <div class="paragraph">
 <p>Notice the <code>\"</code> backslashes: both <code>secret</code> and <code>witness</code> are JSON strings nested inside the outer <code>Proof</code> JSON object.
 Even if an attacker intercepts the <code>cashuB</code> token in transit, they cannot spend it without Carol&#8217;s private key.
-(As <a href="/book/ch08#ch08_wallets_and_recovery" data-book-nav="ch08">[ch08_wallets_and_recovery]</a> noted, if Carol wants her locked proof recoverable from her 12-word seed, she should swap it into her own deterministic <code>NUT-13</code> outputs as soon as she receives it.)</p>
+(As <a href="/book/ch08#ch08_wallets_and_recovery" data-book-nav="ch08">Deterministic Wallets, Counters, and Recovery</a> noted, if Carol wants her locked proof recoverable from her 12-word seed, she should swap it into her own deterministic <code>NUT-13</code> outputs as soon as she receives it.)</p>
 </div>
 <div class="sect3">
-<h4 id="_x_only_key_identity_and_multisig_deduplication">X-Only Key Identity and Multisig Deduplication</h4>
+<h4 id="_x_only_key_identity_and_multisig_deduplication">9.2.1. X-Only Key Identity and Multisig Deduplication</h4>
 <div class="paragraph">
 <p>Because <code>secp256k1</code> is symmetric across the x-axis, every valid x-coordinate has two curve points: one with an even <code>y</code> (<code>02</code> prefix) and one with an odd <code>y</code> (<code>03</code> prefix).
 BIP-340 Schnorr drops that prefix and verifies against <strong>x-only</strong> 32-byte public keys.
@@ -140,12 +140,12 @@ That creates two strict rules for <code>NUT-11</code>:</p>
 </div>
 </div>
 <div class="sect3">
-<h4 id="_tags_locktime_states_and_pathways">Tags, Locktime States, and Pathways</h4>
+<h4 id="_tags_locktime_states_and_pathways">9.2.2. Tags, Locktime States, and Pathways</h4>
 <div class="paragraph">
 <p><code>NUT-11</code> supports six reserved tags (unknown custom tags are ignored):</p>
 </div>
 <table id="tbl_ch09_nut11_tags" class="tableblock frame-all grid-all stretch">
-<caption class="title">Table 1. Reserved NUT-11 spending-condition tags</caption>
+<caption class="title">Table 4. Reserved NUT-11 spending-condition tags</caption>
 <colgroup>
 <col style="width: 33.3333%;">
 <col style="width: 66.6667%;">
@@ -230,7 +230,7 @@ That creates two strict rules for <code>NUT-11</code>:</p>
 <div class="content">
 <img src="/book/images/ch09-locktime-pathways.svg" alt="NUT-11 and NUT-14 locktime pathways" width="100%">
 </div>
-<div class="title">Figure 2. Locktime evaluation and independent spending pathways for P2PK and HTLC proofs</div>
+<div class="title">Figure 14. Locktime evaluation and independent spending pathways for P2PK and HTLC proofs</div>
 </div>
 <div class="admonitionblock note">
 <table>
@@ -251,7 +251,7 @@ Wallets should avoid over-signing beyond <code>n_sigs</code>, and anyone designi
 </div>
 </div>
 <div class="sect3">
-<h4 id="_sig_inputs_vs_sig_all"><code>SIG_INPUTS</code> vs. <code>SIG_ALL</code></h4>
+<h4 id="_sig_inputs_vs_sig_all">9.2.3. <code>SIG_INPUTS</code> vs. <code>SIG_ALL</code></h4>
 <div class="paragraph">
 <p>Why does <code>NUT-11</code> need two signature modes?</p>
 </div>
@@ -306,7 +306,7 @@ Keep two exceptions in mind: a <strong>keyless HTLC</strong> (no <code>pubkeys</
 <td class="content">
 <div class="paragraph">
 <p>The unframed concatenation above (gluing strings together without separators or length prefixes) is the current merged <code>NUT-11</code> specification, and <code>tests/11-test.md</code> pins its SHA-256 digests (<code>de7f9e3c...</code> for swap and <code>9efa1067...</code> for melt).
-Length-framed <code>SIG_ALL</code> messages (making field boundaries unambiguous when hashing) and multi-party signing remain active protocol work (<a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">[ch13_v3_nutroot_and_blinding]</a>).</p>
+Length-framed <code>SIG_ALL</code> messages (making field boundaries unambiguous when hashing) and multi-party signing remain active protocol work (<a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">Nutroot and Key Blinding: Private Spending Trees</a>).</p>
 </div>
 </td>
 </tr>
@@ -315,9 +315,9 @@ Length-framed <code>SIG_ALL</code> messages (making field boundaries unambiguous
 </div>
 </div>
 <div class="sect2">
-<h3 id="_hashed_timelock_contracts_nut_14">Hashed Timelock Contracts (<code>NUT-14</code>)</h3>
+<h3 id="_hashed_timelock_contracts_nut_14">9.3. Hashed Timelock Contracts (<code>NUT-14</code>)</h3>
 <div class="paragraph">
-<p>A <strong>Hashed Timelock Contract (HTLC)</strong> uses the same core construction that routes Lightning payments (<a href="/book/ch07#ch07_minting_and_melting" data-book-nav="ch07">[ch07_minting_and_melting]</a>): it locks ecash to a cryptographic puzzle—a SHA-256 hash—combined with an expiration refund.
+<p>A <strong>Hashed Timelock Contract (HTLC)</strong> uses the same core construction that routes Lightning payments (<a href="/book/ch07#ch07_minting_and_melting" data-book-nav="ch07">Minting and Melting: Lightning and Quotes</a>): it locks ecash to a cryptographic puzzle—a SHA-256 hash—combined with an expiration refund.
 The secret solution to that puzzle is called a <strong>preimage</strong>: a 32-byte random secret whose SHA-256 hash equals a public hashlock <code>H</code>.</p>
 </div>
 <div class="paragraph">
@@ -344,7 +344,7 @@ Safe funding order, staggered timelocks, recipient key binding, and active refun
 <div class="content">
 <img src="/book/images/ch09-htlc-atomic-swap.svg" alt="Cross-Mint HTLC atomic swap" width="100%">
 </div>
-<div class="title">Figure 3. Cross-Mint HTLC atomic swap with staggered timelocks, NUT-07 witness extraction, and refund monitoring</div>
+<div class="title">Figure 15. Cross-Mint HTLC atomic swap with staggered timelocks, NUT-07 witness extraction, and refund monitoring</div>
 </div>
 <div class="paragraph">
 <p>When is this swap <strong>atomic</strong>?
@@ -414,7 +414,7 @@ Swapping an HTLC into plain proofs first separates Mint settlement from Lightnin
 <div class="paragraph">
 <p>Standard <code>NUT-11</code> and <code>NUT-14</code> place Carol&#8217;s real public key directly inside <code>Proof.secret</code>, which lets the Mint see which proofs were locked to Carol when they are spent.
 <strong>Pay-to-Blinded-Key (<code>NUT-28</code> / P2BK)</strong> fixes this by blinding each locking key into a one-time public key using an ephemeral point <code>E</code> (<code>p2pk_e</code>).
-We cover <code>NUT-28</code> and draft v3 Nutroot in <a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">[ch13_v3_nutroot_and_blinding]</a>.</p>
+We cover <code>NUT-28</code> and draft v3 Nutroot in <a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">Nutroot and Key Blinding: Private Spending Trees</a>.</p>
 </div>
 </td>
 </tr>
@@ -422,12 +422,12 @@ We cover <code>NUT-28</code> and draft v3 Nutroot in <a href="/book/ch13#ch13_v3
 </div>
 </div>
 <div class="sect2">
-<h3 id="_contributor_map_spending_conditions_in_production_codebases">Contributor Map: Spending Conditions in Production Codebases</h3>
+<h3 id="_contributor_map_spending_conditions_in_production_codebases">9.4. Contributor Map: Spending Conditions in Production Codebases</h3>
 <div class="paragraph">
 <p>Use the map below to navigate <code>NUT-10</code>, <code>NUT-11</code>, and <code>NUT-14</code> across the four production repositories:</p>
 </div>
 <table id="tbl_ch09_contributor_map" class="tableblock frame-all grid-all stretch">
-<caption class="title">Table 2. Where to find NUT-10 secrets, NUT-11 P2PK/SIG_ALL, and NUT-14 HTLCs across production Cashu repositories</caption>
+<caption class="title">Table 5. Where to find NUT-10 secrets, NUT-11 P2PK/SIG_ALL, and NUT-14 HTLCs across production Cashu repositories</caption>
 <colgroup>
 <col style="width: 28.5714%;">
 <col style="width: 71.4286%;">
@@ -471,13 +471,13 @@ We cover <code>NUT-28</code> and draft v3 Nutroot in <a href="/book/ch13#ch13_v3
 </table>
 </div>
 <div class="sect2">
-<h3 id="_minimal_proof_of_concept_rust_mint_and_browser_native_typescript_wallet">Minimal Proof of Concept: Rust Mint and Browser-Native TypeScript Wallet</h3>
+<h3 id="_minimal_proof_of_concept_rust_mint_and_browser_native_typescript_wallet_2">9.5. Minimal Proof of Concept: Rust Mint and Browser-Native TypeScript Wallet</h3>
 <div class="paragraph">
 <p>In <code>rust-mint-poc</code>, we add <code>NUT-10</code>/<code>11</code>/<code>14</code> verification in <code>src/conditions.rs</code> for both <code>/v1/swap</code> and <code>/v1/melt/bolt11</code> before any database reservation, and persist <code>proof.witness</code> in SQLite when proofs transition to <code>SPENT</code> so <code>/v1/checkstate</code> returns spent witnesses.
 In <code>ts-wallet-poc</code>, we add zero-dependency browser-native BIP-340 Schnorr signing/verification and <code>NUT-10</code>/<code>11</code>/<code>14</code> lock builders in <code>src/conditions.ts</code>.</p>
 </div>
 <div class="sect3">
-<h4 id="_rust_mint_pathway_verification_srcconditions_rs_wiring">Rust Mint: Pathway Verification (<code>src/conditions.rs</code>) &amp; Wiring</h4>
+<h4 id="_rust_mint_pathway_verification_srcconditions_rs_wiring">9.5.1. Rust Mint: Pathway Verification (<code>src/conditions.rs</code>) &amp; Wiring</h4>
 <div class="listingblock">
 <div class="title">rust-mint-poc/src/conditions.rs</div>
 <div class="content">
@@ -1830,7 +1830,7 @@ In <code>ts-wallet-poc</code>, we add zero-dependency browser-native BIP-340 Sch
 </div>
 </div>
 <div class="sect3">
-<h4 id="_typescript_wallet_browser_native_bip_340_spending_conditions_srcconditions_ts">TypeScript Wallet: Browser-Native BIP-340 &amp; Spending Conditions (<code>src/conditions.ts</code>)</h4>
+<h4 id="_typescript_wallet_browser_native_bip_340_spending_conditions_srcconditions_ts">9.5.2. TypeScript Wallet: Browser-Native BIP-340 &amp; Spending Conditions (<code>src/conditions.ts</code>)</h4>
 <div class="paragraph">
 <p><code>src/conditions.ts</code> provides browser-native BIP-340 signing, <code>schnorrVerifyDigest</code> (so a wallet can verify a co-signer&#8217;s partial multisig signatures before submitting to the Mint), strict <code>NUT-10/11/14</code> lock builders, and <code>swapConditionalProofs</code> (which preserves <code>witness</code> fields and invokes a <code>signInputs</code> hook <strong>after</strong> outputs are constructed and sorted, enabling end-to-end <code>SIG_ALL</code> swaps).</p>
 </div>
@@ -2423,7 +2423,7 @@ In <code>ts-wallet-poc</code>, we add zero-dependency browser-native BIP-340 Sch
 </div>
 </div>
 <div class="sect2">
-<h3 id="_exercises">Exercises</h3>
+<h3 id="_exercises_2">9.6. Exercises</h3>
 <div class="olist arabic">
 <ol class="arabic">
 <li>
@@ -2442,7 +2442,7 @@ In <code>ts-wallet-poc</code>, we add zero-dependency browser-native BIP-340 Sch
 </div>
 </div>
 <div class="sect2">
-<h3 id="_review_questions">Review Questions</h3>
+<h3 id="_review_questions_9">9.7. Review Questions</h3>
 <div class="paragraph">
 <p>Check your intuition before moving on (answers appear in <a href="/book/appd#appd_answer_key" data-book-nav="appd">Appendix D</a>).</p>
 </div>
@@ -2457,13 +2457,13 @@ In <code>ts-wallet-poc</code>, we add zero-dependency browser-native BIP-340 Sch
 <p><a href="/book/appd#ans-ch09-q1-A" data-book-nav="appd">A. The Mint parses the JSON secret during POST /v1/mint before signing B', rejecting malformed tags immediately before any ecash proof is issued.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch09-q1-B">B. The Mint encrypts the spending rules inside the DLEQ proof during issuance, then decrypts and enforces those rules when the proof is later spent.</a></p>
+<p><a href="/book/appd#ans-ch09-q1-B" data-book-nav="appd">B. The Mint encrypts the spending rules inside the DLEQ proof during issuance, then decrypts and enforces those rules when the proof is later spent.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch09-q1-C">C. The wallet sends the spending conditions in a separate HTTP header at minting time so the Mint can cache and check them alongside the keyset ID.</a></p>
+<p><a href="/book/appd#ans-ch09-q1-C" data-book-nav="appd">C. The wallet sends the spending conditions in a separate HTTP header at minting time so the Mint can cache and check them alongside the keyset ID.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch09-q1-D">D. The Mint only sees blinded point B' at issuance and reads the JSON secret at spend time, so the Mint cannot catch malformed locks before spend.</a></p>
+<p><a href="/book/appd#ans-ch09-q1-D" data-book-nav="appd">D. The Mint only sees blinded point B' at issuance and reads the JSON secret at spend time, so the Mint cannot catch malformed locks before spend.</a></p>
 </li>
 </ul>
 </div>
@@ -2480,13 +2480,13 @@ In <code>ts-wallet-poc</code>, we add zero-dependency browser-native BIP-340 Sch
 <p><a href="/book/appd#ans-ch09-q2-A" data-book-nav="appd">A. Because NUT-11 lets one key appear with both 02 and 03 prefixes, so counting distinct compressed encodings would satisfy a 2-of-3 threshold.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch09-q2-B">B. Because BIP-340 auxiliary randomness lets one signer produce two different valid signatures on the same message, bypassing a 2-of-3 check.</a></p>
+<p><a href="/book/appd#ans-ch09-q2-B" data-book-nav="appd">B. Because BIP-340 auxiliary randomness lets one signer produce two different valid signatures on the same message, bypassing a 2-of-3 check.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch09-q2-C">C. Because witness.signatures holds one signature per input proof rather than per signer, so multi-input swaps inflate the unique signature count.</a></p>
+<p><a href="/book/appd#ans-ch09-q2-C" data-book-nav="appd">C. Because witness.signatures holds one signature per input proof rather than per signer, so multi-input swaps inflate the unique signature count.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch09-q2-D">D. Because BIP-340 signatures are malleable in their s-value, so a verifier can flip s to n-s and double-count the same signer&#8217;s single signature.</a></p>
+<p><a href="/book/appd#ans-ch09-q2-D" data-book-nav="appd">D. Because BIP-340 signatures are malleable in their s-value, so a verifier can flip s to n-s and double-count the same signer&#8217;s single signature.</a></p>
 </li>
 </ul>
 </div>
@@ -2503,13 +2503,13 @@ In <code>ts-wallet-poc</code>, we add zero-dependency browser-native BIP-340 Sch
 <p><a href="/book/appd#ans-ch09-q3-A" data-book-nav="appd">A. At 1750000000 only Carol can spend (active lock); at 1750000001 both Carol&#8217;s primary pathway and Alice&#8217;s refund pathway are independently valid.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch09-q3-B">B. At 1750000000 Alice&#8217;s refund pathway is already open because expiry checks now &gt;= locktime, while Carol&#8217;s primary pathway remains open as well.</a></p>
+<p><a href="/book/appd#ans-ch09-q3-B" data-book-nav="appd">B. At 1750000000 Alice&#8217;s refund pathway is already open because expiry checks now &gt;= locktime, while Carol&#8217;s primary pathway remains open as well.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch09-q3-C">C. At 1750000000 only Carol can spend (active lock); at 1750000001 Carol&#8217;s primary pathway closes permanently and only Alice&#8217;s refund key works.</a></p>
+<p><a href="/book/appd#ans-ch09-q3-C" data-book-nav="appd">C. At 1750000000 only Carol can spend (active lock); at 1750000001 Carol&#8217;s primary pathway closes permanently and only Alice&#8217;s refund key works.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch09-q3-D">D. At 1750000000 only Carol can spend (active lock); at 1750000001 the proof becomes anyone-can-spend without a witness even with refund present.</a></p>
+<p><a href="/book/appd#ans-ch09-q3-D" data-book-nav="appd">D. At 1750000000 only Carol can spend (active lock); at 1750000001 the proof becomes anyone-can-spend without a witness even with refund present.</a></p>
 </li>
 </ul>
 </div>
@@ -2526,13 +2526,13 @@ In <code>ts-wallet-poc</code>, we add zero-dependency browser-native BIP-340 Sch
 <p><a href="/book/appd#ans-ch09-q4-A" data-book-nav="appd">A. Because melting exposes preimage while the Lightning route is still pending, and the Mint hashes the 64-character ASCII hex string directly.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch09-q4-B">B. Because melting an HTLC requires SIG_ALL over the melt quote ID before routing, and the Mint hashes the UTF-8 JSON of the full witness object.</a></p>
+<p><a href="/book/appd#ans-ch09-q4-B" data-book-nav="appd">B. Because melting an HTLC requires SIG_ALL over the melt quote ID before routing, and the Mint hashes the UTF-8 JSON of the full witness object.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch09-q4-C">C. Because melting reveals preimage before Lightning settles (risking a leak if routing fails), and the Mint hashes the 32 decoded raw bytes.</a></p>
+<p><a href="/book/appd#ans-ch09-q4-C" data-book-nav="appd">C. Because melting reveals preimage before Lightning settles (risking a leak if routing fails), and the Mint hashes the 32 decoded raw bytes.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch09-q4-D">D. Because NUT-08 blank change outputs cannot be signed by an HTLC witness during melt, and the Mint hashes the 32 decoded raw bytes of preimage.</a></p>
+<p><a href="/book/appd#ans-ch09-q4-D" data-book-nav="appd">D. Because NUT-08 blank change outputs cannot be signed by an HTLC witness during melt, and the Mint hashes the 32 decoded raw bytes of preimage.</a></p>
 </li>
 </ul>
 </div>
@@ -2540,11 +2540,11 @@ In <code>ts-wallet-poc</code>, we add zero-dependency browser-native BIP-340 Sch
 </div>
 </div>
 <div class="sect2">
-<h3 id="_looking_ahead">Looking Ahead</h3>
+<h3 id="_looking_ahead_2">9.8. Looking Ahead</h3>
 <div class="paragraph">
 <p>We now have blind ecash that can be minted, swapped, melted, recovered from a 12-word seed, and locked with programmable P2PK, multisig, timelock, and HTLC rules.
 Yet every payment so far assumed Alice and Carol manually copy-pasted raw tokens.
-In <a href="/book/ch10#ch10_payment_requests_and_transport" data-book-nav="ch10">[ch10_payment_requests_and_transport]</a>, we move to real-world payment UX and transport: structured payment requests (<code>NUT-18</code> <code>creqA</code>—which can even request a <code>NUT-10</code> spending condition—and <code>NUT-26</code> Bech32m), real-time WebSocket state subscriptions (<code>NUT-17</code>), idempotent response caching (<code>NUT-19</code>), and multi-mint payments (<code>NUT-15</code>).</p>
+In <a href="/book/ch10#ch10_payment_requests_and_transport" data-book-nav="ch10">Payment Requests, Subscriptions, and Multi-Mint Flows</a>, we move to real-world payment UX and transport: structured payment requests (<code>NUT-18</code> <code>creqA</code>—which can even request a <code>NUT-10</code> spending condition—and <code>NUT-26</code> Bech32m), real-time WebSocket state subscriptions (<code>NUT-17</code>), idempotent response caching (<code>NUT-19</code>), and multi-mint payments (<code>NUT-15</code>).</p>
 </div>
 </div>
 </div>

@@ -1,5 +1,5 @@
 <div class="sect1">
-<h2 id="appb_minimal_poc_architecture">Appendix A: Minimal Proof-of-Concept Architecture</h2>
+<h2 id="appb_minimal_poc_architecture">Appendix B: Minimal Proof-of-Concept Architecture</h2>
 <div class="sectionbody">
 <div class="paragraph">
 <p>Throughout this book we built two deliberately minimal, readable implementations side by side so every cryptographic formula, database lock, and wire format could be verified against real code and official NUT test vectors. Rather than maintaining separate out-of-band source repositories that can drift from the prose, <strong>this book is the single source of truth</strong>: every source file is extracted directly from the tagged chapter code listings (<code>[source,...,file="..."]</code>) into <code>generated/ch14/</code> by <code>./tools/verify-book-code.sh</code> (83 cumulative extracted blocks across Chapters 1–14):</p>
@@ -29,7 +29,7 @@
 </table>
 </div>
 <div class="sect2">
-<h3 id="_system_overview">System Overview</h3>
+<h3 id="_system_overview">B.1. System Overview</h3>
 <div class="paragraph">
 <p>The diagram below maps the live HTTP request path between the extracted TypeScript Wallet and Rust Mint alongside the standalone protocol modules exercised in-process by the test suites (<code>ws.rs</code>, <code>cache.rs</code>, <code>auth.rs</code>, <code>signatory.rs</code>, <code>v3_transcript.rs</code>, and <code>nutroot.rs</code> are not wired into <code>http.rs</code> TCP routes):</p>
 </div>
@@ -37,20 +37,20 @@
 <div class="content">
 <img src="/book/images/appb-poc-architecture.svg" alt="Book-as-Source-of-Truth PoC architecture diagram" width="98%">
 </div>
-<div class="title">Figure 1. Book-as-Source-of-Truth architecture connecting ts-wallet-poc and rust-mint-poc</div>
+<div class="title">Figure 31. Book-as-Source-of-Truth architecture connecting ts-wallet-poc and rust-mint-poc</div>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_rust_mint_generatedch14rust_mint_poc">Rust Mint (<code>generated/ch14/rust-mint-poc/</code>)</h3>
+<h3 id="_rust_mint_generatedch14rust_mint_poc">B.2. Rust Mint (<code>generated/ch14/rust-mint-poc/</code>)</h3>
 <div class="sect3">
-<h4 id="_dependencies">Dependencies</h4>
+<h4 id="_dependencies">B.2.1. Dependencies</h4>
 <div class="paragraph">
 <p><code>Cargo.toml</code> keeps the dependency tree small and auditable: <code>secp256k1</code> (real elliptic-curve arithmetic and BIP-340 Schnorr), <code>sha2</code> and <code>hmac</code> (hashing and domain separation), <code>hex</code> (encoding), <code>serde</code> and <code>serde_json</code> (wire JSON), and <code>rusqlite</code> with <code>bundled</code> SQLite for ACID <code>PENDING</code>/<code>SPENT</code> state transitions (using WAL mode for file-backed databases and defaulting to an in-memory store when <code>MINT_DB</code> is unset).</p>
 </div>
 </div>
 <div class="sect3">
-<h4 id="_module_map">Module Map</h4>
-<table class="tableblock frame-all grid-all stretch">
+<h4 id="_module_map">B.2.2. Module Map</h4>
+<div class="book-table-wrap"><table class="tableblock frame-all grid-all stretch">
 <colgroup>
 <col style="width: 25%;">
 <col style="width: 25%;">
@@ -140,20 +140,20 @@
 <td class="tableblock halign-left valign-top"><p class="tableblock">Draft <code>NUT-10</code> Nutroot Merkle fold, <code>nutroot_tweak</code>, NUMS internal key, <code>NUT-28</code> P2BK slot blinding, and <code>Cashu_NutrootScript</code> digest.</p></td>
 </tr>
 </tbody>
-</table>
+</table></div>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_typescript_wallet_generatedch14ts_wallet_poc">TypeScript Wallet (<code>generated/ch14/ts-wallet-poc/</code>)</h3>
+<h3 id="_typescript_wallet_generatedch14ts_wallet_poc">B.3. TypeScript Wallet (<code>generated/ch14/ts-wallet-poc/</code>)</h3>
 <div class="sect3">
-<h4 id="_dependency_philosophy">Dependency Philosophy</h4>
+<h4 id="_dependency_philosophy">B.3.1. Dependency Philosophy</h4>
 <div class="paragraph">
 <p><code>package.json</code> has <strong>zero third-party runtime dependencies</strong>, and every file under <code>src/</code> is strictly <strong>browser-native</strong> (zero <code>node:*</code> imports, zero <code>Buffer</code>, zero <code>require</code>). Real <code>secp256k1</code> elliptic-curve arithmetic, SHA-256 / HMAC-SHA256, BIP-340 Schnorr signing and verification, CBOR encoding/decoding (<code>cashuB</code>), Bech32m (<code>creqB</code>), canonical TLV transcripts, and Nutroot/P2BK helpers are all implemented directly in readable TypeScript using <code>BigInt</code> and standard Web APIs (<code>Uint8Array</code>, <code>TextEncoder</code>, <code>TextDecoder</code>, <code>fetch</code>).</p>
 </div>
 </div>
 <div class="sect3">
-<h4 id="_module_map_2">Module Map</h4>
-<table class="tableblock frame-all grid-all stretch">
+<h4 id="_module_map_2">B.3.2. Module Map</h4>
+<div class="book-table-wrap"><table class="tableblock frame-all grid-all stretch">
 <colgroup>
 <col style="width: 25%;">
 <col style="width: 25%;">
@@ -243,16 +243,16 @@
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-24</code> HTTP 402 <code>X-Cashu</code> challenge encoder/parser, <code>stripProofMetadata</code> (<code>dleq</code> + <code>p2pk_e</code>), and stateless preflight validator.</p></td>
 </tr>
 </tbody>
-</table>
+</table></div>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_building_and_verifying_the_book_code_quizzes_and_pdf">Building and Verifying the Book Code, Quizzes, and PDF</h3>
+<h3 id="_building_and_verifying_the_book_code_quizzes_and_pdf">B.4. Building and Verifying the Book Code, Quizzes, and PDF</h3>
 <div class="paragraph">
 <p>Every chapter stage (1 through 14) can be extracted, compiled, and tested end-to-end without any external Lightning node or remote Mint. Offline execution requires a cached Cargo registry + Rust/C toolchain for Rust, and <code>tsc</code> + Node 22+ for TypeScript.</p>
 </div>
 <div class="sect3">
-<h4 id="_extract_and_verify_all_14_stages_34_rust_37_ts_14_harmony_tests">Extract and Verify All 14 Stages (34 Rust + 37 TS + 14 Harmony Tests)</h4>
+<h4 id="_extract_and_verify_all_14_stages_34_rust_37_ts_14_harmony_tests">B.4.1. Extract and Verify All 14 Stages (34 Rust + 37 TS + 14 Harmony Tests)</h4>
 <div class="listingblock">
 <div class="content">
 <pre class="rouge highlight"><code data-lang="bash">./tools/verify-book-code.sh <span class="nt">--all</span> <span class="nt">--require-blocks</span> <span class="nt">--export</span></code></pre>
@@ -260,7 +260,7 @@
 </div>
 </div>
 <div class="sect3">
-<h4 id="_verify_chapter_quizzes_56_questions_100_branch_coverage">Verify Chapter Quizzes (56 Questions, 100% Branch Coverage)</h4>
+<h4 id="_verify_chapter_quizzes_56_questions_100_branch_coverage">B.4.2. Verify Chapter Quizzes (56 Questions, 100% Branch Coverage)</h4>
 <div class="listingblock">
 <div class="content">
 <pre class="rouge highlight"><code data-lang="bash">python3 tools/verify-quizzes.py <span class="nt">--up-to</span> 14</code></pre>
@@ -268,7 +268,7 @@
 </div>
 </div>
 <div class="sect3">
-<h4 id="_rebuild_the_book_pdf">Rebuild the Book PDF</h4>
+<h4 id="_rebuild_the_book_pdf">B.4.3. Rebuild the Book PDF</h4>
 <div class="listingblock">
 <div class="content">
 <pre class="rouge highlight"><code data-lang="bash">./tools/build-pdf.sh</code></pre>

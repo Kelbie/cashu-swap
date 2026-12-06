@@ -5,14 +5,14 @@
 <p>This appendix cross-references all 31 merged specification documents in <code>cashubtc/nuts</code> (<code>NUT-00</code> through <code>NUT-30</code>)—plus the active draft v3 and Proof of Liabilities proposals discussed in Chapters 12–14—against the chapters where each is taught and the Book-as-Source-of-Truth proof-of-concept modules where it is implemented.</p>
 </div>
 <div class="paragraph">
-<p>Unless noted otherwise, <code>.rs</code> modules live in <code>generated/ch14/rust-mint-poc/src/</code> and <code>.ts</code> modules live in <code>generated/ch14/ts-wallet-poc/src/</code> (extracted directly from the chapter listings by <code>./tools/verify-book-code.sh</code>; see <a href="/book/appb#appb_minimal_poc_architecture" data-book-nav="appb">[appb_minimal_poc_architecture]</a> for the full architecture and test map). <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">[ch03_cryptographic_foundations]</a> implements real <code>secp256k1</code> point arithmetic and <code>NUT-00</code> <code>hash_to_curve</code> directly (<code>curve.rs</code> / <code>curve.ts</code>). The <strong>README Title</strong> column preserves <code>cashubtc/nuts/README.md</code> wording and casing verbatim.</p>
+<p>Unless noted otherwise, <code>.rs</code> modules live in <code>generated/ch14/rust-mint-poc/src/</code> and <code>.ts</code> modules live in <code>generated/ch14/ts-wallet-poc/src/</code> (extracted directly from the chapter listings by <code>./tools/verify-book-code.sh</code>; see <a href="/book/appb#appb_minimal_poc_architecture" data-book-nav="appb">Minimal Proof-of-Concept Architecture</a> for the full architecture and test map). <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">Cryptographic Foundations</a> implements real <code>secp256k1</code> point arithmetic and <code>NUT-00</code> <code>hash_to_curve</code> directly (<code>curve.rs</code> / <code>curve.ts</code>). The <strong>README Title</strong> column preserves <code>cashubtc/nuts/README.md</code> wording and casing verbatim.</p>
 </div>
 <div class="sect2">
-<h3 id="_mandatory_specifications_nut_00nut_06">Mandatory Specifications (<code>NUT-00</code>–<code>NUT-06</code>)</h3>
+<h3 id="_mandatory_specifications_nut_00nut_06">A.1. Mandatory Specifications (<code>NUT-00</code>–<code>NUT-06</code>)</h3>
 <div class="paragraph">
 <p>Wallets and Mints <strong>MUST</strong> implement all seven mandatory specifications.</p>
 </div>
-<table class="tableblock frame-all grid-all stretch">
+<div class="book-table-wrap"><table class="tableblock frame-all grid-all stretch">
 <colgroup>
 <col style="width: 11.1111%;">
 <col style="width: 33.3333%;">
@@ -71,14 +71,14 @@
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>lib.rs</code>, <code>http.rs</code>, <code>mint.ts</code>, <code>wallet.ts</code></p></td>
 </tr>
 </tbody>
-</table>
+</table></div>
 </div>
 <div class="sect2">
-<h3 id="_optional_specifications_nut_07nut_30">Optional Specifications (<code>NUT-07</code>–<code>NUT-30</code>)</h3>
+<h3 id="_optional_specifications_nut_07nut_30">A.2. Optional Specifications (<code>NUT-07</code>–<code>NUT-30</code>)</h3>
 <div class="paragraph">
 <p>Wallets and Mints <strong>CAN</strong> implement optional specifications; Mints advertise supported capabilities in <code>GET /v1/info</code> (<code>NUT-06</code>).</p>
 </div>
-<table class="tableblock frame-all grid-all stretch">
+<div class="book-table-wrap"><table class="tableblock frame-all grid-all stretch">
 <colgroup>
 <col style="width: 11.1111%;">
 <col style="width: 33.3333%;">
@@ -239,14 +239,14 @@
 <td class="tableblock halign-left valign-top"><p class="tableblock">Conceptual coverage (<code>fee_index</code> security analysis; draft <code>fee_index</code> helper in <code>v3_transcript.rs</code>/<code>.ts</code>; no onchain backend)</p></td>
 </tr>
 </tbody>
-</table>
+</table></div>
 </div>
 <div class="sect2">
-<h3 id="_draft_proposals_covered_in_this_book">Draft Proposals Covered in This Book</h3>
+<h3 id="_draft_proposals_covered_in_this_book">A.3. Draft Proposals Covered in This Book</h3>
 <div class="paragraph">
 <p>The proposals below are <strong>not merged</strong> in the <code>cashubtc/nuts</code> snapshot used for this book (<code>8f83a97</code>) and are labeled as drafts in their respective chapters.</p>
 </div>
-<table class="tableblock frame-all grid-all stretch">
+<div class="book-table-wrap"><table class="tableblock frame-all grid-all stretch">
 <colgroup>
 <col style="width: 22.2222%;">
 <col style="width: 33.3333%;">
@@ -293,7 +293,7 @@
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>http402.ts</code> (<code>feePpkByKeyset</code> server policy)</p></td>
 </tr>
 </tbody>
-</table>
+</table></div>
 </div>
 </div>
 </div>

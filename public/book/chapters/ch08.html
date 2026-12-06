@@ -1,5 +1,5 @@
 <div class="sect1">
-<h2 id="ch08_wallets_and_recovery">Deterministic Wallets, Counters, and Recovery</h2>
+<h2 id="ch08_wallets_and_recovery">Chapter 8. Deterministic Wallets, Counters, and Recovery</h2>
 <div class="sectionbody">
 <div class="paragraph">
 <p>In Chapters 06 and 07, every mint, swap, and melt change Alice executed generated fresh random secrets <code>x</code> (called <code>secret</code> on the wire) and blinding factors <code>r</code>.
@@ -12,7 +12,7 @@ Using <strong>NUT-13</strong> (deterministic secret derivation) and <strong>NUT-
 If Alice&#8217;s phone dies, a fresh wallet with the same 12 words re-derives the exact same blinded messages <code>B_</code>, asks the Mint for any signatures it previously issued on those <code>B_</code> points, unblinds them back into valid proofs, and filters out the ones already spent via <strong>NUT-07</strong>.</p>
 </div>
 <div class="sect2">
-<h3 id="_the_two_part_recovery_contract">The Two-Part Recovery Contract</h3>
+<h3 id="_the_two_part_recovery_contract">8.1. The Two-Part Recovery Contract</h3>
 <div class="paragraph">
 <p>Deterministic recovery splits responsibility between the wallet and the Mint (<a href="#fig_ch08_recovery_pipeline">End-to-end deterministic recovery pipeline across NUT-13, NUT-09, and NUT-07</a>):</p>
 </div>
@@ -35,11 +35,11 @@ The privacy cost appears only when she actually runs a restore scan (covered in 
 <div class="content">
 <img src="/book/images/ch08-recovery-pipeline.svg" alt="End-to-end deterministic recovery pipeline" width="100%">
 </div>
-<div class="title">Figure 1. End-to-end deterministic recovery pipeline across NUT-13, NUT-09, and NUT-07</div>
+<div class="title">Figure 10. End-to-end deterministic recovery pipeline across NUT-13, NUT-09, and NUT-07</div>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_from_12_words_to_a_64_byte_seed">From 12 Words to a 64-Byte Seed</h3>
+<h3 id="_from_12_words_to_a_64_byte_seed">8.2. From 12 Words to a 64-Byte Seed</h3>
 <div class="paragraph">
 <p>Humans are bad at copying 64 random bytes of hex, so wallets encode backup randomness (entropy) as a 12-word (or 24-word) <strong>BIP-39 mnemonic</strong>.
 Cryptographic functions, however, need fixed-length uniform bytes rather than English words.
@@ -63,9 +63,9 @@ BIP-39 bridges the two with a password-stretching function (<code>PBKDF2-HMAC-SH
 </div>
 </div>
 <div class="sect2">
-<h3 id="_deterministic_derivation_nut_13_v2_and_v1">Deterministic Derivation (<code>NUT-13</code>): V2 and V1</h3>
+<h3 id="_deterministic_derivation_nut_13_v2_and_v1">8.3. Deterministic Derivation (<code>NUT-13</code>): V2 and V1</h3>
 <div class="paragraph">
-<p>A wallet inspects the version byte of the keyset ID (<code>NUT-02</code>, <a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">[ch05_keysets_and_mints]</a>) to choose the derivation algorithm (<a href="#fig_ch08_v2_vs_v1">NUT-13 derivation dispatch: V2 HMAC-SHA256 versus legacy V1 BIP-32</a>):</p>
+<p>A wallet inspects the version byte of the keyset ID (<code>NUT-02</code>, <a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">Keysets, Denominations, Fees, and Mint Info</a>) to choose the derivation algorithm (<a href="#fig_ch08_v2_vs_v1">NUT-13 derivation dispatch: V2 HMAC-SHA256 versus legacy V1 BIP-32</a>):</p>
 </div>
 <div class="ulist">
 <ul>
@@ -81,7 +81,7 @@ BIP-39 bridges the two with a password-stretching function (<code>PBKDF2-HMAC-SH
 <div class="content">
 <img src="/book/images/ch08-nut13-v2-vs-v1.svg" alt="NUT-13 V2 HMAC-SHA256 vs V1 BIP-32" width="100%">
 </div>
-<div class="title">Figure 2. NUT-13 derivation dispatch: V2 HMAC-SHA256 versus legacy V1 BIP-32</div>
+<div class="title">Figure 11. NUT-13 derivation dispatch: V2 HMAC-SHA256 versus legacy V1 BIP-32</div>
 </div>
 <div class="admonitionblock note">
 <table>
@@ -99,7 +99,7 @@ That dual-scan rule was removed from the specification: <code>01</code> keysets 
 </table>
 </div>
 <div class="sect3">
-<h4 id="_v2_derivation_01_keysets_hmac_sha256_kdf">V2 Derivation (<code>01...</code> Keysets): HMAC-SHA256 KDF</h4>
+<h4 id="_v2_derivation_01_keysets_hmac_sha256_kdf">8.3.1. V2 Derivation (<code>01...</code> Keysets): HMAC-SHA256 KDF</h4>
 <div class="paragraph">
 <p>Think of <code>HMAC-SHA256(key, label)</code> as a keyed cryptographic blender: it mixes your secret 64-byte seed with a public label to produce 32 repeatable but unguessable bytes.
 Change a single bit of the label—the keyset ID, the counter, or the output type—and the blender outputs a completely unrelated 32-byte value.</p>
@@ -131,7 +131,7 @@ msg(type_byte) = "Cashu_KDF_HMAC_SHA256"
 </ul>
 </div>
 <div class="paragraph">
-<p>Why did <code>NUT-13</code> switch from BIP-32 to <code>HMAC-SHA256</code> for V2 keysets? Three engineering reasons drove the design<sup class="footnote">[<a id="_footnoteref_1" class="footnote" href="#_footnotedef_1" title="View footnote.">1</a>]</sup>:</p>
+<p>Why did <code>NUT-13</code> switch from BIP-32 to <code>HMAC-SHA256</code> for V2 keysets? Three engineering reasons drove the design<sup class="footnote">[<a id="_footnoteref_52" class="footnote" href="#_footnotedef_52" title="View footnote.">52</a>]</sup>:</p>
 </div>
 <div class="olist arabic">
 <ol class="arabic">
@@ -178,7 +178,7 @@ r_1      = bde4354cee75545bea1a2eee035a34f2d524cee2bb01613823636e998386952e</cod
 </div>
 </div>
 <div class="sect3">
-<h4 id="_v1_derivation_00_legacy_keysets_bip_32_path">V1 Derivation (<code>00...</code> Legacy Keysets): BIP-32 Path</h4>
+<h4 id="_v1_derivation_00_legacy_keysets_bip_32_path">8.3.2. V1 Derivation (<code>00...</code> Legacy Keysets): BIP-32 Path</h4>
 <div class="paragraph">
 <p>Before V2 existed, <code>NUT-13</code> borrowed <strong>BIP-32</strong>, Bitcoin&#8217;s standard tree-shaped key hierarchy.
 Think of a BIP-32 tree like nested folders branching from a single root master key <code>m</code> (computed as <code>HMAC-SHA512("Bitcoin seed", seed)</code>).
@@ -261,7 +261,7 @@ For the official mnemonic above, <code>counter = 0</code> derives compressed pub
 <div class="paragraph">
 <p>Keep the recovery boundary clear: that path recovers the <strong>private key</strong> needed to sign and spend a P2PK-locked proof, <strong>not</strong> the locked proof itself.
 Because someone else created the locked proof&#8217;s secret and signature, Alice&#8217;s seed-only <code>/v1/restore</code> scan cannot regenerate it—she still needs the locked token itself, or must already have swapped it into her own deterministic outputs.
-<a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">[ch09_spending_conditions]</a> explains how P2PK locks work on Cashu proofs.</p>
+<a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">Spending Conditions: P2PK, Multisig, Timelocks, and HTLCs</a> explains how P2PK locks work on Cashu proofs.</p>
 </div>
 </td>
 </tr>
@@ -270,13 +270,13 @@ Because someone else created the locked proof&#8217;s secret and signature, Alic
 </div>
 </div>
 <div class="sect2">
-<h3 id="_counter_discipline_and_operational_footguns">Counter Discipline and Operational Footguns</h3>
+<h3 id="_counter_discipline_and_operational_footguns">8.4. Counter Discipline and Operational Footguns</h3>
 <div class="paragraph">
 <p>Deterministic derivation shifts the wallet&#8217;s backup problem from "back up every proof forever" to "back up 12 words and your Mint URLs once, and never reuse a counter" (BIP-39 does not encode which Mints hold your funds, so recovery always needs the Mint URL list).
 Counter handling is a frequent source of bugs in Cashu wallets.</p>
 </div>
 <div class="sect3">
-<h4 id="_rule_1_reserve_before_sending_never_roll_back_on_uncertainty">Rule 1: Reserve Before Sending, Never Roll Back on Uncertainty</h4>
+<h4 id="_rule_1_reserve_before_sending_never_roll_back_on_uncertainty">8.4.1. Rule 1: Reserve Before Sending, Never Roll Back on Uncertainty</h4>
 <div class="paragraph">
 <p>Think of counter allocation like tearing numbered tickets off a roll and writing down the new count <strong>before</strong> mailing an order.
 Every keyset ID gets its own independent counter starting at <code>0</code>.
@@ -305,15 +305,15 @@ Therefore, <code>highest_found + 1</code> is a <strong>lower bound</strong> on s
 </div>
 </div>
 <div class="sect3">
-<h4 id="_rule_2_blank_outputs_consume_counters_too">Rule 2: Blank Outputs Consume Counters Too</h4>
+<h4 id="_rule_2_blank_outputs_consume_counters_too">8.4.2. Rule 2: Blank Outputs Consume Counters Too</h4>
 <div class="paragraph">
-<p>When melting a Lightning invoice with <code>NUT-08</code> fee return (<a href="/book/ch07#ch07_minting_and_melting" data-book-nav="ch07">[ch07_minting_and_melting]</a>), the wallet derives <code>n_blank</code> deterministic outputs from the same per-keyset counter stream.
+<p>When melting a Lightning invoice with <code>NUT-08</code> fee return (<a href="/book/ch07#ch07_minting_and_melting" data-book-nav="ch07">Minting and Melting: Lightning and Quotes</a>), the wallet derives <code>n_blank</code> deterministic outputs from the same per-keyset counter stream.
 If <code>n_blank = 4</code> and the Mint returns only 1 sat of change, only the first blank output gets signed; the remaining 3 counters stay unsigned.
 During recovery, the Mint returns the 1 signed change output and hides the 3 unsigned blanks.</p>
 </div>
 </div>
 <div class="sect3">
-<h4 id="_rule_3_never_share_one_seed_across_concurrent_unsynchronized_devices">Rule 3: Never Share One Seed Across Concurrent Unsynchronized Devices</h4>
+<h4 id="_rule_3_never_share_one_seed_across_concurrent_unsynchronized_devices">8.4.3. Rule 3: Never Share One Seed Across Concurrent Unsynchronized Devices</h4>
 <div class="paragraph">
 <p><code>NUT-13</code> assumes a single monotonic allocator (a counter that only ever counts upward) per keyset.
 If two phones load the same 12-word seed independently, both start at the same counter, derive identical <code>B_</code> points, and collide with <code>11003</code> errors on the Mint—or spend each other&#8217;s proofs out from under local wallet state.
@@ -322,7 +322,7 @@ Multi-device Cashu requires either separate seeds or a synchronized counter coor
 </div>
 </div>
 <div class="sect2">
-<h3 id="_mint_side_persistence_and_post_v1restore_nut_09">Mint-Side Persistence and <code>POST /v1/restore</code> (<code>NUT-09</code>)</h3>
+<h3 id="_mint_side_persistence_and_post_v1restore_nut_09">8.5. Mint-Side Persistence and <code>POST /v1/restore</code> (<code>NUT-09</code>)</h3>
 <div class="paragraph">
 <p>On the Mint side, supporting <code>NUT-09</code> has strict edge-case rules.
 A Mint advertises support in <code>GET /v1/info</code> with <code>"9": {"supported": true}</code>.</p>
@@ -412,7 +412,7 @@ A Mint advertises support in <code>GET /v1/info</code> with <code>"9": {"support
 </div>
 </div>
 <div class="sect2">
-<h3 id="_the_recovery_scan_loop_nut_13_nut_09_nut_07">The Recovery Scan Loop (<code>NUT-13</code> + <code>NUT-09</code> + <code>NUT-07</code>)</h3>
+<h3 id="_the_recovery_scan_loop_nut_13_nut_09_nut_07">8.6. The Recovery Scan Loop (<code>NUT-13</code> + <code>NUT-09</code> + <code>NUT-07</code>)</h3>
 <div class="paragraph">
 <p>How does a fresh wallet restoring Alice&#8217;s 12 words know when to stop counting <code>0, 1, 2, ...</code>?
 Because failed network retries and unused <code>NUT-08</code> blank outputs leave empty holes in the counter sequence, the wallet cannot stop at the very first blank counter.
@@ -495,7 +495,7 @@ Then, for each keyset:</p>
 </ol>
 </div>
 <div class="sect3">
-<h4 id="_worked_numerical_trace">Worked Numerical Trace</h4>
+<h4 id="_worked_numerical_trace">8.6.1. Worked Numerical Trace</h4>
 <div class="paragraph">
 <p>Suppose Alice&#8217;s wallet scans with <code>batch_size = 10</code> and <code>max_empty_batches = 3</code> (guaranteeing recovery across any gap up to <code>3 * 10 - 1 = 29</code> unsigned counters).
 Because of earlier retries and unused melt blanks, counters <code>1..4</code> and <code>6..17</code> were never signed; the Mint signed only three counters on keyset <code>ks</code>:</p>
@@ -520,7 +520,7 @@ Because of earlier retries and unused melt blanks, counters <code>1..4</code> an
 <div class="content">
 <img src="/book/images/ch08-gap-limit-scan.svg" alt="Worked gap-limit scan across sparse counters" width="100%">
 </div>
-<div class="title">Figure 3. Worked gap-limit scan across sparse counters with a spent tail</div>
+<div class="title">Figure 12. Worked gap-limit scan across sparse counters with a spent tail</div>
 </div>
 <div class="paragraph">
 <p>After the scan stops, <code>POST /v1/checkstate</code> checks the three candidate <code>Y</code> points: <code>0</code> and <code>18</code> return <code>SPENT</code>, while <code>5</code> returns <code>UNSPENT</code>.
@@ -529,7 +529,7 @@ If it had ignored spent counter <code>18</code> and set the counter to <code>6</
 </div>
 </div>
 <div class="sect3">
-<h4 id="ch08_privacy_scaling">Privacy and Rate-Limit Trade-Offs</h4>
+<h4 id="ch08_privacy_scaling">8.6.2. Privacy and Rate-Limit Trade-Offs</h4>
 <div class="paragraph">
 <p>The linear batch scan is simple and reliable, but it comes with real-world trade-offs:</p>
 </div>
@@ -549,12 +549,12 @@ If it had ignored spent counter <code>18</code> and set the counter to <code>6</
 </div>
 </div>
 <div class="sect2">
-<h3 id="_contributor_map_deterministic_recovery_in_production_codebases">Contributor Map: Deterministic Recovery in Production Codebases</h3>
+<h3 id="_contributor_map_deterministic_recovery_in_production_codebases">8.7. Contributor Map: Deterministic Recovery in Production Codebases</h3>
 <div class="paragraph">
 <p>Use the map below to navigate <code>NUT-09</code> and <code>NUT-13</code> across the four production repositories:</p>
 </div>
 <table id="tbl_ch08_contributor_map" class="tableblock frame-all grid-all stretch">
-<caption class="title">Table 1. Where to find NUT-09 restore, NUT-13 derivation, and counter management across production Cashu repositories</caption>
+<caption class="title">Table 3. Where to find NUT-09 restore, NUT-13 derivation, and counter management across production Cashu repositories</caption>
 <colgroup>
 <col style="width: 28.5714%;">
 <col style="width: 71.4286%;">
@@ -598,12 +598,12 @@ If it had ignored spent counter <code>18</code> and set the counter to <code>6</
 </table>
 </div>
 <div class="sect2">
-<h3 id="_minimal_proof_of_concept_rust_mint_and_browser_native_typescript_wallet">Minimal Proof of Concept: Rust Mint and Browser-Native TypeScript Wallet</h3>
+<h3 id="_minimal_proof_of_concept_rust_mint_and_browser_native_typescript_wallet">8.8. Minimal Proof of Concept: Rust Mint and Browser-Native TypeScript Wallet</h3>
 <div class="paragraph">
 <p>Our educational PoC implements both halves of deterministic recovery with <strong>zero third-party dependencies</strong> on the wallet side (100% browser-native Web Crypto <code>crypto.subtle</code> PBKDF2-HMAC-SHA512 and HMAC-SHA256/SHA512) and SQLite signature persistence on the Mint side.</p>
 </div>
 <div class="sect3">
-<h4 id="_rust_mint_persisting_blind_signatures_post_v1restore">Rust Mint: Persisting Blind Signatures &amp; <code>POST /v1/restore</code></h4>
+<h4 id="_rust_mint_persisting_blind_signatures_post_v1restore">8.8.1. Rust Mint: Persisting Blind Signatures &amp; <code>POST /v1/restore</code></h4>
 <div class="paragraph">
 <p>We extend <code>MintStore</code> in <code>rust-mint-poc/src/store.rs</code> with a <code>signed_outputs</code> table keyed by normalized <code>B_</code> (so unsigned pending reservations in <code>blinded_messages</code> remain invisible to <code>/v1/restore</code>), implement <code>POST /v1/restore</code> in <code>src/restore.rs</code>, export it in <code>src/lib.rs</code>, and wire signature persistence + <code>/v1/restore</code> + <code>"9": {"supported": true}</code> in <code>src/http.rs</code>:</p>
 </div>
@@ -1174,7 +1174,7 @@ If it had ignored spent counter <code>18</code> and set the counter to <code>6</
 </div>
 </div>
 <div class="sect3">
-<h4 id="_typescript_wallet_browser_native_nut_13_kdf_counterstore_and_restorekeyset">TypeScript Wallet: Browser-Native <code>NUT-13</code> KDF, <code>CounterStore</code>, and <code>restoreKeyset</code></h4>
+<h4 id="_typescript_wallet_browser_native_nut_13_kdf_counterstore_and_restorekeyset">8.8.2. TypeScript Wallet: Browser-Native <code>NUT-13</code> KDF, <code>CounterStore</code>, and <code>restoreKeyset</code></h4>
 <div class="paragraph">
 <p>In <code>ts-wallet-poc/src/nut13.ts</code>, we implement <code>mnemonicToSeed</code> (<code>PBKDF2-HMAC-SHA512</code>), <code>deriveNut13V2</code> (<code>HMAC-SHA256</code>), <code>deriveNut13V1</code> (full BIP-32), <code>deriveP2pkKey</code>, <code>CounterStore</code>, <code>postRestore</code>, and <code>restoreKeyset</code> using only browser-native Web Crypto (<code>crypto.subtle</code>) and our pure-BigInt <code>curve.ts</code> primitives:</p>
 </div>
@@ -1717,7 +1717,7 @@ If it had ignored spent counter <code>18</code> and set the counter to <code>6</
 </div>
 </div>
 <div class="sect2">
-<h3 id="_exercises">Exercises</h3>
+<h3 id="_exercises">8.9. Exercises</h3>
 <div class="olist arabic">
 <ol class="arabic">
 <li>
@@ -1736,7 +1736,7 @@ If it had ignored spent counter <code>18</code> and set the counter to <code>6</
 </div>
 </div>
 <div class="sect2">
-<h3 id="_review_questions">Review Questions</h3>
+<h3 id="_review_questions_8">8.10. Review Questions</h3>
 <div class="paragraph">
 <p>Check your intuition before moving on (answers appear in <a href="/book/appd#appd_answer_key" data-book-nav="appd">Appendix D</a>).</p>
 </div>
@@ -1751,13 +1751,13 @@ If it had ignored spent counter <code>18</code> and set the counter to <code>6</
 <p><a href="/book/appd#ans-ch08-q1-A" data-book-nav="appd">A. Both use BIP-32 path m/129372'/0'/{id_int}'/{counter}'/{0|1} computed from the first 8 bytes of the 01&#8230;&#8203; keyset ID modulo 2^31 - 1.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch08-q1-B">B. Both use HMAC-SHA512 over the mnemonic string directly, and both digests are reduced modulo the secp256k1 order n before hex encoding.</a></p>
+<p><a href="/book/appd#ans-ch08-q1-B" data-book-nav="appd">B. Both use HMAC-SHA512 over the mnemonic string directly, and both digests are reduced modulo the secp256k1 order n before hex encoding.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch08-q1-C">C. Both use HMAC-SHA256(seed, "Cashu_KDF_HMAC_SHA256" || keyset_id || u64be(counter) || type), with secret kept raw as hex and r reduced mod n.</a></p>
+<p><a href="/book/appd#ans-ch08-q1-C" data-book-nav="appd">C. Both use HMAC-SHA256(seed, "Cashu_KDF_HMAC_SHA256" || keyset_id || u64be(counter) || type), with secret kept raw as hex and r reduced mod n.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch08-q1-D">D. Secret uses SHA-256(seed || counter) while r is chosen randomly per output and stored inside the Mint&#8217;s blinded_messages table for later restore.</a></p>
+<p><a href="/book/appd#ans-ch08-q1-D" data-book-nav="appd">D. Secret uses SHA-256(seed || counter) while r is chosen randomly per output and stored inside the Mint&#8217;s blinded_messages table for later restore.</a></p>
 </li>
 </ul>
 </div>
@@ -1774,13 +1774,13 @@ If it had ignored spent counter <code>18</code> and set the counter to <code>6</
 <p><a href="/book/appd#ans-ch08-q2-A" data-book-nav="appd">A. If the Mint signed those B_ points before the drop, reusing the counter fails with 11003, while staying advanced lets /v1/restore recover them.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch08-q2-B">B. Because NUT-09 /v1/restore requires every counter from 0 to N to be signed with zero gaps, so rolling back a counter would make the Mint reject future restore batches.</a></p>
+<p><a href="/book/appd#ans-ch08-q2-B" data-book-nav="appd">B. Because NUT-09 /v1/restore requires every counter from 0 to N to be signed with zero gaps, so rolling back a counter would make the Mint reject future restore batches.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch08-q2-C">C. Because rolling back a counter changes the BIP-39 PBKDF2 salt for that keyset, making previously unblinded proofs fail NUT-07 checkstate verification.</a></p>
+<p><a href="/book/appd#ans-ch08-q2-C" data-book-nav="appd">C. Because rolling back a counter changes the BIP-39 PBKDF2 salt for that keyset, making previously unblinded proofs fail NUT-07 checkstate verification.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch08-q2-D">D. Because the Mint tracks each wallet&#8217;s current counter in SQLite and permanently freezes the keyset with error 12002 if a lower counter arrives.</a></p>
+<p><a href="/book/appd#ans-ch08-q2-D" data-book-nav="appd">D. Because the Mint tracks each wallet&#8217;s current counter in SQLite and permanently freezes the keyset with error 12002 if a lower counter arrives.</a></p>
 </li>
 </ul>
 </div>
@@ -1797,13 +1797,13 @@ If it had ignored spent counter <code>18</code> and set the counter to <code>6</
 <p><a href="/book/appd#ans-ch08-q3-A" data-book-nav="appd">A. Balance 44 sats and next counter 25, because every signature returned by POST /v1/restore is automatically spendable until the wallet sends it.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch08-q3-B">B. Balance 32 sats and next counter 20, because spent counters 9 and 24 are discarded and the existing counter 20 already exceeds unspent counter 3.</a></p>
+<p><a href="/book/appd#ans-ch08-q3-B" data-book-nav="appd">B. Balance 32 sats and next counter 20, because spent counters 9 and 24 are discarded and the existing counter 20 already exceeds unspent counter 3.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch08-q3-C">C. Balance 32 sats and next counter 45, because the wallet must add highest_found + 1 (25) onto its existing counter (20) to avoid collisions.</a></p>
+<p><a href="/book/appd#ans-ch08-q3-C" data-book-nav="appd">C. Balance 32 sats and next counter 45, because the wallet must add highest_found + 1 (25) onto its existing counter (20) to avoid collisions.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch08-q3-D">D. Balance 32 sats and next counter 25, because only UNSPENT proofs count toward balance while next counter uses max(20, 24 + 1) including spent hits.</a></p>
+<p><a href="/book/appd#ans-ch08-q3-D" data-book-nav="appd">D. Balance 32 sats and next counter 25, because only UNSPENT proofs count toward balance while next counter uses max(20, 24 + 1) including spent hits.</a></p>
 </li>
 </ul>
 </div>
@@ -1820,13 +1820,13 @@ If it had ignored spent counter <code>18</code> and set the counter to <code>6</
 <p><a href="/book/appd#ans-ch08-q4-A" data-book-nav="appd">A. Because POST /v1/checkstate requires a valid NUT-20 BIP-340 Schnorr signature for every Y point, which a wiped wallet cannot derive from its seed.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch08-q4-B">B. Because checkstate returns UNSPENT for any unseen Y and never returns blind signatures C_ or amounts, so it cannot tell live proofs from unused counters.</a></p>
+<p><a href="/book/appd#ans-ch08-q4-B" data-book-nav="appd">B. Because checkstate returns UNSPENT for any unseen Y and never returns blind signatures C_ or amounts, so it cannot tell live proofs from unused counters.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch08-q4-C">C. Because POST /v1/checkstate only queries the Mint&#8217;s currently active keyset, whereas POST /v1/restore is the only endpoint that accepts inactive keysets.</a></p>
+<p><a href="/book/appd#ans-ch08-q4-C" data-book-nav="appd">C. Because POST /v1/checkstate only queries the Mint&#8217;s currently active keyset, whereas POST /v1/restore is the only endpoint that accepts inactive keysets.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch08-q4-D">D. Because the wallet must hash NUT-07 queries with SHA-512 instead of hash_to_curve, making them incompatible with NUT-13 deterministic secrets.</a></p>
+<p><a href="/book/appd#ans-ch08-q4-D" data-book-nav="appd">D. Because the wallet must hash NUT-07 queries with SHA-512 instead of hash_to_curve, making them incompatible with NUT-13 deterministic secrets.</a></p>
 </li>
 </ul>
 </div>
@@ -1834,17 +1834,16 @@ If it had ignored spent counter <code>18</code> and set the counter to <code>6</
 </div>
 </div>
 <div class="sect2">
-<h3 id="_looking_ahead">Looking Ahead</h3>
+<h3 id="_looking_ahead">8.11. Looking Ahead</h3>
 <div class="paragraph">
 <p>Every proof we have minted, swapped, melted, and recovered so far has been a pure bearer instrument: anyone who learns <code>(secret, C)</code> can spend it immediately.
-In <a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">[ch09_spending_conditions]</a>, we replace opaque hex secrets with structured spending conditions (<code>NUT-10</code>) so proofs can be locked to public keys (<code>NUT-11</code> P2PK), multisig quorums, timelocks, and Hashed Timelock Contracts (<code>NUT-14</code> HTLCs).</p>
+In <a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">Spending Conditions: P2PK, Multisig, Timelocks, and HTLCs</a>, we replace opaque hex secrets with structured spending conditions (<code>NUT-10</code>) so proofs can be locked to public keys (<code>NUT-11</code> P2PK), multisig quorums, timelocks, and Hashed Timelock Contracts (<code>NUT-14</code> HTLCs).</p>
 </div>
 </div>
 </div>
 </div>
 <div id="footnotes">
-<hr>
-<div class="footnote" id="_footnotedef_1">
-<a href="#_footnoteref_1">1</a>. <code>cashubtc/nuts#182</code> (introducing V2 <code>HMAC-SHA256</code> deterministic derivation for <code>01</code> keysets).
+<div class="footnote" id="_footnotedef_52">
+<a href="#_footnoteref_52">52</a>. <code>cashubtc/nuts#182</code> (introducing V2 <code>HMAC-SHA256</code> deterministic derivation for <code>01</code> keysets).
 </div>
 </div>

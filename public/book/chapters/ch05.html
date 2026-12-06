@@ -1,8 +1,8 @@
 <div class="sect1">
-<h2 id="ch05_keysets_and_mints">Keysets, Denominations, Fees, and Mint Info</h2>
+<h2 id="ch05_keysets_and_mints">Chapter 5. Keysets, Denominations, Fees, and Mint Info</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p><a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">[ch04_blind_signatures]</a> built a blind-signing and DLEQ verification engine for a single denomination key.
+<p><a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">Blind Signatures: BDHKE and DLEQ Proofs</a> built a blind-signing and DLEQ verification engine for a single denomination key.
 In practice, a Cashu Mint usually needs to issue many denominations (<code>1</code>, <code>2</code>, <code>4</code>, <code>8</code>, and so on), support one or more currencies (<code>sat</code>, <code>msat</code>, <code>usd</code>, <code>eur</code>), optionally charge per-input fees to pay for database storage, and periodically retire old keys without freezing users' existing ecash.</p>
 </div>
 <div class="paragraph">
@@ -10,7 +10,7 @@ In practice, a Cashu Mint usually needs to issue many denominations (<code>1</co
 By the end of this chapter, our minimal Rust Mint will serve Version 2 (V2) keysets and <code>NUT-06</code> metadata over HTTP, and our TypeScript Wallet will synchronize, cryptographically verify, and compute exact input fees against them.</p>
 </div>
 <div class="sect2">
-<h3 id="_anatomy_of_a_keyset_nut_01_and_nut_02">Anatomy of a Keyset (<code>NUT-01</code> and <code>NUT-02</code>)</h3>
+<h3 id="_anatomy_of_a_keyset_nut_01_and_nut_02">5.1. Anatomy of a Keyset (<code>NUT-01</code> and <code>NUT-02</code>)</h3>
 <div class="paragraph">
 <p>Think of a keyset as a Mint&#8217;s edition of banknotes for one currency.
 Just as a central bank prints a series of notes with distinct plates for each denomination—and can later retire that series while still honoring old notes at the counter—a Cashu Mint groups one compressed <code>secp256k1</code> signing key per denomination under a single <strong>Keyset ID</strong>.</p>
@@ -48,7 +48,7 @@ Just as a central bank prints a series of notes with distinct plates for each de
 <p><strong><code>id</code>:</strong> A deterministic hex fingerprint derived from the keyset&#8217;s public keys (and, in V2, its metadata). Every <code>BlindedMessage</code>, <code>BlindSignature</code>, and <code>Proof</code> carries this ID so both sides know which key signed it.</p>
 </li>
 <li>
-<p><strong><code>unit</code>:</strong> The currency&#8217;s <strong>minor unit</strong>—its smallest indivisible accounting unit. Examples include <code>sat</code> (preferred over <code>btc</code>, where <code>1</code> also means 1 satoshi), <code>msat</code> (1/1000 of a satoshi), <code>auth</code> (reserved for <code>NUT-22</code> blind authentication in <a href="/book/ch11#ch11_authentication_and_ops" data-book-nav="ch11">[ch11_authentication_and_ops]</a>), standard three-letter ISO 4217 fiat codes (<code>usd</code> counts US cents, so <code>amount: 100</code> means <code>$1.00</code>; <code>jpy</code> counts whole yen; <code>bhd</code> counts fils), and stablecoin codes such as <code>usdt</code>.</p>
+<p><strong><code>unit</code>:</strong> The currency&#8217;s <strong>minor unit</strong>—its smallest indivisible accounting unit. Examples include <code>sat</code> (preferred over <code>btc</code>, where <code>1</code> also means 1 satoshi), <code>msat</code> (1/1000 of a satoshi), <code>auth</code> (reserved for <code>NUT-22</code> blind authentication in <a href="/book/ch11#ch11_authentication_and_ops" data-book-nav="ch11">Authentication, Signatories, and Production Mint Operations</a>), standard three-letter ISO 4217 fiat codes (<code>usd</code> counts US cents, so <code>amount: 100</code> means <code>$1.00</code>; <code>jpy</code> counts whole yen; <code>bhd</code> counts fils), and stablecoin codes such as <code>usdt</code>.</p>
 </li>
 <li>
 <p><strong><code>active</code>:</strong> A boolean indicating whether the Mint will sign <strong>new</strong> outputs on this keyset. Setting <code>active</code> to <code>false</code> stops new issuance while letting holders redeem existing proofs.</p>
@@ -86,9 +86,9 @@ Always parse and sort denominations with unsigned 64-bit integers (<code>u64</co
 </div>
 </div>
 <div class="sect2">
-<h3 id="_why_powers_of_two">Why Powers of Two?</h3>
+<h3 id="_why_powers_of_two">5.2. Why Powers of Two?</h3>
 <div class="paragraph">
-<p>Recall from <a href="/book/ch02#ch02_how_cashu_works" data-book-nav="ch02">[ch02_how_cashu_works]</a> that Cashu decomposes amounts into binary powers of two: <code>13 = 8 + 4 + 1</code> (three proofs), and <code>255 = 128 + 64 + 32 + 16 + 8 + 4 + 2 + 1</code> (eight proofs).
+<p>Recall from <a href="/book/ch02#ch02_how_cashu_works" data-book-nav="ch02">How Cashu Works</a> that Cashu decomposes amounts into binary powers of two: <code>13 = 8 + 4 + 1</code> (three proofs), and <code>255 = 128 + 64 + 32 + 16 + 8 + 4 + 2 + 1</code> (eight proofs).
 Binary denominations solve two competing pressures at once:</p>
 </div>
 <div class="olist arabic">
@@ -97,7 +97,7 @@ Binary denominations solve two competing pressures at once:</p>
 <p><strong>Compact keysets:</strong> Just 64 signing keys cover every possible unsigned 64-bit amount, keeping <code>GET /v1/keys</code> small enough to fetch in one HTTP response.</p>
 </li>
 <li>
-<p><strong>Large anonymity sets:</strong> Because every proof of the same denomination uses the same Mint key <code>K</code> (<a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">[ch04_blind_signatures]</a> called this <code>A</code> in <code>NUT-12</code> DLEQ notation; from here on we write <code>K = k · G</code>), fewer denominations concentrate more users into each key&#8217;s crowd. If a Mint issued a key for every integer amount, a <code>137</code>-sat proof would stand out immediately.</p>
+<p><strong>Large anonymity sets:</strong> Because every proof of the same denomination uses the same Mint key <code>K</code> (<a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">Blind Signatures: BDHKE and DLEQ Proofs</a> called this <code>A</code> in <code>NUT-12</code> DLEQ notation; from here on we write <code>K = k · G</code>), fewer denominations concentrate more users into each key&#8217;s crowd. If a Mint issued a key for every integer amount, a <code>137</code>-sat proof would stand out immediately.</p>
 </li>
 </ol>
 </div>
@@ -107,7 +107,7 @@ For power-of-two keysets, wallets decompose amounts by greedily picking the larg
 </div>
 </div>
 <div class="sect2">
-<h3 id="_deriving_keyset_ids_v1_00_vs_v2_01">Deriving Keyset IDs: V1 (<code>00</code>) vs. V2 (<code>01</code>)</h3>
+<h3 id="_deriving_keyset_ids_v1_00_vs_v2_01">5.3. Deriving Keyset IDs: V1 (<code>00</code>) vs. V2 (<code>01</code>)</h3>
 <div class="paragraph">
 <p>A Keyset ID is not an arbitrary database label—it is a cryptographic fingerprint of the keyset itself.
 Under <code>NUT-02</code>, a wallet <strong>SHOULD</strong> recompute each keyset&#8217;s ID locally from the keys it receives and reject any mismatch or <strong>collision</strong> (two different keysets producing the same fingerprint).
@@ -120,7 +120,7 @@ Cashu has used two hex Keyset ID versions, identified by their leading version b
 <div class="title">Figure 1. Keyset ID V1 (00, deprecated) vs. Keyset ID V2 (01, current) and compact short IDs (s_id)</div>
 </div>
 <div class="sect3">
-<h4 id="_v1_0x00_deprecated_keys_only">V1 (<code>0x00</code>, Deprecated): Keys Only</h4>
+<h4 id="_v1_0x00_deprecated_keys_only">5.3.1. V1 (<code>0x00</code>, Deprecated): Keys Only</h4>
 <div class="paragraph">
 <p>A V1 Keyset ID is 8 bytes (16 hex characters): the version byte <code>00</code> followed by the first 7 bytes (14 hex characters) of <code>SHA-256</code> over the <strong>raw 33-byte binary</strong> compressed public keys, sorted numerically ascending by amount (<code>1, 2, 4, 8</code>, never lexicographical string order where <code>"16"</code> would sort before <code>"2"</code>).
 Here, the <strong>preimage</strong> is the exact byte input fed into the hash, <code>||</code> means concatenating bytes end-to-end, and <code>[0..7]</code> takes the first 7 bytes of the hash digest:</p>
@@ -136,7 +136,7 @@ id_v1       = "00" || hex(SHA256(preimage_v1)[0..7])</code></pre>
 On the 64-key vector (<code>2^0</code> through <code>2^63</code>), hashing all <code>64 × 33 = 2,112</code> raw bytes yields <code>000f01df73ea149a</code>.</p>
 </div>
 <div class="paragraph">
-<p>V1 worked for early Cashu, but two weaknesses forced an upgrade in <code>NUT-02</code> Keyset ID V2<sup class="footnote">[<a id="_footnoteref_1" class="footnote" href="#_footnotedef_1" title="View footnote.">1</a>]</sup>:</p>
+<p>V1 worked for early Cashu, but two weaknesses forced an upgrade in <code>NUT-02</code> Keyset ID V2<sup class="footnote">[<a id="_footnoteref_26" class="footnote" href="#_footnotedef_26" title="View footnote.">26</a>]</sup>:</p>
 </div>
 <div class="ulist">
 <ul>
@@ -150,7 +150,7 @@ On the 64-key vector (<code>2^0</code> through <code>2^63</code>), hashing all <
 </div>
 </div>
 <div class="sect3">
-<h4 id="_v2_0x01_current_keys_plus_metadata">V2 (<code>0x01</code>, Current): Keys Plus Metadata</h4>
+<h4 id="_v2_0x01_current_keys_plus_metadata">5.3.2. V2 (<code>0x01</code>, Current): Keys Plus Metadata</h4>
 <div class="paragraph">
 <p>A V2 Keyset ID is 33 bytes (66 hex characters): the version byte <code>01</code> followed by the full 32-byte (64-hex-character) <code>SHA-256</code> digest of a <strong>UTF-8 text</strong> preimage.
 Notice the encoding switch from V1: V1 hashes raw binary pubkeys, whereas V2 hashes readable UTF-8 text built in exact order (<code>NUT-02</code>):</p>
@@ -196,7 +196,7 @@ Notice the encoding switch from V1: V1 hashes raw binary pubkeys, whereas V2 has
 <div class="paragraph">
 <p>To pin the omission rules, <code>tests/02-tests.md</code> includes two 64-key vectors with identical keys and <code>input_fee_ppk = 0</code>: Vector 2 sets <code>final_expiry = 2059210353</code> (<code>01ab6aa4...764f</code>), while Vector 3 omits <code>final_expiry</code> (<code>012fbb01...08f8</code>).</p>
 </div>
-<table class="tableblock frame-all grid-all stretch">
+<div class="book-table-wrap"><table class="tableblock frame-all grid-all stretch">
 <colgroup>
 <col style="width: 22.2222%;">
 <col style="width: 33.3333%;">
@@ -236,29 +236,29 @@ Notice the encoding switch from V1: V1 hashes raw binary pubkeys, whereas V2 has
 <td class="tableblock halign-left valign-top"><p class="tableblock">Optional 8-byte short ID (<code>s_id</code>, first 16 hex chars)</p></td>
 </tr>
 </tbody>
-</table>
+</table></div>
 </div>
 <div class="sect3">
-<h4 id="_short_keyset_ids_s_id_and_future_curve_versions">Short Keyset IDs (<code>s_id</code>) and Future Curve Versions</h4>
+<h4 id="_short_keyset_ids_s_id_and_future_curve_versions">5.3.3. Short Keyset IDs (<code>s_id</code>) and Future Curve Versions</h4>
 <div class="paragraph">
 <p>Because 33-byte IDs add overhead to compact offline tokens, <code>NUT-00</code> defines a <strong>short keyset ID</strong> (<code>s_id</code>) consisting of the first 8 bytes (16 hex characters, such as <code>015ba18a8adcd02e</code>).
 The Mint itself is unaware of <code>s_id</code> on standard endpoints—all Mint HTTP requests use the full keyset ID.
-When a wallet receives a token carrying a short ID, it must resolve <code>s_id</code> against the Mint&#8217;s known keysets and <strong>must fail parsing if two keysets share the same prefix</strong><sup class="footnote">[<a id="_footnoteref_2" class="footnote" href="#_footnotedef_2" title="View footnote.">2</a>]</sup>.</p>
+When a wallet receives a token carrying a short ID, it must resolve <code>s_id</code> against the Mint&#8217;s known keysets and <strong>must fail parsing if two keysets share the same prefix</strong><sup class="footnote">[<a id="_footnoteref_27" class="footnote" href="#_footnotedef_27" title="View footnote.">27</a>]</sup>.</p>
 </div>
 <div class="paragraph">
-<p>Prefixing every ID with a version byte also future-proofs the protocol: implementations such as <code>cashu-ts</code> already reserve version byte <code>0x02</code> for experimental <code>BLS12-381</code> (an alternative elliptic curve used in Cashu&#8217;s experimental v3 protocol), covered in <a href="/book/ch12#ch12_v3_bls_and_transcripts" data-book-nav="ch12">[ch12_v3_bls_and_transcripts]</a> and <a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">[ch13_v3_nutroot_and_blinding]</a>, without disturbing <code>0x00</code> or <code>0x01</code> keysets.</p>
+<p>Prefixing every ID with a version byte also future-proofs the protocol: implementations such as <code>cashu-ts</code> already reserve version byte <code>0x02</code> for experimental <code>BLS12-381</code> (an alternative elliptic curve used in Cashu&#8217;s experimental v3 protocol), covered in <a href="/book/ch12#ch12_v3_bls_and_transcripts" data-book-nav="ch12">Keysets v3: BLS12-381 Pairings and Whole-Transaction Transcripts</a> and <a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">Nutroot and Key Blinding: Private Spending Trees</a>, without disturbing <code>0x00</code> or <code>0x01</code> keysets.</p>
 </div>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_input_fees_input_fee_ppk_and_exact_integer_arithmetic">Input Fees (<code>input_fee_ppk</code>) and Exact Integer Arithmetic</h3>
+<h3 id="_input_fees_input_fee_ppk_and_exact_integer_arithmetic">5.4. Input Fees (<code>input_fee_ppk</code>) and Exact Integer Arithmetic</h3>
 <div class="paragraph">
 <p>Every time a user spends a proof, the Mint must record it as spent for as long as the keyset can be redeemed.
-In practice, Mints index spent proofs by their curve point <code>Y = hash_to_curve(x)</code> rather than raw <code>x</code>, so wallets can later check spent status without exposing the secret <code>x</code> (<a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">[ch06_tokens_and_swaps]</a>).
+In practice, Mints index spent proofs by their curve point <code>Y = hash_to_curve(x)</code> rather than raw <code>x</code>, so wallets can later check spent status without exposing the secret <code>x</code> (<a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">Proofs, Tokens, Swaps, and Double-Spend Prevention</a>).
 Database growth therefore scales with the <strong>number of input proofs</strong>, not their total value: spending one <code>1,024</code>-sat proof adds one database row, whereas spending <code>1,024</code> one-sat proofs adds <code>1,024</code> rows.</p>
 </div>
 <div class="paragraph">
-<p>That is why <code>NUT-02</code> charges fees <strong>per input proof</strong> rather than as a percentage of amount<sup class="footnote">[<a id="_footnoteref_3" class="footnote" href="#_footnotedef_3" title="View footnote.">3</a>]</sup>.
+<p>That is why <code>NUT-02</code> charges fees <strong>per input proof</strong> rather than as a percentage of amount<sup class="footnote">[<a id="_footnoteref_28" class="footnote" href="#_footnotedef_28" title="View footnote.">28</a>]</sup>.
 With <code>input_fee_ppk</code> measured in parts per thousand, <code>100 ppk</code> equals <code>0.1</code> sat per input proof and <code>1000 ppk</code> equals <code>1</code> sat per input proof.</p>
 </div>
 <div class="paragraph">
@@ -310,7 +310,7 @@ With <code>input_fee_ppk</code> measured in parts per thousand, <code>100 ppk</c
 <div class="title">The Coin-Selection Threshold Trap</div>
 <div class="paragraph">
 <p>When a wallet selects proofs to pay an amount <strong>plus</strong> input fees, adding one extra proof to cover a 1-sat fee can push <code>sum(input_fee_ppk)</code> past the next <code>1000</code>-ppk multiple and raise the required fee by another sat—for example, at <code>200 ppk</code>, 5 proofs cost <code>1</code> sat, but adding a 6th proof pushes the fee to <code>2</code> sats.
-Real wallets hit this exact off-by-one bug in production<sup class="footnote">[<a id="_footnoteref_4" class="footnote" href="#_footnotedef_4" title="View footnote.">4</a>]</sup>.
+Real wallets hit this exact off-by-one bug in production<sup class="footnote">[<a id="_footnoteref_29" class="footnote" href="#_footnotedef_29" title="View footnote.">29</a>]</sup>.
 After adding each candidate proof, recompute <code>fee(selected)</code>; stop only when <code>sum(selected) &gt;= target + fee(selected)</code>.</p>
 </div>
 </td>
@@ -319,7 +319,7 @@ After adding each candidate proof, recompute <code>fee(selected)</code>; stop on
 </div>
 </div>
 <div class="sect2">
-<h3 id="_key_rotation_lifecycle_and_wallet_synchronization">Key Rotation, Lifecycle, and Wallet Synchronization</h3>
+<h3 id="_key_rotation_lifecycle_and_wallet_synchronization">5.5. Key Rotation, Lifecycle, and Wallet Synchronization</h3>
 <div class="paragraph">
 <p>Mints rotate keys periodically to limit the lifetime of online signing keys, change <code>input_fee_ppk</code>, or migrate from V1 to V2 keysets.
 Rotation follows a three-stage lifecycle:</p>
@@ -342,15 +342,15 @@ Rotation follows a three-stage lifecycle:</p>
 <p><strong>Drain inactive keysets gracefully:</strong> Wallets must only request new outputs on active keysets and should prioritize spending or swapping inactive proofs.</p>
 </li>
 <li>
-<p><strong>Honor accepted in-flight outputs:</strong> Once a Mint validates and accepts an output-bearing request—recording its inputs as <code>PENDING</code>/<code>SPENT</code> or incrementing <code>amount_issued</code> on the mint quote—those outputs stay bound to that keyset, even if the operator flips <code>active</code> to <code>false</code> before signing completes<sup class="footnote">[<a id="_footnoteref_5" class="footnote" href="#_footnotedef_5" title="View footnote.">5</a>]</sup>.</p>
+<p><strong>Honor accepted in-flight outputs:</strong> Once a Mint validates and accepts an output-bearing request—recording its inputs as <code>PENDING</code>/<code>SPENT</code> or incrementing <code>amount_issued</code> on the mint quote—those outputs stay bound to that keyset, even if the operator flips <code>active</code> to <code>false</code> before signing completes<sup class="footnote">[<a id="_footnoteref_30" class="footnote" href="#_footnotedef_30" title="View footnote.">30</a>]</sup>.</p>
 </li>
 <li>
-<p><strong>Filter expired keysets on both sides:</strong> Mints should reject past-dated <code>final_expiry</code> values on rotation and reject expired keysets during verification (error code <code>12003</code>), while wallets should exclude expired keysets from coin selection<sup class="footnote">[<a id="_footnoteref_6" class="footnote" href="#_footnotedef_6" title="View footnote.">6</a>]</sup>.</p>
+<p><strong>Filter expired keysets on both sides:</strong> Mints should reject past-dated <code>final_expiry</code> values on rotation and reject expired keysets during verification (error code <code>12003</code>), while wallets should exclude expired keysets from coin selection<sup class="footnote">[<a id="_footnoteref_31" class="footnote" href="#_footnotedef_31" title="View footnote.">31</a>]</sup>.</p>
 </li>
 </ol>
 </div>
 <div class="sect3">
-<h4 id="_the_three_key_endpoints_and_wallet_sync_flow">The Three Key Endpoints and Wallet Sync Flow</h4>
+<h4 id="_the_three_key_endpoints_and_wallet_sync_flow">5.5.1. The Three Key Endpoints and Wallet Sync Flow</h4>
 <div class="paragraph">
 <p><code>NUT-01</code> and <code>NUT-02</code> split key discovery across three HTTP routes so wallets can poll cheaply without re-downloading every keyset&#8217;s full key map:</p>
 </div>
@@ -375,12 +375,12 @@ Rotation follows a three-stage lifecycle:</p>
 </div>
 <div class="paragraph">
 <p>Local verification protects <code>V2</code>'s metadata commitment across polls: while <code>active</code> is outside the commitment and may legitimately flip between <code>true</code> and <code>false</code>, any change to the normalized <code>unit</code>, <code>input_fee_ppk</code>, or <code>final_expiry</code> under a known V2 ID is tampering and must be rejected (for deprecated V1 keysets, metadata is uncommitted, so wallets should warn the user or refuse unexpected fee jumps).
-Rejecting duplicate IDs (after canonicalizing hex case) prevents a Mint from advertising two conflicting rows under one ID, and staging all updates before publishing ensures a failed fetch or verification never leaves the wallet with half-updated state or "ghost" active keysets<sup class="footnote">[<a id="_footnoteref_7" class="footnote" href="#_footnotedef_7" title="View footnote.">7</a>]</sup>.</p>
+Rejecting duplicate IDs (after canonicalizing hex case) prevents a Mint from advertising two conflicting rows under one ID, and staging all updates before publishing ensures a failed fetch or verification never leaves the wallet with half-updated state or "ghost" active keysets<sup class="footnote">[<a id="_footnoteref_32" class="footnote" href="#_footnotedef_32" title="View footnote.">32</a>]</sup>.</p>
 </div>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_mint_information_and_capabilities_nut_06_get_v1info">Mint Information and Capabilities (<code>NUT-06</code>: <code>GET /v1/info</code>)</h3>
+<h3 id="_mint_information_and_capabilities_nut_06_get_v1info">5.6. Mint Information and Capabilities (<code>NUT-06</code>: <code>GET /v1/info</code>)</h3>
 <div class="paragraph">
 <p>Before a wallet interacts with an unfamiliar Mint, it calls <code>GET /v1/info</code> (<code>NUT-06</code>) to learn who runs the Mint, what limits it enforces, and which optional NUTs it supports.
 Here is an illustrative response from our PoC Mint at this stage of the book:</p>
@@ -410,13 +410,13 @@ Here is an illustrative response from our PoC Mint at this stage of the book:</p
 <div class="ulist">
 <ul>
 <li>
-<p><strong><code>pubkey</code>:</strong> A static <code>secp256k1</code> public key acting as the Mint&#8217;s durable identity anchor. Once a wallet already trusts a Mint&#8217;s <code>pubkey</code>, it can recognize that operator across URL or Tor <code>.onion</code> migrations. An unsigned <code>/v1/info</code> response alone does not authenticate a new endpoint, however, because anyone can copy another Mint&#8217;s <code>pubkey</code> into a fake <code>/v1/info</code> response without proving they hold the matching private key<sup class="footnote">[<a id="_footnoteref_8" class="footnote" href="#_footnotedef_8" title="View footnote.">8</a>]</sup>.</p>
+<p><strong><code>pubkey</code>:</strong> A static <code>secp256k1</code> public key acting as the Mint&#8217;s durable identity anchor. Once a wallet already trusts a Mint&#8217;s <code>pubkey</code>, it can recognize that operator across URL or Tor <code>.onion</code> migrations. An unsigned <code>/v1/info</code> response alone does not authenticate a new endpoint, however, because anyone can copy another Mint&#8217;s <code>pubkey</code> into a fake <code>/v1/info</code> response without proving they hold the matching private key<sup class="footnote">[<a id="_footnoteref_33" class="footnote" href="#_footnotedef_33" title="View footnote.">33</a>]</sup>.</p>
 </li>
 <li>
 <p><strong><code>motd</code> (Message of the Day):</strong> Operator announcements (such as scheduled maintenance or keyset sunset notices) that wallets display to the user.</p>
 </li>
 <li>
-<p><strong><code>time</code>:</strong> The Mint&#8217;s current Unix timestamp in seconds. Wallets should compare this against their local clock when using time-locked spending conditions (<a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">[ch09_spending_conditions]</a>), because a skewed or cached Mint clock can open or close locktime paths unexpectedly<sup class="footnote">[<a id="_footnoteref_9" class="footnote" href="#_footnotedef_9" title="View footnote.">9</a>]</sup>.</p>
+<p><strong><code>time</code>:</strong> The Mint&#8217;s current Unix timestamp in seconds. Wallets should compare this against their local clock when using time-locked spending conditions (<a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">Spending Conditions: P2PK, Multisig, Timelocks, and HTLCs</a>), because a skewed or cached Mint clock can open or close locktime paths unexpectedly<sup class="footnote">[<a id="_footnoteref_34" class="footnote" href="#_footnotedef_34" title="View footnote.">34</a>]</sup>.</p>
 </li>
 <li>
 <p><strong><code>max_array_length</code>:</strong> The maximum number of elements the Mint accepts in any request array (<code>inputs</code>, <code>outputs</code>, or spent-point lists <code>Ys</code>). Wallets should stay within this bound (splitting large swaps into independent batches is possible, though each batch rounds fees separately and loses single-swap atomicity).</p>
@@ -428,11 +428,11 @@ Here is an illustrative response from our PoC Mint at this stage of the book:</p
 </div>
 </div>
 <div class="sect2">
-<h3 id="_contributor_map_where_keysets_and_mint_info_live">Contributor Map: Where Keysets and Mint Info Live</h3>
+<h3 id="_contributor_map_where_keysets_and_mint_info_live">5.7. Contributor Map: Where Keysets and Mint Info Live</h3>
 <div class="paragraph">
 <p>Use this map to jump directly to the production implementations of <code>NUT-01</code>, <code>NUT-02</code>, and <code>NUT-06</code>:</p>
 </div>
-<table class="tableblock frame-all grid-all stretch">
+<div class="book-table-wrap"><table class="tableblock frame-all grid-all stretch">
 <colgroup>
 <col style="width: 18.1818%;">
 <col style="width: 27.2727%;">
@@ -501,16 +501,16 @@ Here is an illustrative response from our PoC Mint at this stage of the book:</p
 <code>mint_info.py</code></p></td>
 </tr>
 </tbody>
-</table>
+</table></div>
 </div>
 <div class="sect2">
-<h3 id="_minimal_proof_of_concept_discovery_key_exchange_and_fees">Minimal Proof-of-Concept: Discovery, Key Exchange, and Fees</h3>
+<h3 id="_minimal_proof_of_concept_discovery_key_exchange_and_fees">5.8. Minimal Proof-of-Concept: Discovery, Key Exchange, and Fees</h3>
 <div class="paragraph">
 <p>We now extend both PoCs with this chapter&#8217;s milestone: Mint discovery (<code>GET /v1/info</code>), keyset exchange (<code>GET /v1/keys</code>, <code>GET /v1/keysets</code>, <code>GET /v1/keys/{keyset_id}</code>), V1/V2 ID verification, short-ID resolution, and exact integer fee calculation.
-Our Mint&#8217;s <code>/v1/info</code> accurately reports <code>NUT-04</code>/<code>05</code> disabled and <code>NUT-07</code>/<code>12</code> unsupported over HTTP until we wire up the first client-facing signing and state-check routes in <a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">[ch06_tokens_and_swaps]</a> and <a href="/book/ch07#ch07_minting_and_melting" data-book-nav="ch07">[ch07_minting_and_melting]</a>.</p>
+Our Mint&#8217;s <code>/v1/info</code> accurately reports <code>NUT-04</code>/<code>05</code> disabled and <code>NUT-07</code>/<code>12</code> unsupported over HTTP until we wire up the first client-facing signing and state-check routes in <a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">Proofs, Tokens, Swaps, and Double-Spend Prevention</a> and <a href="/book/ch07#ch07_minting_and_melting" data-book-nav="ch07">Minting and Melting: Lightning and Quotes</a>.</p>
 </div>
 <div class="sect3">
-<h4 id="_rust_mint_srckeyset_rs_srclib_rs_and_srchttp_rs">Rust Mint: <code>src/keyset.rs</code>, <code>src/lib.rs</code>, and <code>src/http.rs</code></h4>
+<h4 id="_rust_mint_srckeyset_rs_srclib_rs_and_srchttp_rs">5.8.1. Rust Mint: <code>src/keyset.rs</code>, <code>src/lib.rs</code>, and <code>src/http.rs</code></h4>
 <div class="paragraph">
 <p><code>src/keyset.rs</code> implements real <code>secp256k1</code> denomination key generation, <code>NUT-02</code> V1 and V2 ID derivation, checked <code>u128</code> ceiling fee arithmetic, and deterministic <code>NUT-01</code>/<code>NUT-02</code> JSON serialization.
 Notice that storing keys in a <code>BTreeMap&lt;u64, PublicKey&gt;</code> guarantees ascending numeric order automatically, including the 64th denomination <code>2^63</code> (<code>9223372036854775808</code>).</p>
@@ -924,7 +924,7 @@ Notice that storing keys in a <code>BTreeMap&lt;u64, PublicKey&gt;</code> guaran
 </div>
 </div>
 <div class="sect3">
-<h4 id="_typescript_wallet_srckeyset_ts_srcmint_ts_and_srcindex_ts">TypeScript Wallet: <code>src/keyset.ts</code>, <code>src/mint.ts</code>, and <code>src/index.ts</code></h4>
+<h4 id="_typescript_wallet_srckeyset_ts_srcmint_ts_and_srcindex_ts">5.8.2. TypeScript Wallet: <code>src/keyset.ts</code>, <code>src/mint.ts</code>, and <code>src/index.ts</code></h4>
 <div class="paragraph">
 <p>On the wallet side, <code>src/keyset.ts</code> stays 100% zero-dependency and browser-compatible by reusing <code>sha256</code>, <code>bytesToHex</code>, and <code>decompressPoint</code> directly from Chapter 03&#8217;s <code>src/curve.ts</code> (note that our Rust Mint also emits <code>Access-Control-Allow-Origin: *</code> so browser clients can query it across origins).
 We build <code>src/keyset.ts</code> in three parts: wire types and strict SEC1 validation, ID derivation and exact integer fees, and the atomic <code>KeyChain</code> cache.</p>
@@ -1420,7 +1420,7 @@ We build <code>src/keyset.ts</code> in three parts: wire types and strict SEC1 v
 </div>
 </div>
 <div class="sect2">
-<h3 id="_hands_on_exercises">Hands-On Exercises</h3>
+<h3 id="_hands_on_exercises_5">5.9. Hands-On Exercises</h3>
 <div class="olist arabic">
 <ol class="arabic">
 <li>
@@ -1439,7 +1439,7 @@ We build <code>src/keyset.ts</code> in three parts: wire types and strict SEC1 v
 </div>
 </div>
 <div class="sect2">
-<h3 id="_review_questions">Review Questions</h3>
+<h3 id="_review_questions_5">5.10. Review Questions</h3>
 <div class="paragraph">
 <p>Check your intuition before moving on (answers appear in <a href="/book/appd#appd_answer_key" data-book-nav="appd">Appendix D</a>).</p>
 </div>
@@ -1454,13 +1454,13 @@ We build <code>src/keyset.ts</code> in three parts: wire types and strict SEC1 v
 <p><a href="/book/appd#ans-ch05-q1-A" data-book-nav="appd">A. Raw 33-byte binary pubkeys concatenated in ascending amount order, with no unit or metadata.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch05-q1-B">B. Amount-labelled lowercase pubkeys sorted numerically, followed by |unit:sat, |input_fee_ppk:0, and |final_expiry:0.</a></p>
+<p><a href="/book/appd#ans-ch05-q1-B" data-book-nav="appd">B. Amount-labelled lowercase pubkeys sorted numerically, followed by |unit:sat, |input_fee_ppk:0, and |final_expiry:0.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch05-q1-C">C. Amount-labelled lowercase pubkeys sorted numerically, followed by |unit:sat only (omitting both zero fee and null expiry).</a></p>
+<p><a href="/book/appd#ans-ch05-q1-C" data-book-nav="appd">C. Amount-labelled lowercase pubkeys sorted numerically, followed by |unit:sat only (omitting both zero fee and null expiry).</a></p>
 </li>
 <li>
-<p><a href="#ans-ch05-q1-D">D. Amount-labelled lowercase pubkeys sorted lexicographically by amount string, followed by |unit:sat and |active:true.</a></p>
+<p><a href="/book/appd#ans-ch05-q1-D" data-book-nav="appd">D. Amount-labelled lowercase pubkeys sorted lexicographically by amount string, followed by |unit:sat and |active:true.</a></p>
 </li>
 </ul>
 </div>
@@ -1477,13 +1477,13 @@ We build <code>src/keyset.ts</code> in three parts: wire types and strict SEC1 v
 <p><a href="/book/appd#ans-ch05-q2-A" data-book-nav="appd">A. 1 sat for 4 proofs, and 2 sats for 5 proofs.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch05-q2-B">B. 1 sat for 4 proofs, and still 1 sat for 5 proofs because fees round down.</a></p>
+<p><a href="/book/appd#ans-ch05-q2-B" data-book-nav="appd">B. 1 sat for 4 proofs, and still 1 sat for 5 proofs because fees round down.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch05-q2-C">C. 4 sats for 4 proofs, and 5 sats for 5 proofs because each proof rounds up individually.</a></p>
+<p><a href="/book/appd#ans-ch05-q2-C" data-book-nav="appd">C. 4 sats for 4 proofs, and 5 sats for 5 proofs because each proof rounds up individually.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch05-q2-D">D. 0 sats for 4 proofs, and 1 sat for 5 proofs because fees only apply strictly above 1000 ppk.</a></p>
+<p><a href="/book/appd#ans-ch05-q2-D" data-book-nav="appd">D. 0 sats for 4 proofs, and 1 sat for 5 proofs because fees only apply strictly above 1000 ppk.</a></p>
 </li>
 </ul>
 </div>
@@ -1500,13 +1500,13 @@ We build <code>src/keyset.ts</code> in three parts: wire types and strict SEC1 v
 <p><a href="/book/appd#ans-ch05-q3-A" data-book-nav="appd">A. Reject the in-flight change outputs with error 12002 because K-old is now inactive.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch05-q3-B">B. Still sign the accepted request&#8217;s change outputs with K-old, while refusing any new output requests targeting K-old.</a></p>
+<p><a href="/book/appd#ans-ch05-q3-B" data-book-nav="appd">B. Still sign the accepted request&#8217;s change outputs with K-old, while refusing any new output requests targeting K-old.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch05-q3-C">C. Immediately purge K-old&#8217;s spent-proof table so holders can no longer redeem K-old proofs.</a></p>
+<p><a href="/book/appd#ans-ch05-q3-C" data-book-nav="appd">C. Immediately purge K-old&#8217;s spent-proof table so holders can no longer redeem K-old proofs.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch05-q3-D">D. Re-sign the outputs silently using K-new&#8217;s private keys without changing the BlindedMessage keyset ID.</a></p>
+<p><a href="/book/appd#ans-ch05-q3-D" data-book-nav="appd">D. Re-sign the outputs silently using K-new&#8217;s private keys without changing the BlindedMessage keyset ID.</a></p>
 </li>
 </ul>
 </div>
@@ -1523,13 +1523,13 @@ We build <code>src/keyset.ts</code> in three parts: wire types and strict SEC1 v
 <p><a href="/book/appd#ans-ch05-q4-A" data-book-nav="appd">A. Pick the newer active keyset automatically and proceed with the swap.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch05-q4-B">B. Send the 16-character short ID directly to GET /v1/keys/{id} and let the Mint disambiguate it.</a></p>
+<p><a href="/book/appd#ans-ch05-q4-B" data-book-nav="appd">B. Send the 16-character short ID directly to GET /v1/keys/{id} and let the Mint disambiguate it.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch05-q4-C">C. Fail parsing with an error because ambiguous short keyset IDs cannot be resolved safely.</a></p>
+<p><a href="/book/appd#ans-ch05-q4-C" data-book-nav="appd">C. Fail parsing with an error because ambiguous short keyset IDs cannot be resolved safely.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch05-q4-D">D. Try unblinding or verifying against both keysets in turn until one succeeds.</a></p>
+<p><a href="/book/appd#ans-ch05-q4-D" data-book-nav="appd">D. Try unblinding or verifying against both keysets in turn until one succeeds.</a></p>
 </li>
 </ul>
 </div>
@@ -1537,41 +1537,40 @@ We build <code>src/keyset.ts</code> in three parts: wire types and strict SEC1 v
 </div>
 </div>
 <div class="sect2">
-<h3 id="_what_comes_next">What Comes Next</h3>
+<h3 id="_what_comes_next_5">5.11. What Comes Next</h3>
 <div class="paragraph">
 <p>Our wallet can now discover a Mint&#8217;s capabilities (<code>GET /v1/info</code>), synchronize and cryptographically verify its active and inactive keysets (<code>GET /v1/keysets</code>, <code>GET /v1/keys/{keyset_id}</code>), and compute exact per-input fees.
-In <a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">[ch06_tokens_and_swaps]</a>, we put those pieces into motion: executing blind swaps (<code>POST /v1/swap</code>), checking spent states (<code>POST /v1/checkstate</code>), selecting coins accurately under fees, and serializing compact binary V4 (<code>cashuB</code>) tokens.</p>
+In <a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">Proofs, Tokens, Swaps, and Double-Spend Prevention</a>, we put those pieces into motion: executing blind swaps (<code>POST /v1/swap</code>), checking spent states (<code>POST /v1/checkstate</code>), selecting coins accurately under fees, and serializing compact binary V4 (<code>cashuB</code>) tokens.</p>
 </div>
 </div>
 </div>
 </div>
 <div id="footnotes">
-<hr>
-<div class="footnote" id="_footnotedef_1">
-<a href="#_footnoteref_1">1</a>. <code>cashubtc/nuts#182</code> (Keyset ID V2 and <code>final_expiry</code>, covering the expiry design proposed in <code>cashubtc/nuts#229</code>).
+<div class="footnote" id="_footnotedef_26">
+<a href="#_footnoteref_26">26</a>. <code>cashubtc/nuts#182</code> (Keyset ID V2 and <code>final_expiry</code>, covering the expiry design proposed in <code>cashubtc/nuts#229</code>).
 </div>
-<div class="footnote" id="_footnotedef_2">
-<a href="#_footnoteref_2">2</a>. <code>cashubtc/cashu-ts#1134</code> (<code>getDecodedTokenBinary</code> leaving 16-character short keyset IDs unresolved).
+<div class="footnote" id="_footnotedef_27">
+<a href="#_footnoteref_27">27</a>. <code>cashubtc/cashu-ts#1134</code> (<code>getDecodedTokenBinary</code> leaving 16-character short keyset IDs unresolved).
 </div>
-<div class="footnote" id="_footnotedef_3">
-<a href="#_footnoteref_3">3</a>. <code>cashubtc/nuts#126</code> (introducing <code>input_fee_ppk</code> and rejecting percentage-only melt fees that could be bypassed with many 1-sat proofs).
+<div class="footnote" id="_footnotedef_28">
+<a href="#_footnoteref_28">28</a>. <code>cashubtc/nuts#126</code> (introducing <code>input_fee_ppk</code> and rejecting percentage-only melt fees that could be bypassed with many 1-sat proofs).
 </div>
-<div class="footnote" id="_footnotedef_4">
-<a href="#_footnoteref_4">4</a>. <code>cashubtc/cashu-ts#310</code> (under-selecting proofs when fees cross a threshold) and <code>cashubtc/cdk#2772</code> (melt swap underestimating its own input fee).
+<div class="footnote" id="_footnotedef_29">
+<a href="#_footnoteref_29">29</a>. <code>cashubtc/cashu-ts#310</code> (under-selecting proofs when fees cross a threshold) and <code>cashubtc/cdk#2772</code> (melt swap underestimating its own input fee).
 </div>
-<div class="footnote" id="_footnotedef_5">
-<a href="#_footnoteref_5">5</a>. <code>cashubtc/cdk#2447</code> (change outputs rejected when a keyset rotates mid-melt).
+<div class="footnote" id="_footnotedef_30">
+<a href="#_footnoteref_30">30</a>. <code>cashubtc/cdk#2447</code> (change outputs rejected when a keyset rotates mid-melt).
 </div>
-<div class="footnote" id="_footnotedef_6">
-<a href="#_footnoteref_6">6</a>. <code>cashubtc/cdk#1945</code> (past <code>final_expiry</code> accepted on rotation) and <code>cashubtc/cdk#2755</code> (proof selection picking expired keysets).
+<div class="footnote" id="_footnotedef_31">
+<a href="#_footnoteref_31">31</a>. <code>cashubtc/cdk#1945</code> (past <code>final_expiry</code> accepted on rotation) and <code>cashubtc/cdk#2755</code> (proof selection picking expired keysets).
 </div>
-<div class="footnote" id="_footnotedef_7">
-<a href="#_footnoteref_7">7</a>. <code>cashubtc/cdk#2702</code> (ghost keyset staying cached as active and failing with error <code>12001</code>).
+<div class="footnote" id="_footnotedef_32">
+<a href="#_footnoteref_32">32</a>. <code>cashubtc/cdk#2702</code> (ghost keyset staying cached as active and failing with error <code>12001</code>).
 </div>
-<div class="footnote" id="_footnotedef_8">
-<a href="#_footnoteref_8">8</a>. <code>cashubtc/nuts#238</code> (Mint identification via <code>NUT-06</code> <code>pubkey</code>) and <code>cashubtc/nuts#414</code> (open proposal to sign <code>MintInfo</code>).
+<div class="footnote" id="_footnotedef_33">
+<a href="#_footnoteref_33">33</a>. <code>cashubtc/nuts#238</code> (Mint identification via <code>NUT-06</code> <code>pubkey</code>) and <code>cashubtc/nuts#414</code> (open proposal to sign <code>MintInfo</code>).
 </div>
-<div class="footnote" id="_footnotedef_9">
-<a href="#_footnoteref_9">9</a>. <code>cashubtc/nuts#297</code> (handling skewed Mint clocks in <code>MintInfo.time</code>).
+<div class="footnote" id="_footnotedef_34">
+<a href="#_footnoteref_34">34</a>. <code>cashubtc/nuts#297</code> (handling skewed Mint clocks in <code>MintInfo.time</code>).
 </div>
 </div>

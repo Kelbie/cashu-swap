@@ -1,8 +1,8 @@
 <div class="sect1">
-<h2 id="ch12_v3_bls_and_transcripts">Keysets v3: BLS12-381 Pairings and Whole-Transaction Transcripts</h2>
+<h2 id="ch12_v3_bls_and_transcripts">Chapter 12. Keysets v3: BLS12-381 Pairings and Whole-Transaction Transcripts</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p>In <a href="/book/ch11#ch11_authentication_and_ops" data-book-nav="ch11">[ch11_authentication_and_ops]</a>, we ran into two structural limits of <code>secp256k1</code> BDHKE: without an accompanying <code>NUT-12</code> DLEQ proof, only the Mint&#8217;s private key can verify a proof&#8217;s signature, and wallets need DLEQ proofs at issuance to confirm the Mint signed with its published key.</p>
+<p>In <a href="/book/ch11#ch11_authentication_and_ops" data-book-nav="ch11">Authentication, Signatories, and Production Mint Operations</a>, we ran into two structural limits of <code>secp256k1</code> BDHKE: without an accompanying <code>NUT-12</code> DLEQ proof, only the Mint&#8217;s private key can verify a proof&#8217;s signature, and wallets need DLEQ proofs at issuance to confirm the Mint signed with its published key.</p>
 </div>
 <div class="paragraph">
 <p>Cashu&#8217;s proposed <strong>Keysets v3</strong> architecture removes both limits by switching Mint signatures from <code>secp256k1</code> BDHKE to <strong>BLS12-381 bilinear pairings</strong>, and pairs that upgrade with <strong>canonical binary TLV transaction transcripts</strong> that bind every input and output cleanly.</p>
@@ -25,9 +25,9 @@ Treat exact wire layouts as subject to change until <code>#443</code> merges.</p
 </table>
 </div>
 <div class="sect2">
-<h3 id="_multiplicative_blinding_and_bilinear_pairings">Multiplicative Blinding and Bilinear Pairings</h3>
+<h3 id="_multiplicative_blinding_and_bilinear_pairings">12.1. Multiplicative Blinding and Bilinear Pairings</h3>
 <div class="paragraph">
-<p>In <code>secp256k1</code> BDHKE (<a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">[ch04_blind_signatures]</a>), Alice blinded her point <strong>additively</strong> (<code>B_ = Y + r * G</code>) and unblinded by subtracting <code>r * K</code>.
+<p>In <code>secp256k1</code> BDHKE (<a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">Blind Signatures: BDHKE and DLEQ Proofs</a>), Alice blinded her point <strong>additively</strong> (<code>B_ = Y + r * G</code>) and unblinded by subtracting <code>r * K</code>.
 Why couldn&#8217;t Carol verify <code>C == k * Y</code> using only the Mint&#8217;s public key <code>K = k * G</code>?
 Because checking whether <code>C</code> and <code>K</code> share the same secret scalar relative to <code>Y</code> and <code>G</code> is the Decisional Diffie-Hellman problem—on <code>secp256k1</code>, no efficient operation lets a third party compare those two relationships without a separate DLEQ proof.</p>
 </div>
@@ -51,7 +51,7 @@ Cashu puts high-volume objects (coins and signatures) in the smaller, faster <st
 <div class="content">
 <img src="/book/images/ch12-bls-multiplicative-blinding.svg" alt="BLS12-381 multiplicative blinding and pairing verification" width="100%">
 </div>
-<div class="title">Figure 1. BLS12-381 multiplicative blinding and public pairing verification</div>
+<div class="title">Figure 22. BLS12-381 multiplicative blinding and public pairing verification</div>
 </div>
 <div class="olist arabic">
 <ol class="arabic">
@@ -71,11 +71,11 @@ Cashu puts high-volume objects (coins and signatures) in the smaller, faster <st
 </div>
 <div class="paragraph">
 <p>Even though Alice does not need <code>K</code> to unblind, she runs this pairing check against the pinned <code>K</code> to catch key-tagging.
-Public verification lets Mint signature checks move outside the private-key <code>Signatory</code> boundary from <a href="/book/ch11#ch11_authentication_and_ops" data-book-nav="ch11">[ch11_authentication_and_ops]</a>, though the Mint still needs its spent-<code>Y</code> database to stop double-spends, and spending a v3 proof still requires its BIP-340 spend-authorization witness (below and in <a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">[ch13_v3_nutroot_and_blinding]</a>).</p>
+Public verification lets Mint signature checks move outside the private-key <code>Signatory</code> boundary from <a href="/book/ch11#ch11_authentication_and_ops" data-book-nav="ch11">Authentication, Signatories, and Production Mint Operations</a>, though the Mint still needs its spent-<code>Y</code> database to stop double-spends, and spending a v3 proof still requires its BIP-340 spend-authorization witness (below and in <a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">Nutroot and Key Blinding: Private Spending Trees</a>).</p>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_real_bls12_381_parameters_and_defenses">Real BLS12-381 Parameters and Defenses</h3>
+<h3 id="_real_bls12_381_parameters_and_defenses">12.2. Real BLS12-381 Parameters and Defenses</h3>
 <div class="paragraph">
 <p>Keysets v3 runs this protocol on the pairing-friendly <strong>BLS12-381</strong> curve (<code>00.md</code> in <code>nuts#443</code>):</p>
 </div>
@@ -88,7 +88,7 @@ Public verification lets Mint signature checks move outside the private-key <cod
 <p><strong>Hash-to-curve (<code>hash_to_curve_G1</code>):</strong> Uses the RFC 9380 random-oracle suite <code>BLS12381G1_XMD:SHA-256_SSWU_RO_</code> with Cashu&#8217;s domain separation tag <code>CASHU_BLS12_381_G1_XMD:SHA-256_SSWU_RO_</code> (ASCII, no trailing null).</p>
 </li>
 <li>
-<p><strong>v3 Secret encoding:</strong> In v3, <code>Proof.secret</code> is a 33-byte compressed <code>secp256k1</code> public key (66 lowercase hex characters, explained in <a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">[ch13_v3_nutroot_and_blinding]</a>). <code>hash_to_curve_G1</code> <code>MUST</code> hash the <strong>decoded 33 raw bytes</strong>—hashing the 66 ASCII hex characters produces a completely different point <code>Y</code> and fails verification.</p>
+<p><strong>v3 Secret encoding:</strong> In v3, <code>Proof.secret</code> is a 33-byte compressed <code>secp256k1</code> public key (66 lowercase hex characters, explained in <a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">Nutroot and Key Blinding: Private Spending Trees</a>). <code>hash_to_curve_G1</code> <code>MUST</code> hash the <strong>decoded 33 raw bytes</strong>—hashing the 66 ASCII hex characters produces a completely different point <code>Y</code> and fails verification.</p>
 </li>
 <li>
 <p><strong>No DLEQ on v3:</strong> Because <code>e(C, g2) == e(Y, K)</code> already verifies the signature under <code>K</code>, senders <code>MUST NOT</code> include <code>dleq</code> on v3 blind signatures or proofs, and receivers <code>SHOULD</code> treat any v3 <code>BlindSignature</code> or <code>Proof</code> carrying <code>dleq</code> as malformed.</p>
@@ -122,7 +122,7 @@ Public verification lets Mint signature checks move outside the private-key <cod
 </div>
 </div>
 <div class="sect2">
-<h3 id="_batch_verification_with_fiat_shamir_weights">Batch Verification with Fiat-Shamir Weights</h3>
+<h3 id="_batch_verification_with_fiat_shamir_weights">12.3. Batch Verification with Fiat-Shamir Weights</h3>
 <div class="paragraph">
 <p>Verifying dozens of proofs one by one requires dozens of expensive pairings.
 Keysets v3 supports optional <strong>batch verification</strong>, collapsing an entire token or swap into one multi-pairing (batch-verifying separate signatures rather than aggregating them into one signature).</p>
@@ -148,7 +148,7 @@ If a weighted sum ever equals the identity point <code>O</code>, it contributes 
 </div>
 </div>
 <div class="sect2">
-<h3 id="_keyset_v3_ids_0x02_and_nut13_v3_derivation">Keyset v3 IDs (<code>0x02</code>) and <code>NUT&#8209;13</code> v3 Derivation</h3>
+<h3 id="_keyset_v3_ids_0x02_and_nut13_v3_derivation">12.4. Keyset v3 IDs (<code>0x02</code>) and <code>NUT&#8209;13</code> v3 Derivation</h3>
 <div class="paragraph">
 <p>Keyset versions are zero-indexed on the wire: <code>0x00</code> is v1, <code>0x01</code> is v2, and <strong><code>0x02</code> is v3</strong>—so every v3 keyset ID starts with <code>"02"</code>, not <code>"03"</code>.
 Because text delimiters like <code>|</code> in v2 keyset IDs risk ambiguity, draft <code>NUT-02</code> replaces them with a <strong>length-framed binary preimage</strong> where <code>len32(x) = u32_BE(len(x)) || x</code> (<a href="#fig_ch12_keyset_id">NUT-02 Keyset v3 (0x02) length-framed binary preimage</a>):</p>
@@ -157,7 +157,7 @@ Because text delimiters like <code>|</code> in v2 keyset IDs risk ambiguity, dra
 <div class="content">
 <img src="/book/images/ch12-v3-keyset-id-preimage.svg" alt="NUT-02 Keyset v3 length-framed binary preimage" width="100%">
 </div>
-<div class="title">Figure 2. NUT-02 Keyset v3 (0x02) length-framed binary preimage</div>
+<div class="title">Figure 23. NUT-02 Keyset v3 (0x02) length-framed binary preimage</div>
 </div>
 <div class="paragraph">
 <p>Three rules govern the preimage:</p>
@@ -171,7 +171,7 @@ Because text delimiters like <code>|</code> in v2 keyset IDs risk ambiguity, dra
 <p><strong>Minimal big-endian integers and strict units:</strong> <code>minimal_be(n)</code> encodes <code>n</code> in the fewest big-endian bytes with no leading zeros (<code>0</code> encodes as empty bytes, so <code>input_fee_ppk = 0</code> appears as <code>00 00 00 00</code>). The <code>unit</code> string <code>MUST</code> match <code>[a-z0-9_-]+</code>.</p>
 </li>
 <li>
-<p><strong><code>final_expiry</code> is intentionally omitted:</strong> Unlike v2 keyset IDs (<a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">[ch05_keysets_and_mints]</a>), v3 omits <code>final_expiry</code> from the preimage. Operators can set or extend expiry dates without rotating the keyset ID, at the trade-off that wallets must re-fetch keyset metadata to observe expiry updates.</p>
+<p><strong><code>final_expiry</code> is intentionally omitted:</strong> Unlike v2 keyset IDs (<a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">Keysets, Denominations, Fees, and Mint Info</a>), v3 omits <code>final_expiry</code> from the preimage. Operators can set or extend expiry dates without rotating the keyset ID, at the trade-off that wallets must re-fetch keyset metadata to observe expiry updates.</p>
 </li>
 </ul>
 </div>
@@ -187,13 +187,13 @@ Because text delimiters like <code>|</code> in v2 keyset IDs risk ambiguity, dra
 </div>
 </div>
 <div class="paragraph">
-<p><code>13.md</code> defines five derivation slots: four <strong>keyset-scoped</strong> slots (<code>scope</code> = 33-byte v3 keyset ID)—<code>0x00</code> internal <code>secp256k1</code> private key, <code>0x01</code> BLS blinding factor <code>r</code> (rejection-sampled in <code>[1, BLS_FR_ORDER)</code>), <code>0x02</code> NUMS offset, and <code>0x03</code> self-owned spending-script leaf key (<code>suffix = u32_BE(leaf_index)</code>, <a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">[ch13_v3_nutroot_and_blinding]</a>)—plus one <strong>mint-scoped</strong> slot <code>0x04</code> (<code>scope</code> = 33-byte <code>NUT-06</code> mint identity key on a separate quote counter) for <code>0x12</code> mint-quote lock keys.</p>
+<p><code>13.md</code> defines five derivation slots: four <strong>keyset-scoped</strong> slots (<code>scope</code> = 33-byte v3 keyset ID)—<code>0x00</code> internal <code>secp256k1</code> private key, <code>0x01</code> BLS blinding factor <code>r</code> (rejection-sampled in <code>[1, BLS_FR_ORDER)</code>), <code>0x02</code> NUMS offset, and <code>0x03</code> self-owned spending-script leaf key (<code>suffix = u32_BE(leaf_index)</code>, <a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">Nutroot and Key Blinding: Private Spending Trees</a>)—plus one <strong>mint-scoped</strong> slot <code>0x04</code> (<code>scope</code> = 33-byte <code>NUT-06</code> mint identity key on a separate quote counter) for <code>0x12</code> mint-quote lock keys.</p>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_canonical_tlv_transaction_transcripts">Canonical TLV Transaction Transcripts</h3>
+<h3 id="_canonical_tlv_transaction_transcripts">12.5. Canonical TLV Transaction Transcripts</h3>
 <div class="paragraph">
-<p>In <a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">[ch09_spending_conditions]</a>, <code>NUT-11</code> <code>SIG_ALL</code> bound a swap or melt together by gluing text fields—and only when a proof opted into <code>SIG_ALL</code>.
+<p>In <a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">Spending Conditions: P2PK, Multisig, Timelocks, and HTLCs</a>, <code>NUT-11</code> <code>SIG_ALL</code> bound a swap or melt together by gluing text fields—and only when a proof opted into <code>SIG_ALL</code>.
 In draft v3, <strong>every v3 input—even a plain bearer coin—requires a BIP-340 Schnorr witness</strong> signed over a per-input digest derived from one <strong>canonical binary TLV transaction transcript</strong> (<a href="#fig_ch12_tlv_transcript">Canonical binary TLV transaction transcript and per-input digest construction</a>).</p>
 </div>
 <div class="paragraph">
@@ -204,12 +204,12 @@ In draft v3, <strong>every v3 input—even a plain bearer coin—requires a BIP-
 <div class="content">
 <img src="/book/images/ch12-tlv-transaction-transcript.svg" alt="Canonical binary TLV transaction transcript and per-input digest" width="100%">
 </div>
-<div class="title">Figure 3. Canonical binary TLV transaction transcript and per-input digest construction</div>
+<div class="title">Figure 24. Canonical binary TLV transaction transcript and per-input digest construction</div>
 </div>
 <div class="paragraph">
 <p>The high nibble of each container type identifies its section (<code>0x1_</code> inputs, <code>0x2_</code> outputs, <code>0xF_</code> containers outside transactions such as authorized requests):</p>
 </div>
-<table class="tableblock frame-all grid-all stretch">
+<div class="book-table-wrap"><table class="tableblock frame-all grid-all stretch">
 <colgroup>
 <col style="width: 14.2857%;">
 <col style="width: 28.5714%;">
@@ -249,7 +249,7 @@ In draft v3, <strong>every v3 input—even a plain bearer coin—requires a BIP-
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>01</code> uppercase ASCII HTTP method, <code>02</code> endpoint path relative to the mint URL plus query string as sent (e.g., <code>/v1/swap</code>), <code>03</code> <code>SHA256(body)</code> over the decoded body after removing HTTP content-coding (binds a v3 <code>NUT-22</code> BAT; forbidden inside transactions)</p></td>
 </tr>
 </tbody>
-</table>
+</table></div>
 <div class="paragraph">
 <p>Including <code>03 fee_index</code> in <code>0x22</code> is critical when a melt quote offers multiple <code>fee_options</code> with identical <code>fee_reserve</code> values (for example, <code>fee_index = 0</code> for 1-block target vs. <code>fee_index = 1</code> for 6-block target, both reserving <code>3</code> sats): committing <code>03 00 00</code> vs. <code>03 00 01 01</code> guarantees distinct transcript bytes (and distinct SHA-256 digests under collision resistance).</p>
 </div>
@@ -270,7 +270,7 @@ In draft v3, <strong>every v3 input—even a plain bearer coin—requires a BIP-
 </ul>
 </div>
 <div class="sect3">
-<h4 id="_per_input_digests_cashu_transactioninput">Per-Input Digests (<code>Cashu_TransactionInput</code>)</h4>
+<h4 id="_per_input_digests_cashu_transactioninput">12.5.1. Per-Input Digests (<code>Cashu_TransactionInput</code>)</h4>
 <div class="paragraph">
 <p>Once the canonical TLV byte stream is assembled, wallet and Mint derive a unique per-input digest using a <strong>BIP-340 tagged hash</strong> <code>tagged_hash(tag, msg) = SHA256(SHA256(tag) || SHA256(tag) || msg)</code>:</p>
 </div>
@@ -293,12 +293,12 @@ Mixed-generation swaps and melts remain valid during migration (each input follo
 </div>
 </div>
 <div class="sect2">
-<h3 id="_contributor_map_keysets_v3_bls12_381_and_tlv_transcripts">Contributor Map: Keysets v3, BLS12-381, and TLV Transcripts</h3>
+<h3 id="_contributor_map_keysets_v3_bls12_381_and_tlv_transcripts">12.6. Contributor Map: Keysets v3, BLS12-381, and TLV Transcripts</h3>
 <div class="paragraph">
 <p>Use the map below to navigate Keysets v3 across the four repositories (noting which repos have v3 on their default branch vs. unmerged feature branches):</p>
 </div>
 <table id="tbl_ch12_contributor_map" class="tableblock frame-all grid-all stretch">
-<caption class="title">Table 1. Where to find Keysets v3, BLS12-381, and TLV transcripts across Cashu repositories</caption>
+<caption class="title">Table 8. Where to find Keysets v3, BLS12-381, and TLV transcripts across Cashu repositories</caption>
 <colgroup>
 <col style="width: 28.5714%;">
 <col style="width: 71.4286%;">
@@ -331,13 +331,13 @@ Mixed-generation swaps and melts remain valid during migration (each input follo
 </table>
 </div>
 <div class="sect2">
-<h3 id="_minimal_proof_of_concept_real_v3_keyset_ids_canonical_tlv_transcripts">Minimal Proof of Concept: Real v3 Keyset IDs &amp; Canonical TLV Transcripts</h3>
+<h3 id="_minimal_proof_of_concept_real_v3_keyset_ids_canonical_tlv_transcripts">12.7. Minimal Proof of Concept: Real v3 Keyset IDs &amp; Canonical TLV Transcripts</h3>
 <div class="paragraph">
 <p>Both PoCs are standalone library modules implementing real <code>0x02</code> Keyset IDs and canonical TLV encoders (<code>0x11</code>, <code>0x12</code>, <code>0x21</code>, <code>0x22</code> with <code>03 fee_index</code>, and <code>0xF1</code>) with zero external dependencies in TypeScript (reusing the pure-TS <code>sha256</code> from <code>./curve.js</code>) and only the existing <code>sha2</code> and <code>hex</code> crates in Rust—without pulling in a 381-bit pairing library.
 Both are pinned byte-for-byte against <code>nutroot-v3.json</code> (<code>sat</code>/<code>auth</code> <code>0x02</code> keyset IDs, the 301-byte swap transcript, the <code>0x12</code> mint vector, and both equal-reserve <code>melt_fee_options</code> vectors) and the official <code>NUT-22</code> <code>tests/22-tests.md</code> <code>0xF1</code> vectors.</p>
 </div>
 <div class="sect3">
-<h4 id="_rust_mint_v3_keyset_ids_tlv_transcripts">Rust Mint: v3 Keyset IDs &amp; TLV Transcripts</h4>
+<h4 id="_rust_mint_v3_keyset_ids_tlv_transcripts">12.7.1. Rust Mint: v3 Keyset IDs &amp; TLV Transcripts</h4>
 <div class="listingblock">
 <div class="title">rust-mint-poc/src/v3_transcript.rs</div>
 <div class="content">
@@ -687,7 +687,7 @@ Both are pinned byte-for-byte against <code>nutroot-v3.json</code> (<code>sat</c
 </div>
 </div>
 <div class="sect3">
-<h4 id="_typescript_wallet_zero_dep_browser_native_v3_transcript_ts">TypeScript Wallet: Zero-Dep Browser-Native <code>v3_transcript.ts</code></h4>
+<h4 id="_typescript_wallet_zero_dep_browser_native_v3_transcript_ts">12.7.2. TypeScript Wallet: Zero-Dep Browser-Native <code>v3_transcript.ts</code></h4>
 <div class="listingblock">
 <div class="title">ts-wallet-poc/src/v3_transcript.ts</div>
 <div class="content">
@@ -1033,7 +1033,7 @@ Both are pinned byte-for-byte against <code>nutroot-v3.json</code> (<code>sat</c
 </div>
 </div>
 <div class="sect2">
-<h3 id="_exercises">Exercises</h3>
+<h3 id="_exercises_5">12.8. Exercises</h3>
 <div class="olist arabic">
 <ol class="arabic">
 <li>
@@ -1052,7 +1052,7 @@ Both are pinned byte-for-byte against <code>nutroot-v3.json</code> (<code>sat</c
 </div>
 </div>
 <div class="sect2">
-<h3 id="_review_questions">Review Questions</h3>
+<h3 id="_review_questions_12">12.9. Review Questions</h3>
 <div class="paragraph">
 <p>Check your intuition before moving on (answers appear in <a href="/book/appd#appd_answer_key" data-book-nav="appd">Appendix D</a>).</p>
 </div>
@@ -1067,13 +1067,13 @@ Both are pinned byte-for-byte against <code>nutroot-v3.json</code> (<code>sat</c
 <p><a href="/book/appd#ans-ch12-q1-A" data-book-nav="appd">A. BLS12-381 uses symmetric MACs verified with a shared secret, so the Mint must still keep all keyset public keys private.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch12-q1-B">B. Checking e(C, g2) == e(Y, K) verifies signatures publicly with K, while the Mint must still track spent Y values.</a></p>
+<p><a href="/book/appd#ans-ch12-q1-B" data-book-nav="appd">B. Checking e(C, g2) == e(Y, K) verifies signatures publicly with K, while the Mint must still track spent Y values.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch12-q1-C">C. Multiplicative blinding embeds private key a inside C, while the Mint must still store every wallet&#8217;s blinding factor r.</a></p>
+<p><a href="/book/appd#ans-ch12-q1-C" data-book-nav="appd">C. Multiplicative blinding embeds private key a inside C, while the Mint must still store every wallet&#8217;s blinding factor r.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch12-q1-D">D. G2 points are 48 bytes and compress DLEQ proofs inside C, while the Mint must still verify NUT-12 proofs on BATs.</a></p>
+<p><a href="/book/appd#ans-ch12-q1-D" data-book-nav="appd">D. G2 points are 48 bytes and compress DLEQ proofs inside C, while the Mint must still verify NUT-12 proofs on BATs.</a></p>
 </li>
 </ul>
 </div>
@@ -1090,13 +1090,13 @@ Both are pinned byte-for-byte against <code>nutroot-v3.json</code> (<code>sat</c
 <p><a href="/book/appd#ans-ch12-q2-A" data-book-nav="appd">A. Without weights, summing two G1 points leaves the prime-order subgroup and fails canonical coordinate validation on verification.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch12-q2-B">B. Without weights, pairing verification cannot group multiple proofs under one shared G2 key K inside a single multi-pairing.</a></p>
+<p><a href="/book/appd#ans-ch12-q2-B" data-book-nav="appd">B. Without weights, pairing verification cannot group multiple proofs under one shared G2 key K inside a single multi-pairing.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch12-q2-C">C. Without weights, an attacker can craft invalid signatures C1 + Delta and C2 - Delta whose errors cancel in the sum.</a></p>
+<p><a href="/book/appd#ans-ch12-q2-C" data-book-nav="appd">C. Without weights, an attacker can craft invalid signatures C1 + Delta and C2 - Delta whose errors cancel in the sum.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch12-q2-D">D. Without weights, rejection sampling against the scalar field order fails on even indices and leaks the blinding factor r.</a></p>
+<p><a href="/book/appd#ans-ch12-q2-D" data-book-nav="appd">D. Without weights, rejection sampling against the scalar field order fails on even indices and leaks the blinding factor r.</a></p>
 </li>
 </ul>
 </div>
@@ -1113,13 +1113,13 @@ Both are pinned byte-for-byte against <code>nutroot-v3.json</code> (<code>sat</c
 <p><a href="/book/appd#ans-ch12-q3-A" data-book-nav="appd">A. Mixing input id stops replaying Input 0&#8217;s signature onto Input 1 when both share a key, while tx digest locks outputs.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch12-q3-B">B. Mixing input id hides output amounts from the Mint so blind signatures cannot be linked to input denominations.</a></p>
+<p><a href="/book/appd#ans-ch12-q3-B" data-book-nav="appd">B. Mixing input id hides output amounts from the Mint so blind signatures cannot be linked to input denominations.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch12-q3-C">C. Mixing input id removes the need for an offline co-signer to inspect the full TLV transcript before signing.</a></p>
+<p><a href="/book/appd#ans-ch12-q3-C" data-book-nav="appd">C. Mixing input id removes the need for an offline co-signer to inspect the full TLV transcript before signing.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch12-q3-D">D. Mixing input id lets a single BIP-340 witness authorize both a proof input and a 0xF1 HTTP request simultaneously.</a></p>
+<p><a href="/book/appd#ans-ch12-q3-D" data-book-nav="appd">D. Mixing input id lets a single BIP-340 witness authorize both a proof input and a 0xF1 HTTP request simultaneously.</a></p>
 </li>
 </ul>
 </div>
@@ -1136,13 +1136,13 @@ Both are pinned byte-for-byte against <code>nutroot-v3.json</code> (<code>sat</c
 <p><a href="/book/appd#ans-ch12-q4-A" data-book-nav="appd">A. Both containers are identical because tag 03 is omitted whenever two fee options share the same reserve amount.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch12-q4-B">B. Index 0 omits tag 03 while index 1 appends ASCII '1' (03 00 01 31), changing the transaction digest.</a></p>
+<p><a href="/book/appd#ans-ch12-q4-B" data-book-nav="appd">B. Index 0 omits tag 03 while index 1 appends ASCII '1' (03 00 01 31), changing the transaction digest.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch12-q4-C">C. Index 0 appends tag 03 as four zero bytes (03 00 04 00000000) while index 1 appends 03 00 04 00000001.</a></p>
+<p><a href="/book/appd#ans-ch12-q4-C" data-book-nav="appd">C. Index 0 appends tag 03 as four zero bytes (03 00 04 00000000) while index 1 appends 03 00 04 00000001.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch12-q4-D">D. Index 0 appends empty minimal-BE tag 03 (03 00 00) while index 1 appends 03 00 01 01, giving distinct digests.</a></p>
+<p><a href="/book/appd#ans-ch12-q4-D" data-book-nav="appd">D. Index 0 appends empty minimal-BE tag 03 (03 00 00) while index 1 appends 03 00 01 01, giving distinct digests.</a></p>
 </li>
 </ul>
 </div>
@@ -1150,11 +1150,11 @@ Both are pinned byte-for-byte against <code>nutroot-v3.json</code> (<code>sat</c
 </div>
 </div>
 <div class="sect2">
-<h3 id="_looking_ahead">Looking Ahead</h3>
+<h3 id="_looking_ahead_5">12.10. Looking Ahead</h3>
 <div class="paragraph">
 <p>Every draft v3 <code>Proof.secret</code> is now a 33-byte compressed <code>secp256k1</code> public key <code>P</code>, and every v3 spend authorizes its <code>input_digest</code> with a BIP-340 Schnorr witness.
 For a plain bearer coin, <code>P = x * G</code> is an ordinary wallet keypair.
-In <a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">[ch13_v3_nutroot_and_blinding]</a>, we hide entire trees of timelocks, multisigs, and hashlocks inside that same 33-byte key <code>P = K + t * G</code> using <strong>Nutroot</strong>, pair it with <strong><code>NUT-28</code> Pay-to-Blinded-Key (P2BK)</strong>, and coordinate multi-party approvals asynchronously via <strong><code>nutspA</code></strong> signing packages.</p>
+In <a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">Nutroot and Key Blinding: Private Spending Trees</a>, we hide entire trees of timelocks, multisigs, and hashlocks inside that same 33-byte key <code>P = K + t * G</code> using <strong>Nutroot</strong>, pair it with <strong><code>NUT-28</code> Pay-to-Blinded-Key (P2BK)</strong>, and coordinate multi-party approvals asynchronously via <strong><code>nutspA</code></strong> signing packages.</p>
 </div>
 </div>
 </div>

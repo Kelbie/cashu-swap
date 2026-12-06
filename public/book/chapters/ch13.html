@@ -1,9 +1,9 @@
 <div class="sect1">
-<h2 id="ch13_v3_nutroot_and_blinding">Nutroot and Key Blinding: Private Spending Trees</h2>
+<h2 id="ch13_v3_nutroot_and_blinding">Chapter 13. Nutroot and Key Blinding: Private Spending Trees</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p>In <a href="/book/ch12#ch12_v3_bls_and_transcripts" data-book-nav="ch12">[ch12_v3_bls_and_transcripts]</a>, every draft v3 <code>Proof.secret</code> became a single 33-byte <code>secp256k1</code> public key <code>P</code>.
-By contrast, <a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">[ch09_spending_conditions]</a> stored spending conditions (<code>NUT-10</code>/<code>11</code>/<code>14</code>) as plaintext JSON right inside <code>Proof.secret</code>.
+<p>In <a href="/book/ch12#ch12_v3_bls_and_transcripts" data-book-nav="ch12">Keysets v3: BLS12-381 Pairings and Whole-Transaction Transcripts</a>, every draft v3 <code>Proof.secret</code> became a single 33-byte <code>secp256k1</code> public key <code>P</code>.
+By contrast, <a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">Spending Conditions: P2PK, Multisig, Timelocks, and HTLCs</a> stored spending conditions (<code>NUT-10</code>/<code>11</code>/<code>14</code>) as plaintext JSON right inside <code>Proof.secret</code>.
 Every time Alice spent a timelocked or multisig coin, the Mint saw the entire policy—every co-signer&#8217;s public key, every refund key, and every locktime—even when the normal payment succeeded without a hitch.
 Worse, locking coins to Carol&#8217;s static public key let the Mint link every spend that exposed that key.</p>
 </div>
@@ -41,12 +41,12 @@ Among implementations, <code>cashu-ts</code> (<code>origin/main</code> <code>49a
 </table>
 </div>
 <div class="sect2">
-<h3 id="_nutroot_hiding_a_tree_inside_one_public_key">Nutroot: Hiding a Tree Inside One Public Key</h3>
+<h3 id="_nutroot_hiding_a_tree_inside_one_public_key">13.1. Nutroot: Hiding a Tree Inside One Public Key</h3>
 <div class="paragraph">
 <p>Imagine Alice pays Carol 8 sats with a safety net: if Carol has not claimed the coin before a refund deadline (say Friday), Alice can reclaim it from Friday onward while the coin remains unspent (Carol&#8217;s normal claim path stays valid too).</p>
 </div>
 <div class="paragraph">
-<p>With Nutroot, Alice seals that fallback rule inside a tamper-proof <strong>Merkle root</strong> and folds that fingerprint mathematically into Carol&#8217;s internal public key <code>K</code> (a 33-byte compressed <code>secp256k1</code> key, distinct from <a href="/book/ch12#ch12_v3_bls_and_transcripts" data-book-nav="ch12">[ch12_v3_bls_and_transcripts]</a>'s Mint G2 key):</p>
+<p>With Nutroot, Alice seals that fallback rule inside a tamper-proof <strong>Merkle root</strong> and folds that fingerprint mathematically into Carol&#8217;s internal public key <code>K</code> (a 33-byte compressed <code>secp256k1</code> key, distinct from <a href="/book/ch12#ch12_v3_bls_and_transcripts" data-book-nav="ch12">Keysets v3: BLS12-381 Pairings and Whole-Transaction Transcripts</a>'s Mint G2 key):</p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -85,7 +85,7 @@ secret = P = K + t * G</code></pre>
 </ul>
 </div>
 <div class="sect3">
-<h4 id="_merkle_trees_a_tournament_bracket_of_rules">Merkle Trees: A Tournament Bracket of Rules</h4>
+<h4 id="_merkle_trees_a_tournament_bracket_of_rules">13.1.1. Merkle Trees: A Tournament Bracket of Rules</h4>
 <div class="paragraph">
 <p>Rather than hashing all fallback rules in one lump (which would force revealing every unused rule), Nutroot arranges <code>1</code> to <code>8</code> leaves in a <strong>Merkle tree</strong> (<a href="#fig_ch13_nutroot_tree">Nutroot 5-leaf Merkle tree fold and Key-Path vs. Script-Path spending</a>).
 Each serialized leaf is hashed with BIP-340 tagged SHA-256 <code>Cashu_NutrootLeaf</code>.
@@ -96,14 +96,14 @@ A single leaf&#8217;s root is its leaf hash, duplicate leaves are kept distinct 
 <div class="content">
 <img src="/book/images/ch13-nutroot-merkle-tree.svg" alt="Nutroot 5-leaf Merkle tree and spend paths" width="100%">
 </div>
-<div class="title">Figure 1. Nutroot 5-leaf Merkle tree fold and Key-Path vs. Script-Path spending</div>
+<div class="title">Figure 25. Nutroot 5-leaf Merkle tree fold and Key-Path vs. Script-Path spending</div>
 </div>
 <div class="paragraph">
 <p>To spend via odd leaf <code>H4</code>, the spender reveals the <strong>serialized leaf</strong> for <code>H4</code>, <code>K</code>, and the single sibling hash <code>B0123</code>—the verifier derives <code>H4</code> and recomputes <code>Branch(B0123, H4)</code>, keeping the other four rules hidden behind <code>B0123</code>.</p>
 </div>
 </div>
 <div class="sect3">
-<h4 id="_nums_locking_the_front_door_script_only_coins">NUMS: Locking the Front Door (Script-Only Coins)</h4>
+<h4 id="_nums_locking_the_front_door_script_only_coins">13.1.2. NUMS: Locking the Front Door (Script-Only Coins)</h4>
 <div class="paragraph">
 <p>When a coin must <strong>always</strong> enforce its script rules (such as a 2-of-3 escrow with no Key-Path bypass), Nutroot disables the Key Path using a <strong>NUMS</strong> ("Nothing Up My Sleeve") point <code>H = lift_x(SHA256(G_uncompressed))</code> derived from the <strong>65-byte uncompressed</strong> <code>secp256k1</code> generator <code>G</code> (<code>H = 0250929b...03ac0</code>, matching BIP-341), so nobody knows the private key of <code>H</code>.
 To avoid reusing raw <code>H</code> across coins, each coin picks a fresh offset scalar <code>u</code> in <code>[1, n-1]</code> (random or derived via <code>NUT-13</code> v3 type <code>0x02</code>) and sets <code>K = H + u * G</code>.</p>
@@ -116,13 +116,13 @@ Before accepting a coin, receivers verify <code>K == H + u * G</code> (for NUMS)
 </div>
 </div>
 <div class="sect2">
-<h3 id="_leaf_encoding_nut_06_signaling_and_witnesses">Leaf Encoding, <code>NUT-06</code> Signaling, and Witnesses</h3>
+<h3 id="_leaf_encoding_nut_06_signaling_and_witnesses">13.2. Leaf Encoding, <code>NUT-06</code> Signaling, and Witnesses</h3>
 <div class="paragraph">
 <p>Every Nutroot leaf is a canonical binary TLV sequence: <code>leaf_version (0x00) || leaf_type (1B) || field TLVs</code> (each field has a 1-byte even tag, 2-byte big-endian length, and value; at most <code>512</code> body bytes including <code>leaf_type</code> and excluding <code>leaf_version</code>).
 Mints advertise supported leaves in <code>NUT-06</code> under <code>"10": { "supported": true, "leaves": ["0001", "0002", "0003", "0004"] }</code> and treat any unknown version, unknown type, or unadvertised leaf type as <strong>unsatisfiable</strong> (disabling only that branch—which permanently burns a NUMS coin whose only path uses an unlisted type).
 Wallets <code>MUST</code> build <strong>any</strong> Nutroot lock strictly from leaf types advertised by the Mint:</p>
 </div>
-<table class="tableblock frame-all grid-all stretch">
+<div class="book-table-wrap"><table class="tableblock frame-all grid-all stretch">
 <colgroup>
 <col style="width: 14.2857%;">
 <col style="width: 14.2857%;">
@@ -163,9 +163,9 @@ Wallets <code>MUST</code> build <strong>any</strong> Nutroot lock strictly from 
 <td class="tableblock halign-left valign-top"><p class="tableblock">Anchors an external receipt/contract hash into the tree; <strong>unspendable</strong> (rejected if revealed).</p></td>
 </tr>
 </tbody>
-</table>
+</table></div>
 <div class="sect3">
-<h4 id="_key_path_vs_script_path_witnesses">Key Path vs. Script Path Witnesses</h4>
+<h4 id="_key_path_vs_script_path_witnesses">13.2.1. Key Path vs. Script Path Witnesses</h4>
 <div class="paragraph">
 <p>A v3 witness is JSON <code>{ "signatures": [...], "leaf"?, "control"?: { "K", "path" }, "preimage"? }</code> (mints may reject serialized witnesses over <code>4,096</code> characters):</p>
 </div>
@@ -215,7 +215,7 @@ Wallets <code>MUST</code> build <strong>any</strong> Nutroot lock strictly from 
 <p><strong>One-time sorted fold:</strong> Nutroot sorts leaf hashes once, keeps duplicates distinct, and caps trees at 8 leaves.</p>
 </li>
 <li>
-<p><strong>Script-Path leaf binding:</strong> Published <code>#443</code> (<code>88616fe7</code>), <code>cashu-ts</code> (<code>origin/main</code>, <code>#1563</code>), and <code>cdk</code> (<code>origin/nutroot-v3</code>) sign <code>Cashu_NutrootScript(input_digest || leaf_hash)</code>, whereas the earlier <code>#443</code> snapshot (<code>cb1190a</code> cited in <a href="/book/ch12#ch12_v3_bls_and_transcripts" data-book-nav="ch12">[ch12_v3_bls_and_transcripts]</a>) and the <code>nutshell</code> v3 feature branch still sign raw <code>input_digest</code>.</p>
+<p><strong>Script-Path leaf binding:</strong> Published <code>#443</code> (<code>88616fe7</code>), <code>cashu-ts</code> (<code>origin/main</code>, <code>#1563</code>), and <code>cdk</code> (<code>origin/nutroot-v3</code>) sign <code>Cashu_NutrootScript(input_digest || leaf_hash)</code>, whereas the earlier <code>#443</code> snapshot (<code>cb1190a</code> cited in <a href="/book/ch12#ch12_v3_bls_and_transcripts" data-book-nav="ch12">Keysets v3: BLS12-381 Pairings and Whole-Transaction Transcripts</a>) and the <code>nutshell</code> v3 feature branch still sign raw <code>input_digest</code>.</p>
 </li>
 </ol>
 </div>
@@ -226,7 +226,7 @@ Wallets <code>MUST</code> build <strong>any</strong> Nutroot lock strictly from 
 </div>
 </div>
 <div class="sect2">
-<h3 id="_pay_to_blinded_key_nut_28_p2bk">Pay-to-Blinded-Key (<code>NUT-28</code> / P2BK)</h3>
+<h3 id="_pay_to_blinded_key_nut_28_p2bk">13.3. Pay-to-Blinded-Key (<code>NUT-28</code> / P2BK)</h3>
 <div class="paragraph">
 <p>If Alice locks ten coins to Carol&#8217;s static public key <code>P_carol</code> with the same tree, every coin gets the <strong>exact same</strong> secret <code>P</code>—breaking both privacy and uniqueness.
 <strong><code>NUT-28</code> (P2BK)</strong> uses <strong>Elliptic Curve Diffie-Hellman (ECDH)</strong> stealth blinding so Alice and Carol compute the same shared x-coordinate <code>Zx = x(e * P_carol) = x(p_carol * E)</code> from an ephemeral public helper <code>E = e * G</code>, giving outputs one-time keys <code>P'</code> (<a href="#fig_ch13_p2bk">NUT-28 Pay-to-Blinded-Key (P2BK) ECDH slot blinding and Nutroot key derivation</a>):</p>
@@ -235,7 +235,7 @@ Wallets <code>MUST</code> build <strong>any</strong> Nutroot lock strictly from 
 <div class="content">
 <img src="/book/images/ch13-p2bk-slot-blinding.svg" alt="NUT-28 P2BK ECDH slot blinding and Nutroot key derivation" width="100%">
 </div>
-<div class="title">Figure 2. NUT-28 Pay-to-Blinded-Key (P2BK) ECDH slot blinding and Nutroot key derivation</div>
+<div class="title">Figure 26. NUT-28 Pay-to-Blinded-Key (P2BK) ECDH slot blinding and Nutroot key derivation</div>
 </div>
 <div class="olist arabic">
 <ol class="arabic">
@@ -248,7 +248,7 @@ Wallets <code>MUST</code> build <strong>any</strong> Nutroot lock strictly from 
 </ol>
 </div>
 <div class="sect3">
-<h4 id="_merged_v2_vs_draft_v3_slot_mapping">Merged v2 vs. Draft v3 Slot Mapping</h4>
+<h4 id="_merged_v2_vs_draft_v3_slot_mapping">13.3.1. Merged v2 vs. Draft v3 Slot Mapping</h4>
 <div class="ulist">
 <ul>
 <li>
@@ -279,7 +279,7 @@ Always <strong>sweep</strong> P2BK coins at the Mint into fresh proofs before se
 </div>
 </div>
 <div class="sect2">
-<h3 id="_multi_party_signing_packages_nutspa">Multi-Party Signing Packages (<code>nutspA</code>)</h3>
+<h3 id="_multi_party_signing_packages_nutspa">13.4. Multi-Party Signing Packages (<code>nutspA</code>)</h3>
 <div class="paragraph">
 <p>For a 2-of-3 escrow across separate devices, draft <code>nuts#464</code> defines <strong><code>nutspA</code></strong>, encoded as literal <code>nutspA</code> followed by <strong>unpadded base64url of UTF-8 JSON</strong> (never CBOR or bech32m, and never sent to the Mint).
 Each package carries <code>version: "nutspA"</code>, <code>transcript</code> hex, and a non-empty <code>spends</code> array whose entries hold a unique zero-based <code>input</code> container index into the transcript, <code>secret</code>, <code>leaf</code>, <code>control</code> (<code>K</code> and <code>path</code>), optional P2BK <code>E</code> and leaf <code>slots</code> (<code>1..=255</code>), and <code>signatures</code> (<a href="#fig_ch13_nutspa">Asynchronous multi-party signing package (nutspA) workflow</a>):</p>
@@ -288,7 +288,7 @@ Each package carries <code>version: "nutspA"</code>, <code>transcript</code> hex
 <div class="content">
 <img src="/book/images/ch13-nutspa-coordinator-flow.svg" alt="Asynchronous multi-party nutspA signing package workflow" width="100%">
 </div>
-<div class="title">Figure 3. Asynchronous multi-party signing package (nutspA) workflow</div>
+<div class="title">Figure 27. Asynchronous multi-party signing package (nutspA) workflow</div>
 </div>
 <div class="olist arabic">
 <ol class="arabic">
@@ -305,9 +305,9 @@ Each package carries <code>version: "nutspA"</code>, <code>transcript</code> hex
 </div>
 </div>
 <div class="sect2">
-<h3 id="_contributor_map_nutroot_nut_28_p2bk_and_nutspa">Contributor Map: Nutroot, <code>NUT-28</code> P2BK, and <code>nutspA</code></h3>
+<h3 id="_contributor_map_nutroot_nut_28_p2bk_and_nutspa">13.5. Contributor Map: Nutroot, <code>NUT-28</code> P2BK, and <code>nutspA</code></h3>
 <table id="tbl_ch13_contributor_map" class="tableblock frame-all grid-all stretch">
-<caption class="title">Table 1. Where to find NUT-28 P2BK, Nutroot, and nutspA across Cashu repositories</caption>
+<caption class="title">Table 9. Where to find NUT-28 P2BK, Nutroot, and nutspA across Cashu repositories</caption>
 <colgroup>
 <col style="width: 28.5714%;">
 <col style="width: 71.4286%;">
@@ -340,7 +340,7 @@ Each package carries <code>version: "nutspA"</code>, <code>transcript</code> hex
 </table>
 </div>
 <div class="sect2">
-<h3 id="_minimal_proof_of_concept_nutroot_p2bk_and_nutspa">Minimal Proof of Concept: Nutroot, P2BK, and <code>nutspA</code></h3>
+<h3 id="_minimal_proof_of_concept_nutroot_p2bk_and_nutspa">13.6. Minimal Proof of Concept: Nutroot, P2BK, and <code>nutspA</code></h3>
 <div class="paragraph">
 <p>Both PoCs are standalone library modules using <strong>real <code>secp256k1</code> and SHA-256 only</strong> (zero toy curves; zero external dependencies in browser-native TypeScript, reusing <code>./curve.js</code>, <code>./cbor.js</code>, and <code>./v3_transcript.js</code>), pinned against the regenerated post-<code>#1563</code> vectors in <code>nutroot-v3.json</code> on <code>cashu-ts</code> <code>origin/main</code> (<code>49a0acdd</code>):</p>
 </div>
@@ -355,7 +355,7 @@ Each package carries <code>version: "nutspA"</code>, <code>transcript</code> hex
 </ul>
 </div>
 <div class="sect3">
-<h4 id="_rust_mint_nutroot_trees_nums_p2bk_leaf_bound_verification">Rust Mint: Nutroot Trees, NUMS, P2BK &amp; Leaf-Bound Verification</h4>
+<h4 id="_rust_mint_nutroot_trees_nums_p2bk_leaf_bound_verification">13.6.1. Rust Mint: Nutroot Trees, NUMS, P2BK &amp; Leaf-Bound Verification</h4>
 <div class="listingblock">
 <div class="title">rust-mint-poc/src/nutroot.rs</div>
 <div class="content">
@@ -645,7 +645,7 @@ Each package carries <code>version: "nutspA"</code>, <code>transcript</code> hex
 </div>
 </div>
 <div class="sect3">
-<h4 id="_typescript_wallet_zero_dep_browser_native_nutroot_ts">TypeScript Wallet: Zero-Dep Browser-Native <code>nutroot.ts</code></h4>
+<h4 id="_typescript_wallet_zero_dep_browser_native_nutroot_ts">13.6.2. TypeScript Wallet: Zero-Dep Browser-Native <code>nutroot.ts</code></h4>
 <div class="listingblock">
 <div class="title">ts-wallet-poc/src/nutroot.ts</div>
 <div class="content">
@@ -968,7 +968,7 @@ Each package carries <code>version: "nutspA"</code>, <code>transcript</code> hex
 </div>
 </div>
 <div class="sect2">
-<h3 id="_exercises">Exercises</h3>
+<h3 id="_exercises_6">13.7. Exercises</h3>
 <div class="olist arabic">
 <ol class="arabic">
 <li>
@@ -987,7 +987,7 @@ Each package carries <code>version: "nutspA"</code>, <code>transcript</code> hex
 </div>
 </div>
 <div class="sect2">
-<h3 id="_review_questions">Review Questions</h3>
+<h3 id="_review_questions_13">13.8. Review Questions</h3>
 <div class="paragraph">
 <p>Check your intuition before moving on (answers appear in <a href="/book/appd#appd_answer_key" data-book-nav="appd">Appendix D</a>).</p>
 </div>
@@ -1002,13 +1002,13 @@ Each package carries <code>version: "nutspA"</code>, <code>transcript</code> hex
 <p><a href="/book/appd#ans-ch13-q1-A" data-book-nav="appd">A. Nutroot hashes all 33 bytes of K (parity included); an opposite-parity twin still verifies x-only BIP-340 yet fails the 33-byte commitment.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch13-q1-B">B. Nutroot hashes a 32-byte x-only K like BIP-341, while Mint databases store only the 32-byte x-coordinate without the parity prefix byte.</a></p>
+<p><a href="/book/appd#ans-ch13-q1-B" data-book-nav="appd">B. Nutroot hashes a 32-byte x-only K like BIP-341, while Mint databases store only the 32-byte x-coordinate without the parity prefix byte.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch13-q1-C">C. Nutroot hashes K together with the Mint&#8217;s G2 public key, so an opposite-parity secret fails BLS12-381 pairing verification at spend time.</a></p>
+<p><a href="/book/appd#ans-ch13-q1-C" data-book-nav="appd">C. Nutroot hashes K together with the Mint&#8217;s G2 public key, so an opposite-parity secret fails BLS12-381 pairing verification at spend time.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch13-q1-D">D. Nutroot hashes K without a domain tag, so checking all 33 bytes prevents the Mint from confusing a Nutroot coin with a NUT-14 HTLC.</a></p>
+<p><a href="/book/appd#ans-ch13-q1-D" data-book-nav="appd">D. Nutroot hashes K without a domain tag, so checking all 33 bytes prevents the Mint from confusing a Nutroot coin with a NUT-14 HTLC.</a></p>
 </li>
 </ul>
 </div>
@@ -1025,13 +1025,13 @@ Each package carries <code>version: "nutspA"</code>, <code>transcript</code> hex
 <p><a href="/book/appd#ans-ch13-q2-A" data-book-nav="appd">A. Adding u gives the sender an emergency Key-Path backdoor so they can reclaim an escrow coin if co-signers go offline.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch13-q2-B">B. Adding fresh u avoids reusing raw H across script-only coins while keeping K&#8217;s discrete log computationally unknowable.</a></p>
+<p><a href="/book/appd#ans-ch13-q2-B" data-book-nav="appd">B. Adding fresh u avoids reusing raw H across script-only coins while keeping K&#8217;s discrete log computationally unknowable.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch13-q2-C">C. Adding u guarantees K has an even y-coordinate, because Nutroot rejects any internal key K starting with prefix byte 03.</a></p>
+<p><a href="/book/appd#ans-ch13-q2-C" data-book-nav="appd">C. Adding u guarantees K has an even y-coordinate, because Nutroot rejects any internal key K starting with prefix byte 03.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch13-q2-D">D. Adding u binds the Merkle root directly into K so script-only coins do not need a separate Cashu_NutrootTweak step.</a></p>
+<p><a href="/book/appd#ans-ch13-q2-D" data-book-nav="appd">D. Adding u binds the Merkle root directly into K so script-only coins do not need a separate Cashu_NutrootTweak step.</a></p>
 </li>
 </ul>
 </div>
@@ -1048,13 +1048,13 @@ Each package carries <code>version: "nutspA"</code>, <code>transcript</code> hex
 <p><a href="/book/appd#ans-ch13-q3-A" data-book-nav="appd">A. Forwarding the blinded key leaks the sender&#8217;s ephemeral secret e to the Mint, letting the Mint link all outputs from that swap.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch13-q3-B">B. Forwarding the blinded key breaks NUT-28&#8217;s slot-0 parity recovery, so the next receiver cannot reconstruct the 33-byte secret P.</a></p>
+<p><a href="/book/appd#ans-ch13-q3-B" data-book-nav="appd">B. Forwarding the blinded key breaks NUT-28&#8217;s slot-0 parity recovery, so the next receiver cannot reconstruct the 33-byte secret P.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch13-q3-C">C. The sender knows blinding offset r from ephemeral e, so anyone holding both the blinded key and r can subtract r to steal static key p.</a></p>
+<p><a href="/book/appd#ans-ch13-q3-C" data-book-nav="appd">C. The sender knows blinding offset r from ephemeral e, so anyone holding both the blinded key and r can subtract r to steal static key p.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch13-q3-D">D. Forwarding the blinded key omits the Nutroot tweak t, so the next receiver can spend only via Script Path and never via Key Path.</a></p>
+<p><a href="/book/appd#ans-ch13-q3-D" data-book-nav="appd">D. Forwarding the blinded key omits the Nutroot tweak t, so the next receiver can spend only via Script Path and never via Key Path.</a></p>
 </li>
 </ul>
 </div>
@@ -1071,13 +1071,13 @@ Each package carries <code>version: "nutspA"</code>, <code>transcript</code> hex
 <p><a href="/book/appd#ans-ch13-q4-A" data-book-nav="appd">A. Hashing the leaf hash stops a signature approved for one leaf from being replayed onto a leaf with a different hash.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch13-q4-B">B. Hashing the leaf hash compresses multiple co-signer BIP-340 signatures into a single 64-byte aggregate witness.</a></p>
+<p><a href="/book/appd#ans-ch13-q4-B" data-book-nav="appd">B. Hashing the leaf hash compresses multiple co-signer BIP-340 signatures into a single 64-byte aggregate witness.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch13-q4-C">C. Hashing the leaf hash replaces the transaction digest so offline co-signers do not need to inspect transaction outputs.</a></p>
+<p><a href="/book/appd#ans-ch13-q4-C" data-book-nav="appd">C. Hashing the leaf hash replaces the transaction digest so offline co-signers do not need to inspect transaction outputs.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch13-q4-D">D. Hashing the leaf hash hides the executed leaf&#8217;s spending rules from the Mint during Script-Path verification.</a></p>
+<p><a href="/book/appd#ans-ch13-q4-D" data-book-nav="appd">D. Hashing the leaf hash hides the executed leaf&#8217;s spending rules from the Mint during Script-Path verification.</a></p>
 </li>
 </ul>
 </div>
@@ -1085,10 +1085,10 @@ Each package carries <code>version: "nutspA"</code>, <code>transcript</code> hex
 </div>
 </div>
 <div class="sect2">
-<h3 id="_looking_ahead">Looking Ahead</h3>
+<h3 id="_looking_ahead_6">13.9. Looking Ahead</h3>
 <div class="paragraph">
 <p>Every "MUST reject" rule we built across this book—subgroup checks, duplicate inputs, <code>dleq</code> stripping, <code>Cashu_NutrootScript</code> leaf binding, and P2BK sweep rules—is a concrete attack surface.
-In <a href="/book/ch14#ch14_security_and_applications" data-book-nav="ch14">[ch14_security_and_applications]</a>, we put the entire Cashu stack under an adversarial microscope—examining custodial risk, proof-of-liabilities trade-offs, and an end-to-end adversarial test suite against our Rust Mint and TypeScript Wallet PoCs—and then explore real-world deployments, including HTTP <code>402</code> (<code>NUT-24</code> <code>X-Cashu</code>).</p>
+In <a href="/book/ch14#ch14_security_and_applications" data-book-nav="ch14">Security, Threat Models, and Real-World Applications</a>, we put the entire Cashu stack under an adversarial microscope—examining custodial risk, proof-of-liabilities trade-offs, and an end-to-end adversarial test suite against our Rust Mint and TypeScript Wallet PoCs—and then explore real-world deployments, including HTTP <code>402</code> (<code>NUT-24</code> <code>X-Cashu</code>).</p>
 </div>
 </div>
 </div>

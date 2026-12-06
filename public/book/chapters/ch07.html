@@ -1,15 +1,15 @@
 <div class="sect1">
-<h2 id="ch07_minting_and_melting">Minting and Melting: Lightning and Quotes</h2>
+<h2 id="ch07_minting_and_melting">Chapter 7. Minting and Melting: Lightning and Quotes</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p><a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">[ch06_tokens_and_swaps]</a> built a swap engine and compact <code>cashuB</code> tokens, leaving one missing piece: moving value into and out of the Mint.
+<p><a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">Proofs, Tokens, Swaps, and Double-Spend Prevention</a> built a swap engine and compact <code>cashuB</code> tokens, leaving one missing piece: moving value into and out of the Mint.
 To connect a Mint to real Bitcoin liquidity, users rely on <strong>minting</strong> (<code>NUT-04</code>, turning incoming Lightning payments into blind-signed proofs) and <strong>melting</strong> (<code>NUT-05</code>, burning proofs so the Mint pays an outgoing Lightning invoice).</p>
 </div>
 <div class="paragraph">
 <p>In this chapter we cover <strong>BOLT11</strong> (<code>NUT-23</code>, Lightning&#8217;s standard single-use invoice format) and <strong>BOLT12</strong> (<code>NUT-25</code>, Lightning&#8217;s newer reusable payment offer format), quote-locking signatures (<code>NUT-20</code>), overpaid fee return via blank outputs (<code>NUT-08</code>), and asynchronous melts—then implement all six BOLT11 endpoints against a fake Lightning backend in our Rust Mint and TypeScript Wallet.</p>
 </div>
 <div class="sect2">
-<h3 id="_minting_ecash_quotes_and_accounting_nut_04_nut_23_nut_25">Minting Ecash: Quotes and Accounting (<code>NUT-04</code>, <code>NUT-23</code>, <code>NUT-25</code>)</h3>
+<h3 id="_minting_ecash_quotes_and_accounting_nut_04_nut_23_nut_25">7.1. Minting Ecash: Quotes and Accounting (<code>NUT-04</code>, <code>NUT-23</code>, <code>NUT-25</code>)</h3>
 <div class="paragraph">
 <p>Minting happens in two phases separated by an external payment (<a href="#fig_mint_quote_flow">Two-phase minting flow with NUT-20 quote locking</a>):</p>
 </div>
@@ -27,14 +27,14 @@ To connect a Mint to real Bitcoin liquidity, users rely on <strong>minting</stro
 <div class="content">
 <img src="/book/images/ch07-mint-quote-flow.svg" alt="Two-phase minting flow with NUT-20 quote locking" width="100%">
 </div>
-<div class="title">Figure 1. Two-phase minting flow with NUT-20 quote locking</div>
+<div class="title">Figure 7. Two-phase minting flow with NUT-20 quote locking</div>
 </div>
 <div class="sect3">
-<h4 id="_modern_quote_accounting_vs_deprecated_state">Modern Quote Accounting vs. Deprecated <code>state</code></h4>
+<h4 id="_modern_quote_accounting_vs_deprecated_state">7.1.1. Modern Quote Accounting vs. Deprecated <code>state</code></h4>
 <div class="paragraph">
 <p>Early Cashu tracked mint quotes with a three-value <code>state</code> enum: <code>UNPAID</code> &#8594; <code>PAID</code> &#8594; <code>ISSUED</code>.
 That model breaks down on reusable BOLT12 offers (<code>NUT-25</code>), where a single quote can be paid many times and minted in chunks.
-Current <code>NUT-23</code> therefore deprecates <code>state</code> (and <code>NUT-04</code> and <code>NUT-25</code> omit it completely) in favor of three integer accounting fields<sup class="footnote">[<a id="_footnoteref_1" class="footnote" href="#_footnotedef_1" title="View footnote.">1</a>]</sup>:</p>
+Current <code>NUT-23</code> therefore deprecates <code>state</code> (and <code>NUT-04</code> and <code>NUT-25</code> omit it completely) in favor of three integer accounting fields<sup class="footnote">[<a id="_footnoteref_43" class="footnote" href="#_footnotedef_43" title="View footnote.">43</a>]</sup>:</p>
 </div>
 <div class="ulist">
 <ul>
@@ -51,7 +51,7 @@ Current <code>NUT-23</code> therefore deprecates <code>state</code> (and <code>N
 </div>
 </div>
 <div class="sect3">
-<h4 id="_how_bolt12_minting_nut_25_differs_from_bolt11">How BOLT12 Minting (<code>NUT-25</code>) Differs from BOLT11</h4>
+<h4 id="_how_bolt12_minting_nut_25_differs_from_bolt11">7.1.2. How BOLT12 Minting (<code>NUT-25</code>) Differs from BOLT11</h4>
 <div class="paragraph">
 <p>Whereas a BOLT11 invoice is single-use and requires a fixed <code>amount</code> when creating a mint quote, a BOLT12 offer (<code>POST /v1/mint/quote/bolt12</code>) is reusable:</p>
 </div>
@@ -78,7 +78,7 @@ Current <code>NUT-23</code> therefore deprecates <code>state</code> (and <code>N
 <div class="title"><code>expiry</code> Is a Payment Deadline, Not an Issuance Deadline</div>
 <div class="paragraph">
 <p>The <code>expiry</code> timestamp on a mint quote tells the user when the underlying Lightning invoice expires.
-Once the Mint has received payment (<code>amount_paid &gt; amount_issued</code>), it <strong>must not</strong> refuse to mint the paid balance just because <code>expiry</code> has passed<sup class="footnote">[<a id="_footnoteref_2" class="footnote" href="#_footnotedef_2" title="View footnote.">2</a>]</sup>.</p>
+Once the Mint has received payment (<code>amount_paid &gt; amount_issued</code>), it <strong>must not</strong> refuse to mint the paid balance just because <code>expiry</code> has passed<sup class="footnote">[<a id="_footnoteref_44" class="footnote" href="#_footnotedef_44" title="View footnote.">44</a>]</sup>.</p>
 </div>
 </td>
 </tr>
@@ -87,18 +87,18 @@ Once the Mint has received payment (<code>amount_paid &gt; amount_issued</code>)
 </div>
 </div>
 <div class="sect2">
-<h3 id="_stopping_quote_theft_nut_20">Stopping Quote Theft (<code>NUT-20</code>)</h3>
+<h3 id="_stopping_quote_theft_nut_20">7.2. Stopping Quote Theft (<code>NUT-20</code>)</h3>
 <div class="paragraph">
 <p>An unlocked mint quote has a subtle bearer risk: anyone who learns the <code>quote</code> ID (for example, through a shared payment link, a proxy log, or a compromised notification server) can call <code>POST /v1/mint/{method}</code> and steal the ecash before Alice does.
 That is why <code>NUT-04</code> requires <code>quote</code> IDs to be computationally infeasible to guess and never derivable from the Lightning invoice.</p>
 </div>
 <div class="paragraph">
-<p><strong><code>NUT-20</code></strong> closes that gap cryptographically<sup class="footnote">[<a id="_footnoteref_3" class="footnote" href="#_footnotedef_3" title="View footnote.">3</a>]</sup>:</p>
+<p><strong><code>NUT-20</code></strong> closes that gap cryptographically<sup class="footnote">[<a id="_footnoteref_45" class="footnote" href="#_footnotedef_45" title="View footnote.">45</a>]</sup>:</p>
 </div>
 <div class="olist arabic">
 <ol class="arabic">
 <li>
-<p>When creating the quote, Alice supplies a fresh 33-byte compressed <code>secp256k1</code> <code>pubkey</code> (one key per quote so the Mint cannot link her quotes; <code>NUT-20</code> specifies deriving keys deterministically from a single wallet backup seed on BIP-32 path <code>m/129373'/20'/0'/0'/{counter}</code>, a separate key branch from the <code>NUT-13</code> <code>129372'</code> coin derivation in <a href="/book/ch08#ch08_wallets_and_recovery" data-book-nav="ch08">[ch08_wallets_and_recovery]</a>). Wallet libraries such as <code>cashu-ts</code> require a <code>pubkey</code> in their typed BOLT11 helper as well.</p>
+<p>When creating the quote, Alice supplies a fresh 33-byte compressed <code>secp256k1</code> <code>pubkey</code> (one key per quote so the Mint cannot link her quotes; <code>NUT-20</code> specifies deriving keys deterministically from a single wallet backup seed on BIP-32 path <code>m/129373'/20'/0'/0'/{counter}</code>, a separate key branch from the <code>NUT-13</code> <code>129372'</code> coin derivation in <a href="/book/ch08#ch08_wallets_and_recovery" data-book-nav="ch08">Deterministic Wallets, Counters, and Recovery</a>). Wallet libraries such as <code>cashu-ts</code> require a <code>pubkey</code> in their typed BOLT11 helper as well.</p>
 </li>
 <li>
 <p>When calling <code>POST /v1/mint/{method}</code>, Alice signs a message that binds the <code>quote</code> ID together with every requested output&#8217;s <code>(amount, B_)</code> so no attacker can swap in their own blinded points.
@@ -148,7 +148,7 @@ During the transition, <code>cdk</code> accepts both formats and <code>cashu-ts<
 </div>
 </div>
 <div class="sect2">
-<h3 id="_melting_ecash_and_async_payments_nut_05_nut_23_nut_25">Melting Ecash and Async Payments (<code>NUT-05</code>, <code>NUT-23</code>, <code>NUT-25</code>)</h3>
+<h3 id="_melting_ecash_and_async_payments_nut_05_nut_23_nut_25">7.3. Melting Ecash and Async Payments (<code>NUT-05</code>, <code>NUT-23</code>, <code>NUT-25</code>)</h3>
 <div class="paragraph">
 <p>Melting reverses the bridge: Alice hands proofs to the Mint so the Mint pays an external Lightning invoice (or BOLT12 offer) on her behalf (<a href="#fig_melt_quote_flow">Melting flow with NUT-08 blank outputs for change return</a>).</p>
 </div>
@@ -165,7 +165,7 @@ During the transition, <code>cdk</code> accepts both formats and <code>cashu-ts<
 </div>
 </div>
 <div class="paragraph">
-<p>Here <code>input_fee</code> is the <code>NUT-02</code> keyset fee on Alice&#8217;s proofs (<a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">[ch05_keysets_and_mints]</a>), and <code>fee_reserve</code> is the Mint&#8217;s upper-bound buffer for Lightning routing fees (typically <code>max(min_reserve, ceil(pct * amount))</code>, where <code>ceil</code> rounds up).</p>
+<p>Here <code>input_fee</code> is the <code>NUT-02</code> keyset fee on Alice&#8217;s proofs (<a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">Keysets, Denominations, Fees, and Mint Info</a>), and <code>fee_reserve</code> is the Mint&#8217;s upper-bound buffer for Lightning routing fees (typically <code>max(min_reserve, ceil(pct * amount))</code>, where <code>ceil</code> rounds up).</p>
 </div>
 </li>
 <li>
@@ -177,19 +177,19 @@ During the transition, <code>cdk</code> accepts both formats and <code>cashu-ts<
 <div class="content">
 <img src="/book/images/ch07-melt-quote-flow.svg" alt="Melting flow with NUT-08 blank outputs for change return" width="100%">
 </div>
-<div class="title">Figure 2. Melting flow with NUT-08 blank outputs for change return</div>
+<div class="title">Figure 8. Melting flow with NUT-08 blank outputs for change return</div>
 </div>
 <div class="paragraph">
-<p><a href="#fig_melt_quote_states">Melt quote state machine (NUT-05 / NUT-23)</a> shows the melt quote lifecycle: a confirmed failed payment releases the reserved inputs and returns the quote to <code>UNPAID</code>, whereas a timeout or unknown backend outcome must keep both quote and inputs <code>PENDING</code> until reconciliation establishes whether the payment succeeded (<a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">[ch06_tokens_and_swaps]</a>).</p>
+<p><a href="#fig_melt_quote_states">Melt quote state machine (NUT-05 / NUT-23)</a> shows the melt quote lifecycle: a confirmed failed payment releases the reserved inputs and returns the quote to <code>UNPAID</code>, whereas a timeout or unknown backend outcome must keep both quote and inputs <code>PENDING</code> until reconciliation establishes whether the payment succeeded (<a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">Proofs, Tokens, Swaps, and Double-Spend Prevention</a>).</p>
 </div>
 <div id="fig_melt_quote_states" class="imageblock">
 <div class="content">
 <img src="/book/images/ch07-melt-quote-states.svg" alt="Melt quote state machine" width="100%">
 </div>
-<div class="title">Figure 3. Melt quote state machine (NUT-05 / NUT-23)</div>
+<div class="title">Figure 9. Melt quote state machine (NUT-05 / NUT-23)</div>
 </div>
 <div class="sect3">
-<h4 id="_synchronous_vs_asynchronous_melts_prefer_async">Synchronous vs. Asynchronous Melts (<code>prefer_async</code>)</h4>
+<h4 id="_synchronous_vs_asynchronous_melts_prefer_async">7.3.1. Synchronous vs. Asynchronous Melts (<code>prefer_async</code>)</h4>
 <div class="paragraph">
 <p>Lightning payments can settle in milliseconds—or stay pending for minutes, hours, or even days if a routed Lightning payment hop (an <strong>HTLC</strong>, or Hash Time-Locked Contract) stalls until its timelock expires.
 By default, <code>POST /v1/melt/{method}</code> is <strong>synchronous</strong>: the HTTP connection stays open until the payment settles and, on success, returns <code>state: "PAID"</code> with <code>payment_preimage</code> and any <code>NUT-08</code> <code>change</code>.</p>
@@ -197,8 +197,8 @@ By default, <code>POST /v1/melt/{method}</code> is <strong>synchronous</strong>:
 <div class="paragraph">
 <p>To avoid HTTP timeouts on mobile and web wallets, <code>NUT-05</code> also supports <strong>asynchronous melts</strong>.
 An early specification used an HTTP <code>Prefer: respond-async</code> header, but browsers block non-standard headers on cross-site requests unless the server explicitly allowlists them (CORS preflight), causing opaque failures against older Mints.
-<code>NUT-05</code> replaced the header with a JSON body field <code>prefer_async: true</code>, which non-supporting Mints safely ignore<sup class="footnote">[<a id="_footnoteref_4" class="footnote" href="#_footnotedef_4" title="View footnote.">4</a>]</sup>.
-When a Mint honors <code>prefer_async: true</code>, it <strong>must commit <code>PENDING</code> for both the melt quote and the input proofs (<a href="/book/ch06#fig_proof_state_machine" data-book-nav="ch06">[fig_proof_state_machine]</a>) before returning HTTP <code>200</code></strong>, or a polling wallet could read a stale <code>UNPAID</code> state and wrongly release proofs that the Mint later spends<sup class="footnote">[<a id="_footnoteref_5" class="footnote" href="#_footnotedef_5" title="View footnote.">5</a>]</sup>.</p>
+<code>NUT-05</code> replaced the header with a JSON body field <code>prefer_async: true</code>, which non-supporting Mints safely ignore<sup class="footnote">[<a id="_footnoteref_46" class="footnote" href="#_footnotedef_46" title="View footnote.">46</a>]</sup>.
+When a Mint honors <code>prefer_async: true</code>, it <strong>must commit <code>PENDING</code> for both the melt quote and the input proofs (<a href="/book/ch06#fig_proof_state_machine" data-book-nav="ch06">NUT-07 proof state transitions tracked per Y-point on the Mint</a>) before returning HTTP <code>200</code></strong>, or a polling wallet could read a stale <code>UNPAID</code> state and wrongly release proofs that the Mint later spends<sup class="footnote">[<a id="_footnoteref_47" class="footnote" href="#_footnotedef_47" title="View footnote.">47</a>]</sup>.</p>
 </div>
 <div class="admonitionblock note">
 <table>
@@ -218,7 +218,7 @@ When a Mint honors <code>prefer_async: true</code>, it <strong>must commit <code
 </div>
 </div>
 <div class="sect2">
-<h3 id="_overpaid_fee_return_via_blank_outputs_nut_08">Overpaid Fee Return via Blank Outputs (<code>NUT-08</code>)</h3>
+<h3 id="_overpaid_fee_return_via_blank_outputs_nut_08">7.4. Overpaid Fee Return via Blank Outputs (<code>NUT-08</code>)</h3>
 <div class="paragraph">
 <p>Because Lightning routing fees are unknown before payment, <code>fee_reserve</code> is deliberately conservative.
 Without a refund mechanism, Alice would lose the unused reserve on every melt—plus any excess if her proofs exceeded <code>amount + fee_reserve + input_fee</code>.
@@ -226,7 +226,7 @@ Why must Alice attach blank outputs <strong>upfront</strong> instead of asking f
 Sending blank outputs with the melt request lets the Mint blind-sign the exact leftover change in the same response, settle change even if Alice goes offline during an async melt, and avoid an extra round-trip without ever learning Alice&#8217;s secrets.</p>
 </div>
 <div class="paragraph">
-<p><strong><code>NUT-08</code></strong> implements this in three steps<sup class="footnote">[<a id="_footnoteref_6" class="footnote" href="#_footnotedef_6" title="View footnote.">6</a>]</sup>:</p>
+<p><strong><code>NUT-08</code></strong> implements this in three steps<sup class="footnote">[<a id="_footnoteref_48" class="footnote" href="#_footnotedef_48" title="View footnote.">48</a>]</sup>:</p>
 </div>
 <div class="olist arabic">
 <ol class="arabic">
@@ -253,7 +253,7 @@ The Lightning payment settles for an actual routing fee of <code>3</code> sats (
 <div class="paragraph">
 <p>How many blank outputs are sufficient?
 Each blank output carries one set bit (one power-of-two coin) in the actual change amount, so <code>n</code> blanks cover every amount below <code>2^n</code> (plus <code>2^n</code> itself, since a power of two needs only one coin).
-Rounding up (<code>ceil</code>) the base-2 logarithm (<code>log2</code>, how many doublings it takes to reach <code>fee_reserve</code>) gives a <strong>sufficient</strong> slot count for any change up to the reserve<sup class="footnote">[<a id="_footnoteref_7" class="footnote" href="#_footnotedef_7" title="View footnote.">7</a>]</sup>.
+Rounding up (<code>ceil</code>) the base-2 logarithm (<code>log2</code>, how many doublings it takes to reach <code>fee_reserve</code>) gives a <strong>sufficient</strong> slot count for any change up to the reserve<sup class="footnote">[<a id="_footnoteref_49" class="footnote" href="#_footnotedef_49" title="View footnote.">49</a>]</sup>.
 For <code>fee_reserve = 1</code>, <code>ceil(log2(1)) = 0</code> would leave zero blanks, so <code>NUT-08</code> specifies:</p>
 </div>
 <div class="listingblock">
@@ -281,10 +281,10 @@ If Alice&#8217;s inputs overfund the melt beyond <code>amount + fee_reserve + in
 <p><strong>Omitting blank outputs forfeits change:</strong> If Alice sends <code>outputs: null</code> on an overpaid melt, Mints such as <code>cdk</code> finalize the melt as <code>PAID</code> and keep the leftover sats.</p>
 </li>
 <li>
-<p><strong>Keyset rotation mid-melt:</strong> Under <code>NUT-08</code>, once a Mint accepts blank outputs on an active keyset, it <strong>must</strong> still sign change with that keyset even if the operator deactivates it before the Lightning payment settles, and the wallet must unblind using each signature&#8217;s <code>id</code> without rejecting inactive keysets<sup class="footnote">[<a id="_footnoteref_8" class="footnote" href="#_footnotedef_8" title="View footnote.">8</a>]</sup>.</p>
+<p><strong>Keyset rotation mid-melt:</strong> Under <code>NUT-08</code>, once a Mint accepts blank outputs on an active keyset, it <strong>must</strong> still sign change with that keyset even if the operator deactivates it before the Lightning payment settles, and the wallet must unblind using each signature&#8217;s <code>id</code> without rejecting inactive keysets<sup class="footnote">[<a id="_footnoteref_50" class="footnote" href="#_footnotedef_50" title="View footnote.">50</a>]</sup>.</p>
 </li>
 <li>
-<p><strong>Zero-amount signatures:</strong> Mints must omit unused blanks; zero-value change signatures caused <code>MeltChangeError</code> crashes on already-paid melts in real wallets<sup class="footnote">[<a id="_footnoteref_9" class="footnote" href="#_footnotedef_9" title="View footnote.">9</a>]</sup>, so our TypeScript PoC defensively skips any <code>amount &lt;= 0</code> signature.</p>
+<p><strong>Zero-amount signatures:</strong> Mints must omit unused blanks; zero-value change signatures caused <code>MeltChangeError</code> crashes on already-paid melts in real wallets<sup class="footnote">[<a id="_footnoteref_51" class="footnote" href="#_footnotedef_51" title="View footnote.">51</a>]</sup>, so our TypeScript PoC defensively skips any <code>amount &lt;= 0</code> signature.</p>
 </li>
 </ul>
 </div>
@@ -294,7 +294,7 @@ If Alice&#8217;s inputs overfund the melt beyond <code>amount + fee_reserve + in
 </div>
 </div>
 <div class="sect2">
-<h3 id="_quote_error_code_reference_production_interoperability">Quote Error Code Reference &amp; Production Interoperability</h3>
+<h3 id="_quote_error_code_reference_production_interoperability">7.5. Quote Error Code Reference &amp; Production Interoperability</h3>
 <div class="paragraph">
 <p>The table below lists the protocol meanings from <code>error_codes.md</code> for quote-related error codes across <code>NUT-04</code>, <code>NUT-05</code>, and <code>NUT-20</code>:</p>
 </div>
@@ -335,7 +335,7 @@ If Alice&#8217;s inputs overfund the melt beyond <code>amount + fee_reserve + in
 </table>
 </div>
 <div class="sect2">
-<h3 id="_contributor_map_minting_melting_in_production_codebases">Contributor Map: Minting &amp; Melting in Production Codebases</h3>
+<h3 id="_contributor_map_minting_melting_in_production_codebases">7.6. Contributor Map: Minting &amp; Melting in Production Codebases</h3>
 <table id="tbl_ch07_contributor_map" class="tableblock frame-all grid-all stretch">
 <caption class="title">Table 2. Where to find minting, melting, NUT-08, and NUT-20 across production Cashu repositories</caption>
 <colgroup>
@@ -381,7 +381,7 @@ If Alice&#8217;s inputs overfund the melt beyond <code>amount + fee_reserve + in
 </table>
 </div>
 <div class="sect2">
-<h3 id="_minimal_proof_of_concept_bolt11_mintmelt_nut_08_and_nut_20">Minimal Proof-of-Concept: BOLT11 Mint/Melt, <code>NUT-08</code>, and <code>NUT-20</code></h3>
+<h3 id="_minimal_proof_of_concept_bolt11_mintmelt_nut_08_and_nut_20">7.7. Minimal Proof-of-Concept: BOLT11 Mint/Melt, <code>NUT-08</code>, and <code>NUT-20</code></h3>
 <div class="paragraph">
 <p>We now add all six BOLT11 endpoints (quote create, quote check, and execute—three for minting, three for melting) to our Rust Mint and matching helpers—including a zero-dependency BIP-340 <code>NUT-20</code> signer—to our TypeScript Wallet.
 Our Mint&#8217;s <code>GET /v1/info</code> now advertises <code>NUT-04</code> (with <code>options.description: false</code> since the fake backend ignores descriptions) and <code>NUT-05</code> enabled for <code>bolt11</code>/<code>sat</code>, plus <code>"8": {"supported": true}</code> and <code>"20": {"supported": true}</code>.</p>
@@ -415,7 +415,7 @@ Our Mint&#8217;s <code>GET /v1/info</code> now advertises <code>NUT-04</code> (w
 </table>
 </div>
 <div class="sect3">
-<h4 id="_rust_mint_quote_storage_rust_mint_pocsrcstore_rs">Rust Mint: Quote Storage (<code>rust-mint-poc/src/store.rs</code>)</h4>
+<h4 id="_rust_mint_quote_storage_rust_mint_pocsrcstore_rs">7.7.1. Rust Mint: Quote Storage (<code>rust-mint-poc/src/store.rs</code>)</h4>
 <div class="paragraph">
 <p>We extend <code>MintStore</code> with SQLite tables for <code>mint_quotes</code> and <code>melt_quotes</code>, atomic reservation/finalization for melts, output-claim checks for minting, and monotonic <code>updated_at</code> advancement:</p>
 </div>
@@ -731,7 +731,7 @@ Our Mint&#8217;s <code>GET /v1/info</code> now advertises <code>NUT-04</code> (w
 </div>
 </div>
 <div class="sect3">
-<h4 id="_rust_mint_bolt11_quotes_nut_08_and_nut_20_rust_mint_pocsrcquotes_rs">Rust Mint: BOLT11 Quotes, <code>NUT-08</code>, and <code>NUT-20</code> (<code>rust-mint-poc/src/quotes.rs</code>)</h4>
+<h4 id="_rust_mint_bolt11_quotes_nut_08_and_nut_20_rust_mint_pocsrcquotes_rs">7.7.2. Rust Mint: BOLT11 Quotes, <code>NUT-08</code>, and <code>NUT-20</code> (<code>rust-mint-poc/src/quotes.rs</code>)</h4>
 <div class="paragraph">
 <p><code>src/quotes.rs</code> implements the <code>NUT-20</code> length-framed transcript builder and BIP-340 Schnorr verifier, <code>NUT-08</code> blank-output sizing and change splitting, and all six BOLT11 handlers:</p>
 </div>
@@ -1380,7 +1380,7 @@ Our Mint&#8217;s <code>GET /v1/info</code> now advertises <code>NUT-04</code> (w
 </div>
 </div>
 <div class="sect3">
-<h4 id="_wiring_the_module_and_http_router_lib_rs_http_rs">Wiring the Module and HTTP Router (<code>lib.rs</code>, <code>http.rs</code>)</h4>
+<h4 id="_wiring_the_module_and_http_router_lib_rs_http_rs">7.7.3. Wiring the Module and HTTP Router (<code>lib.rs</code>, <code>http.rs</code>)</h4>
 <div class="paragraph">
 <p>We export <code>pub mod quotes;</code> from <code>src/lib.rs</code> and wire all six BOLT11 routes plus updated <code>NUT-04</code>/<code>05</code>/<code>08</code>/<code>20</code> capabilities in <code>src/http.rs</code>:</p>
 </div>
@@ -1717,7 +1717,7 @@ Our Mint&#8217;s <code>GET /v1/info</code> now advertises <code>NUT-04</code> (w
 </div>
 </div>
 <div class="sect3">
-<h4 id="_typescript_wallet_ts_wallet_pocsrcquotes_ts_and_srcmint_ts">TypeScript Wallet (<code>ts-wallet-poc/src/quotes.ts</code> and <code>src/mint.ts</code>)</h4>
+<h4 id="_typescript_wallet_ts_wallet_pocsrcquotes_ts_and_srcmint_ts">7.7.4. TypeScript Wallet (<code>ts-wallet-poc/src/quotes.ts</code> and <code>src/mint.ts</code>)</h4>
 <div class="paragraph">
 <p><code>src/quotes.ts</code> stays 100% zero-dependency and browser-native, implementing exact BigInt <code>calculateBlankOutputCount</code>, <code>buildNut20Message</code> / <code>nut20MessageDigest</code>, <code>createBlankOutputs</code>, and defensive <code>unblindMeltChange</code> (skipping <code>amount &lt;= 0</code> signatures and looking up inactive keysets by <code>sig.id</code>):</p>
 </div>
@@ -2274,7 +2274,7 @@ Our Mint&#8217;s <code>GET /v1/info</code> now advertises <code>NUT-04</code> (w
 </div>
 </div>
 <div class="sect2">
-<h3 id="_hands_on_exercises">Hands-On Exercises</h3>
+<h3 id="_hands_on_exercises_7">7.8. Hands-On Exercises</h3>
 <div class="olist arabic">
 <ol class="arabic">
 <li>
@@ -2293,7 +2293,7 @@ Our Mint&#8217;s <code>GET /v1/info</code> now advertises <code>NUT-04</code> (w
 </div>
 </div>
 <div class="sect2">
-<h3 id="_review_questions">Review Questions</h3>
+<h3 id="_review_questions_7">7.9. Review Questions</h3>
 <div class="paragraph">
 <p>Check your intuition before moving on (answers appear in <a href="/book/appd#appd_answer_key" data-book-nav="appd">Appendix D</a>).</p>
 </div>
@@ -2308,13 +2308,13 @@ Our Mint&#8217;s <code>GET /v1/info</code> now advertises <code>NUT-04</code> (w
 <p><a href="/book/appd#ans-ch07-q1-A" data-book-nav="appd">A. Because Lightning nodes no longer return payment hashes for BOLT11 invoices, so mints cannot tell whether an invoice is UNPAID or PAID without tracking integer amounts.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch07-q1-B">B. Because reusable quotes like BOLT12 can be paid and minted repeatedly, so wallets track amount_paid minus amount_issued and ignore lower updated_at polls.</a></p>
+<p><a href="/book/appd#ans-ch07-q1-B" data-book-nav="appd">B. Because reusable quotes like BOLT12 can be paid and minted repeatedly, so wallets track amount_paid minus amount_issued and ignore lower updated_at polls.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch07-q1-C">C. Because NUT-20 Schnorr signatures hash the integer state enum directly, and replacing the string field with integers shrinks the framed BIP-340 message by 12 bytes.</a></p>
+<p><a href="/book/appd#ans-ch07-q1-C" data-book-nav="appd">C. Because NUT-20 Schnorr signatures hash the integer state enum directly, and replacing the string field with integers shrinks the framed BIP-340 message by 12 bytes.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch07-q1-D">D. Because HTTP caches rewrite string status fields on GET responses, whereas integer timestamps and amounts bypass browser CORS preflight checks automatically.</a></p>
+<p><a href="/book/appd#ans-ch07-q1-D" data-book-nav="appd">D. Because HTTP caches rewrite string status fields on GET responses, whereas integer timestamps and amounts bypass browser CORS preflight checks automatically.</a></p>
 </li>
 </ul>
 </div>
@@ -2331,13 +2331,13 @@ Our Mint&#8217;s <code>GET /v1/info</code> now advertises <code>NUT-04</code> (w
 <p><a href="/book/appd#ans-ch07-q2-A" data-book-nav="appd">A. It binds only the quote ID and the BOLT11 invoice string, so swapping B_ succeeds as long as the total output amount still matches amount_paid.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch07-q2-B">B. It binds the wallet&#8217;s BIP-39 mnemonic and the active keyset ID, rejecting tampered outputs with error 12002 so the wallet must rotate to a new keyset.</a></p>
+<p><a href="/book/appd#ans-ch07-q2-B" data-book-nav="appd">B. It binds the wallet&#8217;s BIP-39 mnemonic and the active keyset ID, rejecting tampered outputs with error 12002 so the wallet must rotate to a new keyset.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch07-q2-C">C. It binds the Lightning payment_preimage and the quote expiry timestamp, rejecting tampered outputs with error 20007 once the invoice deadline passes.</a></p>
+<p><a href="/book/appd#ans-ch07-q2-C" data-book-nav="appd">C. It binds the Lightning payment_preimage and the quote expiry timestamp, rejecting tampered outputs with error 20007 once the invoice deadline passes.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch07-q2-D">D. It binds Cashu_MintQuoteSig_v1, the framed quote ID, and each output&#8217;s framed amount and raw 33-byte B_, rejecting tampering with error 20008.</a></p>
+<p><a href="/book/appd#ans-ch07-q2-D" data-book-nav="appd">D. It binds Cashu_MintQuoteSig_v1, the framed quote ID, and each output&#8217;s framed amount and raw 33-byte B_, rejecting tampering with error 20008.</a></p>
 </li>
 </ul>
 </div>
@@ -2354,13 +2354,13 @@ Our Mint&#8217;s <code>GET /v1/info</code> now advertises <code>NUT-04</code> (w
 <p><a href="/book/appd#ans-ch07-q3-A" data-book-nav="appd">A. 27 sats (1, 2, 8, and 16) because change = 128 - 101 - 0, whereas fee_reserve = 2 yields only 1 blank slot instead of the 4 slots needed.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch07-q3-B">B. 1 sat (1) because NUT-08 refunds only unused fee_reserve (2 - 1) and forfeits any proof overpayment above amount + fee_reserve.</a></p>
+<p><a href="/book/appd#ans-ch07-q3-B" data-book-nav="appd">B. 1 sat (1) because NUT-08 refunds only unused fee_reserve (2 - 1) and forfeits any proof overpayment above amount + fee_reserve.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch07-q3-C">C. 28 sats (4, 8, and 16) because the 1-sat routing fee is absorbed by the Mint whenever the actual Lightning fee stays below fee_reserve.</a></p>
+<p><a href="/book/appd#ans-ch07-q3-C" data-book-nav="appd">C. 28 sats (4, 8, and 16) because the 1-sat routing fee is absorbed by the Mint whenever the actual Lightning fee stays below fee_reserve.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch07-q3-D">D. 2 sats (2) because NUT-08 caps returned change at fee_reserve even when the wallet attaches extra blank outputs for overpayment.</a></p>
+<p><a href="/book/appd#ans-ch07-q3-D" data-book-nav="appd">D. 2 sats (2) because NUT-08 caps returned change at fee_reserve even when the wallet attaches extra blank outputs for overpayment.</a></p>
 </li>
 </ul>
 </div>
@@ -2377,13 +2377,13 @@ Our Mint&#8217;s <code>GET /v1/info</code> now advertises <code>NUT-04</code> (w
 <p><a href="/book/appd#ans-ch07-q4-A" data-book-nav="appd">A. The Mint may return HTTP 200 immediately and lock the inputs later in a background worker, while the Wallet deletes its blank-output secrets right after dispatch.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch07-q4-B">B. The Mint must mark the inputs SPENT before attempting the Lightning payment, while the Wallet discards the melt quote ID and polls POST /v1/checkstate instead.</a></p>
+<p><a href="/book/appd#ans-ch07-q4-B" data-book-nav="appd">B. The Mint must mark the inputs SPENT before attempting the Lightning payment, while the Wallet discards the melt quote ID and polls POST /v1/checkstate instead.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch07-q4-C">C. The Wallet persists the quote ID, inputs, and blank-output secrets before sending, and the Mint commits PENDING for quote and inputs before HTTP 200.</a></p>
+<p><a href="/book/appd#ans-ch07-q4-C" data-book-nav="appd">C. The Wallet persists the quote ID, inputs, and blank-output secrets before sending, and the Mint commits PENDING for quote and inputs before HTTP 200.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch07-q4-D">D. The Mint must cancel the melt if the Lightning HTLC takes longer than 5 seconds, while the Wallet retries POST /v1/melt/bolt11 with fresh proofs automatically.</a></p>
+<p><a href="/book/appd#ans-ch07-q4-D" data-book-nav="appd">D. The Mint must cancel the melt if the Lightning HTLC takes longer than 5 seconds, while the Wallet retries POST /v1/melt/bolt11 with fresh proofs automatically.</a></p>
 </li>
 </ul>
 </div>
@@ -2391,42 +2391,41 @@ Our Mint&#8217;s <code>GET /v1/info</code> now advertises <code>NUT-04</code> (w
 </div>
 </div>
 <div class="sect2">
-<h3 id="_what_comes_next">What Comes Next</h3>
+<h3 id="_what_comes_next_7">7.10. What Comes Next</h3>
 <div class="paragraph">
 <p>Our Mint and Wallet now support the full lifecycle of ecash: minting from Lightning quotes (<code>NUT-04</code>/<code>20</code>/<code>23</code>), swapping and transferring via <code>cashuB</code> (<code>NUT-00</code>/<code>03</code>/<code>07</code>), and melting back to Lightning with <code>NUT-08</code> change (<code>NUT-05</code>/<code>08</code>/<code>23</code>).
 Yet one critical vulnerability remains: every proof secret <code>x</code> and blinding factor <code>r</code> our PoC generated so far was purely random, and our PoC Mint does not persist issued signatures—if Alice&#8217;s phone dies or drops a mint/swap response, her ecash is gone forever.
-In <a href="/book/ch08#ch08_wallets_and_recovery" data-book-nav="ch08">[ch08_wallets_and_recovery]</a>, we replace random proof outputs with BIP-39 seeds and <code>NUT-13</code> HMAC-SHA256 (plus legacy BIP-32) derivation, and add Mint-side signature persistence and restoration (<code>POST /v1/restore</code>, <code>NUT-09</code>), allowing a wallet to recover any seed-derived outputs whose blind signatures the Mint stored.</p>
+In <a href="/book/ch08#ch08_wallets_and_recovery" data-book-nav="ch08">Deterministic Wallets, Counters, and Recovery</a>, we replace random proof outputs with BIP-39 seeds and <code>NUT-13</code> HMAC-SHA256 (plus legacy BIP-32) derivation, and add Mint-side signature persistence and restoration (<code>POST /v1/restore</code>, <code>NUT-09</code>), allowing a wallet to recover any seed-derived outputs whose blind signatures the Mint stored.</p>
 </div>
 </div>
 </div>
 </div>
 <div id="footnotes">
-<hr>
-<div class="footnote" id="_footnotedef_1">
-<a href="#_footnoteref_1">1</a>. <code>cashubtc/nuts#377</code> (replacing <code>state</code> with <code>amount_paid</code>, <code>amount_issued</code>, and monotonic <code>updated_at</code>).
+<div class="footnote" id="_footnotedef_43">
+<a href="#_footnoteref_43">43</a>. <code>cashubtc/nuts#377</code> (replacing <code>state</code> with <code>amount_paid</code>, <code>amount_issued</code>, and monotonic <code>updated_at</code>).
 </div>
-<div class="footnote" id="_footnotedef_2">
-<a href="#_footnoteref_2">2</a>. <code>cashubtc/nuts#427</code> (clarifying that <code>expiry</code> is a payment deadline, not an issuance deadline, after wallets lost access to paid quotes).
+<div class="footnote" id="_footnotedef_44">
+<a href="#_footnoteref_44">44</a>. <code>cashubtc/nuts#427</code> (clarifying that <code>expiry</code> is a payment deadline, not an issuance deadline, after wallets lost access to paid quotes).
 </div>
-<div class="footnote" id="_footnotedef_3">
-<a href="#_footnoteref_3">3</a>. <code>cashubtc/nuts#188</code>, <code>cashubtc/nuts#281</code>, and <code>cashubtc/nuts#373</code> (introducing <code>NUT-20</code> quote-locking signatures, 33-byte compressed pubkey format, and deterministic key derivation).
+<div class="footnote" id="_footnotedef_45">
+<a href="#_footnoteref_45">45</a>. <code>cashubtc/nuts#188</code>, <code>cashubtc/nuts#281</code>, and <code>cashubtc/nuts#373</code> (introducing <code>NUT-20</code> quote-locking signatures, 33-byte compressed pubkey format, and deterministic key derivation).
 </div>
-<div class="footnote" id="_footnotedef_4">
-<a href="#_footnoteref_4">4</a>. <code>cashubtc/nuts#285</code> (adding <code>Prefer: respond-async</code>) and <code>cashubtc/nuts#339</code> (replacing it with <code>prefer_async: true</code> in the JSON body).
+<div class="footnote" id="_footnotedef_46">
+<a href="#_footnoteref_46">46</a>. <code>cashubtc/nuts#285</code> (adding <code>Prefer: respond-async</code>) and <code>cashubtc/nuts#339</code> (replacing it with <code>prefer_async: true</code> in the JSON body).
 </div>
-<div class="footnote" id="_footnotedef_5">
-<a href="#_footnoteref_5">5</a>. <code>cashubtc/nutshell#1087</code> (committing <code>PENDING</code> before returning the async response).
+<div class="footnote" id="_footnotedef_47">
+<a href="#_footnoteref_47">47</a>. <code>cashubtc/nutshell#1087</code> (committing <code>PENDING</code> before returning the async response).
 </div>
-<div class="footnote" id="_footnotedef_6">
-<a href="#_footnoteref_6">6</a>. <code>cashubtc/nuts#4</code>, <code>cashubtc/nuts#5</code>, <code>cashubtc/nuts#146</code>, <code>cashubtc/nuts#426</code>, and <code>cashubtc/nuts#436</code> (blank outputs, <code>ceil(log2(fee_reserve))</code> sizing, returning total overpayment, <code>amount: 0</code>, and signing on deactivated keysets).
+<div class="footnote" id="_footnotedef_48">
+<a href="#_footnoteref_48">48</a>. <code>cashubtc/nuts#4</code>, <code>cashubtc/nuts#5</code>, <code>cashubtc/nuts#146</code>, <code>cashubtc/nuts#426</code>, and <code>cashubtc/nuts#436</code> (blank outputs, <code>ceil(log2(fee_reserve))</code> sizing, returning total overpayment, <code>amount: 0</code>, and signing on deactivated keysets).
 </div>
-<div class="footnote" id="_footnotedef_7">
-<a href="#_footnoteref_7">7</a>. It is sufficient rather than minimal for every integer: for <code>fee_reserve = 5</code>, it allocates <code>3</code> blanks even though <code>0..5</code> each have at most <code>2</code> set bits.
+<div class="footnote" id="_footnotedef_49">
+<a href="#_footnoteref_49">49</a>. It is sufficient rather than minimal for every integer: for <code>fee_reserve = 5</code>, it allocates <code>3</code> blanks even though <code>0..5</code> each have at most <code>2</code> set bits.
 </div>
-<div class="footnote" id="_footnotedef_8">
-<a href="#_footnoteref_8">8</a>. <code>cashubtc/nuts#436</code> and <code>cashubtc/cdk#2447</code> (honoring reserved blank-output keysets after mid-melt rotation).
+<div class="footnote" id="_footnotedef_50">
+<a href="#_footnoteref_50">50</a>. <code>cashubtc/nuts#436</code> and <code>cashubtc/cdk#2447</code> (honoring reserved blank-output keysets after mid-melt rotation).
 </div>
-<div class="footnote" id="_footnotedef_9">
-<a href="#_footnoteref_9">9</a>. <code>cashubtc/cashu-ts#1079</code> (zero-value change signatures crashing change reconstruction).
+<div class="footnote" id="_footnotedef_51">
+<a href="#_footnoteref_51">51</a>. <code>cashubtc/cashu-ts#1079</code> (zero-value change signatures crashing change reconstruction).
 </div>
 </div>

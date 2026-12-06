@@ -18,14 +18,14 @@
     "kind": "chapter",
     "number": "1",
     "title": "Introduction",
-    "minutes": 19
+    "minutes": 20
   },
   {
     "id": "ch02",
     "kind": "chapter",
     "number": "2",
     "title": "How Cashu Works",
-    "minutes": 20
+    "minutes": 21
   },
   {
     "id": "ch03",
@@ -46,28 +46,28 @@
     "kind": "chapter",
     "number": "5",
     "title": "Keysets, Denominations, Fees, and Mint Info",
-    "minutes": 34
+    "minutes": 35
   },
   {
     "id": "ch06",
     "kind": "chapter",
     "number": "6",
     "title": "Proofs, Tokens, Swaps, and Double-Spend Prevention",
-    "minutes": 45
+    "minutes": 46
   },
   {
     "id": "ch07",
     "kind": "chapter",
     "number": "7",
     "title": "Minting and Melting: Lightning and Quotes",
-    "minutes": 47
+    "minutes": 48
   },
   {
     "id": "ch08",
     "kind": "chapter",
     "number": "8",
     "title": "Deterministic Wallets, Counters, and Recovery",
-    "minutes": 40
+    "minutes": 41
   },
   {
     "id": "ch09",

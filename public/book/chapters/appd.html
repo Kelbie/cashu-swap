@@ -1,11 +1,11 @@
 <div class="sect1">
-<h2 id="appd_answer_key">Appendix A: Review Question Answer Key</h2>
+<h2 id="appd_answer_key">Appendix C: Review Question Answer Key</h2>
 <div class="sectionbody">
 <div class="paragraph">
 <p>Answers and concise explanations for the end-of-chapter review questions.</p>
 </div>
 <div class="sect2">
-<h3 id="_chapter_1_introduction">Chapter 1: Introduction</h3>
+<h3 id="_chapter_1_introduction">C.1. Chapter 1: Introduction</h3>
 <div class="paragraph">
 <p><a id="ans-ch01-q1-A"></a><a id="ans-ch01-q1-B"></a><a id="ans-ch01-q1-C"></a><a id="ans-ch01-q1-D"></a><strong>1. Correct answer: C</strong> — Spot on — blinding lets Bob stamp the envelope without reading the serial inside; on secp256k1, a uniformly random r makes every (B_, Y) pairing equally likely.</p>
 </div>
@@ -20,7 +20,7 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_chapter_2_how_cashu_works">Chapter 2: How Cashu Works</h3>
+<h3 id="_chapter_2_how_cashu_works">C.2. Chapter 2: How Cashu Works</h3>
 <div class="paragraph">
 <p><a id="ans-ch02-q1-A"></a><a id="ans-ch02-q1-B"></a><a id="ans-ch02-q1-C"></a><a id="ans-ch02-q1-D"></a><strong>1. Correct answer: C</strong> — Spot on — checkstate is read-only and never reserves the proof (nor verifies C), so Alice can race to spend her copy until Carol completes POST /v1/swap.</p>
 </div>
@@ -35,7 +35,7 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_chapter_3_cryptographic_foundations">Chapter 3: Cryptographic Foundations</h3>
+<h3 id="_chapter_3_cryptographic_foundations">C.3. Chapter 3: Cryptographic Foundations</h3>
 <div class="paragraph">
 <p><a id="ans-ch03-q1-A"></a><a id="ans-ch03-q1-B"></a><a id="ans-ch03-q1-C"></a><a id="ans-ch03-q1-D"></a><strong>1. Correct answer: B</strong> — Spot on — because K = k * G is public, knowing a with Y = a * G lets Alice compute C = a * K = k * Y and mint free ecash.</p>
 </div>
@@ -50,7 +50,7 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_chapter_4_blind_signatures_bdhke_and_dleq_proofs">Chapter 4: Blind Signatures: BDHKE and DLEQ Proofs</h3>
+<h3 id="_chapter_4_blind_signatures_bdhke_and_dleq_proofs">C.4. Chapter 4: Blind Signatures: BDHKE and DLEQ Proofs</h3>
 <div class="paragraph">
 <p><a id="ans-ch04-q1-A"></a><a id="ans-ch04-q1-B"></a><a id="ans-ch04-q1-C"></a><a id="ans-ch04-q1-D"></a><strong>1. Correct answer: B</strong> — Spot on — subtracting s2 - s1 cancels r_dleq completely, yielding k = (s2 - s1) * (e2 - e1)^(-1) mod n and letting anyone forge coins.</p>
 </div>
@@ -65,7 +65,7 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_chapter_5_keysets_denominations_fees_and_mint_info">Chapter 5: Keysets, Denominations, Fees, and Mint Info</h3>
+<h3 id="_chapter_5_keysets_denominations_fees_and_mint_info">C.5. Chapter 5: Keysets, Denominations, Fees, and Mint Info</h3>
 <div class="paragraph">
 <p><a id="ans-ch05-q1-A"></a><a id="ans-ch05-q1-B"></a><a id="ans-ch05-q1-C"></a><a id="ans-ch05-q1-D"></a><strong>1. Correct answer: C</strong> — Spot on — V2 hashes numerically sorted amount:pubkey_hex pairs plus |unit:&lt;lowercase_unit&gt;, omitting zero/null fee and expiry and never hashing active.</p>
 </div>
@@ -80,7 +80,7 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_chapter_6_proofs_tokens_swaps_and_double_spend_prevention">Chapter 6: Proofs, Tokens, Swaps, and Double-Spend Prevention</h3>
+<h3 id="_chapter_6_proofs_tokens_swaps_and_double_spend_prevention">C.6. Chapter 6: Proofs, Tokens, Swaps, and Double-Spend Prevention</h3>
 <div class="paragraph">
 <p><a id="ans-ch06-q1-A"></a><a id="ans-ch06-q1-B"></a><a id="ans-ch06-q1-C"></a><a id="ans-ch06-q1-D"></a><strong>1. Correct answer: A</strong> — Spot on — top-level "d" is the optional memo text, proof-level "d" is the optional DLEQ map {e, s, r} (raw bytes), and proof "s" stays a UTF-8 text string.</p>
 </div>
@@ -95,7 +95,7 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_chapter_7_minting_and_melting_lightning_and_quotes">Chapter 7: Minting and Melting: Lightning and Quotes</h3>
+<h3 id="_chapter_7_minting_and_melting_lightning_and_quotes">C.7. Chapter 7: Minting and Melting: Lightning and Quotes</h3>
 <div class="paragraph">
 <p><a id="ans-ch07-q1-A"></a><a id="ans-ch07-q1-B"></a><a id="ans-ch07-q1-C"></a><a id="ans-ch07-q1-D"></a><strong>1. Correct answer: B</strong> — Exactly right — reusable quotes like BOLT12 can be paid and minted repeatedly, so mintable balance is amount_paid - amount_issued and monotonic updated_at lets wallets discard stale polls.</p>
 </div>
@@ -110,7 +110,7 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_chapter_8_deterministic_wallets_counters_and_recovery">Chapter 8: Deterministic Wallets, Counters, and Recovery</h3>
+<h3 id="_chapter_8_deterministic_wallets_counters_and_recovery">C.8. Chapter 8: Deterministic Wallets, Counters, and Recovery</h3>
 <div class="paragraph">
 <p><a id="ans-ch08-q1-A"></a><a id="ans-ch08-q1-B"></a><a id="ans-ch08-q1-C"></a><a id="ans-ch08-q1-D"></a><strong>1. Correct answer: C</strong> — Spot on — V2 uses HMAC-SHA256 over the full 33-byte keyset ID and 64-bit counter, keeping secret unreduced as 64-char hex and reducing only r modulo n.</p>
 </div>
@@ -125,7 +125,7 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_chapter_9_spending_conditions_p2pk_multisig_timelocks_and_htlcs">Chapter 9: Spending Conditions: P2PK, Multisig, Timelocks, and HTLCs</h3>
+<h3 id="_chapter_9_spending_conditions_p2pk_multisig_timelocks_and_htlcs">C.9. Chapter 9: Spending Conditions: P2PK, Multisig, Timelocks, and HTLCs</h3>
 <div class="paragraph">
 <p><a id="ans-ch09-q1-A"></a><a id="ans-ch09-q1-B"></a><a id="ans-ch09-q1-C"></a><a id="ans-ch09-q1-D"></a><strong>1. Correct answer: D</strong> — Spot on — blindness hides the JSON secret until spend time, so the Mint cannot reject a malformed lock at minting and broken locks burn funds at spend.</p>
 </div>
@@ -140,7 +140,7 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_chapter_10_payment_requests_subscriptions_and_multi_mint_flows">Chapter 10: Payment Requests, Subscriptions, and Multi-Mint Flows</h3>
+<h3 id="_chapter_10_payment_requests_subscriptions_and_multi_mint_flows">C.10. Chapter 10: Payment Requests, Subscriptions, and Multi-Mint Flows</h3>
 <div class="paragraph">
 <p><a id="ans-ch10-q1-A"></a><a id="ans-ch10-q1-B"></a><a id="ans-ch10-q1-C"></a><a id="ans-ch10-q1-D"></a><strong>1. Correct answer: C</strong> — Spot on — unlisted Mint B owes the lowest supported method fee (5 sats) plus the 1-sat input fee, so gross must be at least 506 sats.</p>
 </div>
@@ -155,7 +155,7 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_chapter_11_authentication_signatories_and_production_mint_operations">Chapter 11: Authentication, Signatories, and Production Mint Operations</h3>
+<h3 id="_chapter_11_authentication_signatories_and_production_mint_operations">C.11. Chapter 11: Authentication, Signatories, and Production Mint Operations</h3>
 <div class="paragraph">
 <p><a id="ans-ch11-q1-A"></a><a id="ans-ch11-q1-B"></a><a id="ans-ch11-q1-C"></a><a id="ans-ch11-q1-D"></a><strong>1. Correct answer: B</strong> — Spot on — DLEQ proves the Mint signed with its published key at issuance, and stripping dleq stops matching e, s, r back to the login session.</p>
 </div>
@@ -170,7 +170,7 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_chapter_12_keysets_v3_bls12_381_pairings_and_whole_transaction_transcripts">Chapter 12: Keysets v3: BLS12-381 Pairings and Whole-Transaction Transcripts</h3>
+<h3 id="_chapter_12_keysets_v3_bls12_381_pairings_and_whole_transaction_transcripts">C.12. Chapter 12: Keysets v3: BLS12-381 Pairings and Whole-Transaction Transcripts</h3>
 <div class="paragraph">
 <p><a id="ans-ch12-q1-A"></a><a id="ans-ch12-q1-B"></a><a id="ans-ch12-q1-C"></a><a id="ans-ch12-q1-D"></a><strong>1. Correct answer: B</strong> — Spot on — bilinear pairing e(C, g2) == e(Y, K) makes Mint signatures publicly verifiable without DLEQ, while the Mint still tracks spent Y values.</p>
 </div>
@@ -185,7 +185,7 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_chapter_13_nutroot_and_key_blinding_private_spending_trees">Chapter 13: Nutroot and Key Blinding: Private Spending Trees</h3>
+<h3 id="_chapter_13_nutroot_and_key_blinding_private_spending_trees">C.13. Chapter 13: Nutroot and Key Blinding: Private Spending Trees</h3>
 <div class="paragraph">
 <p><a id="ans-ch13-q1-A"></a><a id="ans-ch13-q1-B"></a><a id="ans-ch13-q1-C"></a><a id="ans-ch13-q1-D"></a><strong>1. Correct answer: A</strong> — Spot on — Nutroot hashes all 33 compressed bytes of K and checks K + t*G == P in all 33 bytes, so parity mismatches must be rejected.</p>
 </div>
@@ -200,7 +200,7 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_chapter_14_security_threat_models_and_real_world_applications">Chapter 14: Security, Threat Models, and Real-World Applications</h3>
+<h3 id="_chapter_14_security_threat_models_and_real_world_applications">C.14. Chapter 14: Security, Threat Models, and Real-World Applications</h3>
 <div class="paragraph">
 <p><a id="ans-ch14-q1-A"></a><a id="ans-ch14-q1-B"></a><a id="ans-ch14-q1-C"></a><a id="ans-ch14-q1-D"></a><strong>1. Correct answer: B</strong> — Spot on — blinding provides unlinkability and DLEQ proves key consistency, not reserve backing. An unbacked signature verifies identically to a backed one.</p>
 </div>

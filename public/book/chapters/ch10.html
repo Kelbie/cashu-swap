@@ -1,5 +1,5 @@
 <div class="sect1">
-<h2 id="ch10_payment_requests_and_transport">Payment Requests, Subscriptions, and Multi-Mint Flows</h2>
+<h2 id="ch10_payment_requests_and_transport">Chapter 10. Payment Requests, Subscriptions, and Multi-Mint Flows</h2>
 <div class="sectionbody">
 <div class="paragraph">
 <p>Copying and pasting a raw <code>cashuB</code> token works between two friends in a chat app, but it falls apart at a café counter.
@@ -10,21 +10,21 @@ Meanwhile, Alice&#8217;s wallet needs real-time payment updates without polling 
 <p>This chapter builds the transport and UX layer that turns raw ecash proofs into responsive real-world payments: structured payment requests (<code>NUT-18</code> <code>creqA</code> and <code>NUT-26</code> <code>creqB</code>), real-time WebSocket subscriptions (<code>NUT-17</code>), cached responses for safe retries (<code>NUT-19</code>), and partial multi-path payments (<code>NUT-15</code>).</p>
 </div>
 <div class="sect2">
-<h3 id="_structured_payment_requests_nut_18_creqa">Structured Payment Requests (<code>NUT-18</code> <code>creqA</code>)</h3>
+<h3 id="_structured_payment_requests_nut_18_creqa">10.1. Structured Payment Requests (<code>NUT-18</code> <code>creqA</code>)</h3>
 <div class="paragraph">
-<p>Instead of waiting for Alice to guess what Carol wants, Carol generates a <strong>payment request</strong>—a compact, machine-readable invoice telling Alice&#8217;s wallet <strong>how much</strong> to pay, <strong>which Mints</strong> Carol accepts, <strong>how</strong> to deliver the proofs, and whether to attach a <code>NUT-10</code> spending condition (<a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">[ch09_spending_conditions]</a>).</p>
+<p>Instead of waiting for Alice to guess what Carol wants, Carol generates a <strong>payment request</strong>—a compact, machine-readable invoice telling Alice&#8217;s wallet <strong>how much</strong> to pay, <strong>which Mints</strong> Carol accepts, <strong>how</strong> to deliver the proofs, and whether to attach a <code>NUT-10</code> spending condition (<a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">Spending Conditions: P2PK, Multisig, Timelocks, and HTLCs</a>).</p>
 </div>
 <div id="fig_ch10_payment_request_flow" class="imageblock">
 <div class="content">
 <img src="/book/images/ch10-payment-request-flow.svg" alt="Payment request lifecycle" width="100%">
 </div>
-<div class="title">Figure 1. NUT-18 / NUT-26 payment request lifecycle from QR display to Mint settlement</div>
+<div class="title">Figure 16. NUT-18 / NUT-26 payment request lifecycle from QR display to Mint settlement</div>
 </div>
 <div class="paragraph">
-<p>In <code>NUT-18</code>, a payment request is a CBOR map (<a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">[ch06_tokens_and_swaps]</a>) encoded as URL-safe Base64 and prefixed with <code>"creqA"</code> (the spec is silent on Base64url padding—<code>tests/18-tests.md</code> includes both padded and unpadded strings—so our PoC emits unpadded Base64url and decodes both).
+<p>In <code>NUT-18</code>, a payment request is a CBOR map (<a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">Proofs, Tokens, Swaps, and Double-Spend Prevention</a>) encoded as URL-safe Base64 and prefixed with <code>"creqA"</code> (the spec is silent on Base64url padding—<code>tests/18-tests.md</code> includes both padded and unpadded strings—so our PoC emits unpadded Base64url and decodes both).
 Every field is optional, though <code>u</code> becomes mandatory once <code>a</code> or <code>sm</code> is set:</p>
 </div>
-<table class="tableblock frame-all grid-all stretch">
+<div class="book-table-wrap"><table class="tableblock frame-all grid-all stretch">
 <colgroup>
 <col style="width: 12.5%;">
 <col style="width: 25%;">
@@ -89,12 +89,12 @@ Every field is optional, though <code>u</code> becomes mandatory once <code>a</c
 <td class="tableblock halign-left valign-top"><p class="tableblock">Required spending lock <code>{k, d, t?}</code> (<code>k</code> = kind such as <code>"P2PK"</code>, <code>d</code> = data payload, <code>t</code> = optional lock tags).</p></td>
 </tr>
 </tbody>
-</table>
+</table></div>
 <div class="paragraph">
-<p>When <code>t</code> is absent or empty, delivery is <strong>in-band</strong>—meaning Alice returns the payment directly inside the same channel (for example, attaching a token to an HTTP <code>X-Cashu</code> header on a web request, covered in <a href="/book/ch14#ch14_security_and_applications" data-book-nav="ch14">[ch14_security_and_applications]</a>).</p>
+<p>When <code>t</code> is absent or empty, delivery is <strong>in-band</strong>—meaning Alice returns the payment directly inside the same channel (for example, attaching a token to an HTTP <code>X-Cashu</code> header on a web request, covered in <a href="/book/ch14#ch14_security_and_applications" data-book-nav="ch14">Security, Threat Models, and Real-World Applications</a>).</p>
 </div>
 <div class="sect3">
-<h4 id="_concrete_café_example">Concrete Café Example</h4>
+<h4 id="_concrete_café_example">10.1.1. Concrete Café Example</h4>
 <div class="paragraph">
 <p>Carol rings up a 500-sat espresso and displays a <code>creqA</code> QR code.
 Suppose Mint A&#8217;s active keyset charges <code>input_fee_ppk = 100</code> (1 sat per swap on 1–10 proofs).
@@ -122,7 +122,7 @@ Because <code>NUT-18</code> has no change mechanism, Alice can either swap befor
 </div>
 </div>
 <div class="sect3">
-<h4 id="_mint_lists_net_of_fee_amounts_and_delivery_rules">Mint Lists, Net-of-Fee Amounts, and Delivery Rules</h4>
+<h4 id="_mint_lists_net_of_fee_amounts_and_delivery_rules">10.1.2. Mint Lists, Net-of-Fee Amounts, and Delivery Rules</h4>
 <div class="paragraph">
 <p>Five rules prevent silent payment failures in <code>NUT-18</code>:</p>
 </div>
@@ -135,7 +135,7 @@ Because <code>NUT-18</code> has no change mechanism, Alice can either swap befor
 <p><strong>Supported melt methods (<code>sm</code>) and method fees (<code>mf</code>):</strong> When <code>mp: true</code> or <code>m</code> is absent and Alice pays from an unlisted Mint, Carol may need to melt those proofs out via a supported method (<code>bolt11</code>, <code>bolt12</code>, or <code>onchain</code>), incurring a per-method fee (<code>mf</code>). Whenever <code>sm</code> is present, Alice&#8217;s Mint must support at least one listed method for unit <code>u</code> (even if her Mint is in <code>m</code>). Membership in <code>m</code> waives <code>mf</code>; if Alice pays from an unlisted Mint (or when <code>m</code> is absent), she owes the <strong>lowest</strong> <code>mf</code> among the listed methods her Mint supports for <code>u</code>.</p>
 </li>
 <li>
-<p><strong>Amount <code>a</code> is net of input fees:</strong> Because Carol must swap incoming proofs at the Mint to settle them, Alice must cover the Mint&#8217;s <code>input_fee_ppk</code> (<a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">[ch05_keysets_and_mints]</a>) plus any applicable <code>mf</code>:</p>
+<p><strong>Amount <code>a</code> is net of input fees:</strong> Because Carol must swap incoming proofs at the Mint to settle them, Alice must cover the Mint&#8217;s <code>input_fee_ppk</code> (<a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">Keysets, Denominations, Fees, and Mint Info</a>) plus any applicable <code>mf</code>:</p>
 <div class="listingblock">
 <div class="content">
 <pre class="rouge highlight"><code data-lang="text">sum(proofs) - input_fee(proofs) &gt;= a + applicable_mf</code></pre>
@@ -146,7 +146,7 @@ Because <code>NUT-18</code> has no change mechanism, Alice can either swap befor
 </div>
 </li>
 <li>
-<p><strong>Payee verification:</strong> Alice delivers the <code>PaymentRequestPayload</code> JSON to the first supported transport in <code>t</code> (ordered by preference). Carol must never trust delivery alone: her wallet must check <code>id</code>, the Mint list (normalizing trailing slashes and host case), unit, <code>sm</code>/<code>mf</code>, net amount, DLEQ proofs (<a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">[ch04_blind_signatures]</a>), and any <code>nut10</code> lock (including verifying <code>locktime</code> is far enough in the future), then swap the proofs at the Mint before marking <code>cafe-42</code> paid.</p>
+<p><strong>Payee verification:</strong> Alice delivers the <code>PaymentRequestPayload</code> JSON to the first supported transport in <code>t</code> (ordered by preference). Carol must never trust delivery alone: her wallet must check <code>id</code>, the Mint list (normalizing trailing slashes and host case), unit, <code>sm</code>/<code>mf</code>, net amount, DLEQ proofs (<a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">Blind Signatures: BDHKE and DLEQ Proofs</a>), and any <code>nut10</code> lock (including verifying <code>locktime</code> is far enough in the future), then swap the proofs at the Mint before marking <code>cafe-42</code> paid.</p>
 </li>
 <li>
 <p><strong>Payer timeout recovery:</strong> If Alice&#8217;s HTTP <code>POST</code> times out after she already built the proofs, resending the <strong>exact same</strong> proofs cannot cause a Mint double-spend (a Mint never redeems the same proof twice), and Carol&#8217;s server should deduplicate deliveries per order (<code>id</code>). Never construct <strong>fresh</strong> proofs for the same order without first resolving the original attempt. Checking <code>POST /v1/checkstate</code> (<code>NUT-07</code>) gives only a point-in-time snapshot: if the old proofs still show <code>UNSPENT</code>, Alice must confirm with Carol that the order was not received or <strong>reclaim the old proofs by swapping them back to herself first</strong> (which only works if she can satisfy their spending condition—a proof locked to Carol&#8217;s key requires Carol&#8217;s confirmation or locktime expiry).</p>
@@ -156,7 +156,7 @@ Because <code>NUT-18</code> has no change mechanism, Alice can either swap befor
 </div>
 </div>
 <div class="sect2">
-<h3 id="_compact_bech32m_payment_requests_nut_26_creqb">Compact Bech32m Payment Requests (<code>NUT-26</code> <code>creqB</code>)</h3>
+<h3 id="_compact_bech32m_payment_requests_nut_26_creqb">10.2. Compact Bech32m Payment Requests (<code>NUT-26</code> <code>creqB</code>)</h3>
 <div class="paragraph">
 <p><code>creqA</code> is easy to implement with any CBOR library, but mixed-case Base64url forces QR codes into dense <strong>byte mode</strong> and has no built-in error-detecting checksum.
 <strong>NUT-26</strong> introduces an optional alternative format, <strong><code>creqB</code></strong>, built on <strong>Bech32m</strong> (BIP-350, the same checksummed encoding used by Taproot Bitcoin addresses) over compact <strong>TLV</strong> (Type-Length-Value) records (<a href="#fig_ch10_creqb_tlv_layout">NUT-26 (creqB) Bech32m and TLV binary record layout</a>).</p>
@@ -165,14 +165,14 @@ Because <code>NUT-18</code> has no change mechanism, Alice can either swap befor
 <div class="content">
 <img src="/book/images/ch10-creqb-tlv-layout.svg" alt="NUT-26 creqB Bech32m TLV layout" width="100%">
 </div>
-<div class="title">Figure 2. NUT-26 (creqB) Bech32m and TLV binary record layout</div>
+<div class="title">Figure 17. NUT-26 (creqB) Bech32m and TLV binary record layout</div>
 </div>
 <div class="paragraph">
 <p>Each TLV record is <code>type (1 byte) || length (2 bytes, big-endian) || value</code>.
 Because every record declares its exact byte length, a wallet encountering an unknown future tag skips straight past it.
 The complete top-level <code>NUT-26</code> tag table (<code>0x01</code>–<code>0x0a</code>) maps directly onto <code>NUT-18</code>:</p>
 </div>
-<table class="tableblock frame-all grid-all stretch">
+<div class="book-table-wrap"><table class="tableblock frame-all grid-all stretch">
 <colgroup>
 <col style="width: 12.5%;">
 <col style="width: 25%;">
@@ -237,7 +237,7 @@ The complete top-level <code>NUT-26</code> tag table (<code>0x01</code>–<code>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Repeatable nested sub-TLV: <code>0x01</code> method name (<code>mn</code>, UTF-8), <code>0x02</code> optional method fee (<code>mf</code>, <code>u64 BE</code>).</p></td>
 </tr>
 </tbody>
-</table>
+</table></div>
 <div class="paragraph">
 <p>Why does <code>creqB</code> shine for QR codes and unified Bitcoin URIs?</p>
 </div>
@@ -270,7 +270,7 @@ The complete top-level <code>NUT-26</code> tag table (<code>0x01</code>–<code>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_real_time_subscriptions_nut_17_websockets">Real-Time Subscriptions (<code>NUT-17</code> WebSockets)</h3>
+<h3 id="_real_time_subscriptions_nut_17_websockets">10.3. Real-Time Subscriptions (<code>NUT-17</code> WebSockets)</h3>
 <div class="paragraph">
 <p>Polling <code>GET /v1/mint/quote/bolt11/{id}</code> or <code>POST /v1/checkstate</code> every two seconds wastes bandwidth and adds lag at checkout.
 <strong>NUT-17</strong> layers <strong>JSON-RPC 2.0</strong> over a persistent <code>/v1/ws</code> WebSocket so the Mint pushes updates the instant a state changes.</p>
@@ -315,9 +315,9 @@ Alice&#8217;s wallet sends a <code>subscribe</code> request with an <strong>incr
 </div>
 </div>
 <div class="sect2">
-<h3 id="_idempotent_retries_via_cached_responses_nut_19">Idempotent Retries via Cached Responses (<code>NUT-19</code>)</h3>
+<h3 id="_idempotent_retries_via_cached_responses_nut_19">10.4. Idempotent Retries via Cached Responses (<code>NUT-19</code>)</h3>
 <div class="paragraph">
-<p>If Alice&#8217;s phone submits <code>POST /v1/swap</code> on a flaky subway connection and the connection drops right after the Mint signs her new outputs, <code>NUT-13</code> + <code>NUT-09</code> restore (<a href="/book/ch08#ch08_wallets_and_recovery" data-book-nav="ch08">[ch08_wallets_and_recovery]</a>) can recover her outputs, but a full restore scan is heavy for a routine network hiccup.</p>
+<p>If Alice&#8217;s phone submits <code>POST /v1/swap</code> on a flaky subway connection and the connection drops right after the Mint signs her new outputs, <code>NUT-13</code> + <code>NUT-09</code> restore (<a href="/book/ch08#ch08_wallets_and_recovery" data-book-nav="ch08">Deterministic Wallets, Counters, and Recovery</a>) can recover her outputs, but a full restore scan is heavy for a routine network hiccup.</p>
 </div>
 <div class="paragraph">
 <p><strong>NUT-19</strong> adds <strong>idempotency</strong> via a Mint response cache.
@@ -343,7 +343,7 @@ If the cache misses—or if a request carried a single-use blind-auth token that
 <p><strong>Replay only on ambiguous failures:</strong> Never blindly replay after receiving an HTTP error, and remember that a cached <code>200 OK</code> replays the original snapshot (which can be stale for an async <code>PENDING</code> melt).</p>
 </li>
 <li>
-<p><strong>Verify authentication before checking cache:</strong> A Mint must enforce <code>NUT-21</code>/<code>NUT-22</code> authentication (<a href="/book/ch11#ch11_authentication_and_ops" data-book-nav="ch11">[ch11_authentication_and_ops]</a>) <strong>before</strong> serving a cached hit, and wallets must not automatically burn a <strong>new</strong> single-use blind-auth token on retry.</p>
+<p><strong>Verify authentication before checking cache:</strong> A Mint must enforce <code>NUT-21</code>/<code>NUT-22</code> authentication (<a href="/book/ch11#ch11_authentication_and_ops" data-book-nav="ch11">Authentication, Signatories, and Production Mint Operations</a>) <strong>before</strong> serving a cached hit, and wallets must not automatically burn a <strong>new</strong> single-use blind-auth token on retry.</p>
 </li>
 <li>
 <p><strong>Keep serialized swap/mint/melt bodies private:</strong> Anyone who captures an exact previously successful request body can replay it within <code>ttl</code>. For swaps and mints the signatures remain blinded (<code>C_</code>), but a replay can expose melt response fields (<code>payment_preimage</code>) or link retries. Never log raw swap, mint, or melt request bodies.</p>
@@ -356,7 +356,7 @@ If the cache misses—or if a request carried a single-use blind-auth token that
 </div>
 </div>
 <div class="sect2">
-<h3 id="_partial_multi_path_payments_nut_15_mpp">Partial Multi-Path Payments (<code>NUT-15</code> MPP)</h3>
+<h3 id="_partial_multi_path_payments_nut_15_mpp">10.5. Partial Multi-Path Payments (<code>NUT-15</code> MPP)</h3>
 <div class="paragraph">
 <p>Later that afternoon, Carol needs to pay a <code>100,000</code>-sat Lightning invoice to her coffee roaster, but she holds <code>62,000</code> sats on Mint A and <code>45,000</code> sats on Mint B.
 Neither Mint alone can cover the invoice, yet together she has <code>107,000</code> sats—enough for the <code>100,000</code>-sat payment plus each Mint&#8217;s routing <code>fee_reserve</code> and ecash input fees.</p>
@@ -368,7 +368,7 @@ Neither Mint alone can cover the invoice, yet together she has <code>107,000</co
 <div class="content">
 <img src="/book/images/ch10-mpp-multi-mint.svg" alt="NUT-15 multi-mint MPP flow" width="100%">
 </div>
-<div class="title">Figure 3. NUT-15 Partial Multi-Path Payment coordinating Mint A and Mint B without Mint-to-Mint communication</div>
+<div class="title">Figure 18. NUT-15 Partial Multi-Path Payment coordinating Mint A and Mint B without Mint-to-Mint communication</div>
 </div>
 <div class="paragraph">
 <p>A Mint advertises MPP support in <code>GET /v1/info</code> under <code>nuts["15"] = { methods: [{ method: "bolt11", unit: "sat" }] }</code>.
@@ -406,12 +406,12 @@ Neither Mint&#8217;s HTLC settles until the Lightning receiver holds all <code>1
 </div>
 </div>
 <div class="sect2">
-<h3 id="_contributor_map_transport_multi_mint_flows_in_production_codebases">Contributor Map: Transport &amp; Multi-Mint Flows in Production Codebases</h3>
+<h3 id="_contributor_map_transport_multi_mint_flows_in_production_codebases">10.6. Contributor Map: Transport &amp; Multi-Mint Flows in Production Codebases</h3>
 <div class="paragraph">
 <p>Use the map below to navigate <code>NUT-15</code>, <code>NUT-17</code>, <code>NUT-18</code>, <code>NUT-19</code>, and <code>NUT-26</code> across the four production repositories:</p>
 </div>
 <table id="tbl_ch10_contributor_map" class="tableblock frame-all grid-all stretch">
-<caption class="title">Table 1. Where to find NUT-18/26 payment requests, NUT-17 WebSockets, NUT-19 caching, and NUT-15 MPP across production Cashu repositories</caption>
+<caption class="title">Table 6. Where to find NUT-18/26 payment requests, NUT-17 WebSockets, NUT-19 caching, and NUT-15 MPP across production Cashu repositories</caption>
 <colgroup>
 <col style="width: 28.5714%;">
 <col style="width: 71.4286%;">
@@ -455,13 +455,13 @@ Neither Mint&#8217;s HTLC settles until the Lightning receiver holds all <code>1
 </table>
 </div>
 <div class="sect2">
-<h3 id="_minimal_proof_of_concept_rust_mint_and_browser_native_typescript_wallet">Minimal Proof of Concept: Rust Mint and Browser-Native TypeScript Wallet</h3>
+<h3 id="_minimal_proof_of_concept_rust_mint_and_browser_native_typescript_wallet_3">10.7. Minimal Proof of Concept: Rust Mint and Browser-Native TypeScript Wallet</h3>
 <div class="paragraph">
 <p>In <code>rust-mint-poc</code>, we add three standalone library modules without reprinting unchanged earlier files—<code>src/cache.rs</code> (<code>NUT-19</code> 200-only response cache with <code>max_entries</code>), <code>src/ws.rs</code> (<code>NUT-17</code> JSON-RPC 2.0 subscription router with duplicate-<code>subId</code> rejection and leak-free cleanup), and <code>src/mpp.rs</code> (<code>NUT-15</code> msat validation and internal-invoice rejection)—declared via a 3-line append to <code>src/lib.rs</code>.
 In <code>ts-wallet-poc</code>, we add zero-dependency <code>src/payment_request.ts</code> covering <code>creqA</code> (reusing <code>src/cbor.ts</code>), <code>creqB</code> Bech32m + TLV (<code>0x01</code>–<code>0x0a</code>, using raw 32-byte hex for Nostr targets), payload/fee/lock validation, RFC 9562 UUIDv7 + <code>NUT-17</code> JSON-RPC framing, and a single-shard <code>NUT-15</code> msat request builder.</p>
 </div>
 <div class="sect3">
-<h4 id="_rust_mint_nut_19_cache_nut_17_router_and_nut_15_mpp">Rust Mint: <code>NUT-19</code> Cache, <code>NUT-17</code> Router, and <code>NUT-15</code> MPP</h4>
+<h4 id="_rust_mint_nut_19_cache_nut_17_router_and_nut_15_mpp">10.7.1. Rust Mint: <code>NUT-19</code> Cache, <code>NUT-17</code> Router, and <code>NUT-15</code> MPP</h4>
 <div class="listingblock">
 <div class="title">rust-mint-poc/src/cache.rs</div>
 <div class="content">
@@ -978,7 +978,7 @@ In <code>ts-wallet-poc</code>, we add zero-dependency <code>src/payment_request.
 </div>
 </div>
 <div class="sect3">
-<h4 id="_typescript_wallet_creqa_creqb_nut_17_framing_and_nut_15_split_planner_srcpayment_request_ts">TypeScript Wallet: <code>creqA</code>, <code>creqB</code>, <code>NUT-17</code> Framing, and <code>NUT-15</code> Split Planner (<code>src/payment_request.ts</code>)</h4>
+<h4 id="_typescript_wallet_creqa_creqb_nut_17_framing_and_nut_15_split_planner_srcpayment_request_ts">10.7.2. TypeScript Wallet: <code>creqA</code>, <code>creqB</code>, <code>NUT-17</code> Framing, and <code>NUT-15</code> Split Planner (<code>src/payment_request.ts</code>)</h4>
 <div class="listingblock">
 <div class="title">ts-wallet-poc/src/payment_request.ts</div>
 <div class="content">
@@ -1806,7 +1806,7 @@ In <code>ts-wallet-poc</code>, we add zero-dependency <code>src/payment_request.
 </div>
 </div>
 <div class="sect2">
-<h3 id="_exercises">Exercises</h3>
+<h3 id="_exercises_3">10.8. Exercises</h3>
 <div class="olist arabic">
 <ol class="arabic">
 <li>
@@ -1816,7 +1816,7 @@ In <code>ts-wallet-poc</code>, we add zero-dependency <code>src/payment_request.
 <p><strong><code>creqB</code> Duplicate-Tag Policy:</strong> <code>NUT-26</code> requires decoders to ignore unknown tags like <code>0x7f</code> for forward compatibility, yet our PoC rejects a TLV payload that repeats singular tag <code>0x02</code> (<code>amount</code>) twice. Why is allowing duplicate singular tags dangerous across different wallet implementations?</p>
 </li>
 <li>
-<p><strong><code>NUT-19</code> and Single-Use Auth Tokens:</strong> Suppose a Mint advertises <code>POST /v1/swap</code> under <code>NUT-19</code> with <code>ttl = 60</code> and also requires a single-use blind authentication token on every swap (<a href="/book/ch11#ch11_authentication_and_ops" data-book-nav="ch11">[ch11_authentication_and_ops]</a>). Explain (a) the difference between retrying with a new auth token versus executing a second swap, and (b) the security trade-off if a Mint checks its <code>NUT-19</code> cache <strong>before</strong> verifying authentication.</p>
+<p><strong><code>NUT-19</code> and Single-Use Auth Tokens:</strong> Suppose a Mint advertises <code>POST /v1/swap</code> under <code>NUT-19</code> with <code>ttl = 60</code> and also requires a single-use blind authentication token on every swap (<a href="/book/ch11#ch11_authentication_and_ops" data-book-nav="ch11">Authentication, Signatories, and Production Mint Operations</a>). Explain (a) the difference between retrying with a new auth token versus executing a second swap, and (b) the security trade-off if a Mint checks its <code>NUT-19</code> cache <strong>before</strong> verifying authentication.</p>
 </li>
 <li>
 <p><strong>Testing <code>NUT-15</code> MPP Millisat Validation (Coding):</strong> Write a Rust unit test calling <code>create_mpp_melt_quote_bolt11</code> on <code>"fake:100:mpp"</code> with <code>amount: 40_000</code> (msat) and assert <code>quote.amount == 40</code>, then confirm <code>amount: 500</code> (sub-sat) and <code>amount: 101_000</code> (exceeds invoice total) both return <code>Err</code>.</p>
@@ -1825,7 +1825,7 @@ In <code>ts-wallet-poc</code>, we add zero-dependency <code>src/payment_request.
 </div>
 </div>
 <div class="sect2">
-<h3 id="_review_questions">Review Questions</h3>
+<h3 id="_review_questions_10">10.9. Review Questions</h3>
 <div class="paragraph">
 <p>Check your intuition before moving on (answers appear in <a href="/book/appd#appd_answer_key" data-book-nav="appd">Appendix D</a>).</p>
 </div>
@@ -1840,13 +1840,13 @@ In <code>ts-wallet-poc</code>, we add zero-dependency <code>src/payment_request.
 <p><a href="/book/appd#ans-ch10-q1-A" data-book-nav="appd">A. 500 sats, because mp = true waives both the Mint&#8217;s input fee and all sm melt-out method fees whenever the payer uses another Mint.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch10-q1-B">B. 501 sats, because Mint B supports bolt11 so mf is always zero, leaving only the 1-sat swap input fee above the 500-sat net amount.</a></p>
+<p><a href="/book/appd#ans-ch10-q1-B" data-book-nav="appd">B. 501 sats, because Mint B supports bolt11 so mf is always zero, leaving only the 1-sat swap input fee above the 500-sat net amount.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch10-q1-C">C. 506 sats, because unlisted Mint B owes the lowest supported method fee (5 sats for bolt11) plus the 1-sat input fee above 500 sats.</a></p>
+<p><a href="/book/appd#ans-ch10-q1-C" data-book-nav="appd">C. 506 sats, because unlisted Mint B owes the lowest supported method fee (5 sats for bolt11) plus the 1-sat input fee above 500 sats.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch10-q1-D">D. 551 sats, because an unlisted Mint must cover the highest listed method fee (50 sats for onchain) plus the 1-sat swap input fee.</a></p>
+<p><a href="/book/appd#ans-ch10-q1-D" data-book-nav="appd">D. 551 sats, because an unlisted Mint must cover the highest listed method fee (50 sats for onchain) plus the 1-sat swap input fee.</a></p>
 </li>
 </ul>
 </div>
@@ -1863,13 +1863,13 @@ In <code>ts-wallet-poc</code>, we add zero-dependency <code>src/payment_request.
 <p><a href="/book/appd#ans-ch10-q2-A" data-book-nav="appd">A. Uppercase Bech32m enables compact QR alphanumeric mode with a 6-char checksum, and decoders must skip unknown TLV tags by their length.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch10-q2-B">B. Uppercase Bech32m enables compact QR alphanumeric mode with a 6-char checksum, and decoders must reject unknown TLV tags for safety.</a></p>
+<p><a href="/book/appd#ans-ch10-q2-B" data-book-nav="appd">B. Uppercase Bech32m enables compact QR alphanumeric mode with a 6-char checksum, and decoders must reject unknown TLV tags for safety.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch10-q2-C">C. Lowercase Bech32m is required for compact QR byte-mode parity with creqA, and decoders must skip unknown TLV tags by their length.</a></p>
+<p><a href="/book/appd#ans-ch10-q2-C" data-book-nav="appd">C. Lowercase Bech32m is required for compact QR byte-mode parity with creqA, and decoders must skip unknown TLV tags by their length.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch10-q2-D">D. Uppercase Bech32m replaces the 2-byte TLV lengths with self-delimiting varints, and decoders must strip unknown tags before re-hashing.</a></p>
+<p><a href="/book/appd#ans-ch10-q2-D" data-book-nav="appd">D. Uppercase Bech32m replaces the 2-byte TLV lengths with self-delimiting varints, and decoders must strip unknown tags before re-hashing.</a></p>
 </li>
 </ul>
 </div>
@@ -1886,13 +1886,13 @@ In <code>ts-wallet-poc</code>, we add zero-dependency <code>src/payment_request.
 <p><a href="/book/appd#ans-ch10-q3-A" data-book-nav="appd">A. NUT-17 notifications echo the original subscribe id for correlation, while NUT-19 caches HTTP 200 hits keyed by method, path, and body.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch10-q3-B">B. NUT-17 skips initial state replay on subscribe to save bandwidth, while NUT-19 requires a unique Idempotency-Key header on every retry.</a></p>
+<p><a href="/book/appd#ans-ch10-q3-B" data-book-nav="appd">B. NUT-17 skips initial state replay on subscribe to save bandwidth, while NUT-19 requires a unique Idempotency-Key header on every retry.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch10-q3-C">C. NUT-17 pushes only SPENT transitions (never PENDING on swaps), while NUT-19 lets Mints skip authentication before returning cached hits.</a></p>
+<p><a href="/book/appd#ans-ch10-q3-C" data-book-nav="appd">C. NUT-17 pushes only SPENT transitions (never PENDING on swaps), while NUT-19 lets Mints skip authentication before returning cached hits.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch10-q3-D">D. NUT-17 omits id on notifications and wallets keep an HTTP fallback on reconnect, while NUT-19 caches HTTP 200 hits keyed by method, path, and body.</a></p>
+<p><a href="/book/appd#ans-ch10-q3-D" data-book-nav="appd">D. NUT-17 omits id on notifications and wallets keep an HTTP fallback on reconnect, while NUT-19 caches HTTP 200 hits keyed by method, path, and body.</a></p>
 </li>
 </ul>
 </div>
@@ -1909,13 +1909,13 @@ In <code>ts-wallet-poc</code>, we add zero-dependency <code>src/payment_request.
 <p><a href="/book/appd#ans-ch10-q4-A" data-book-nav="appd">A. Pass 60000 (in satoshis because unit is "sat") and wait for Mint A&#8217;s melt to reach PAID before sending Mint B&#8217;s melt request.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch10-q4-B">B. Pass 60000000 (always in millisatoshis) and fire both POST /v1/melt/bolt11 requests concurrently so the receiver settles all-or-nothing.</a></p>
+<p><a href="/book/appd#ans-ch10-q4-B" data-book-nav="appd">B. Pass 60000000 (always in millisatoshis) and fire both POST /v1/melt/bolt11 requests concurrently so the receiver settles all-or-nothing.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch10-q4-C">C. Pass 60000000 (in millisatoshis) and wait for Mint A&#8217;s melt to return a payment_preimage before dispatching Mint B&#8217;s partial melt.</a></p>
+<p><a href="/book/appd#ans-ch10-q4-C" data-book-nav="appd">C. Pass 60000000 (in millisatoshis) and wait for Mint A&#8217;s melt to return a payment_preimage before dispatching Mint B&#8217;s partial melt.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch10-q4-D">D. Pass 100000000 (the full invoice in msat) to both Mints and let Mint A and Mint B coordinate the 60/40 split directly over /v1/ws.</a></p>
+<p><a href="/book/appd#ans-ch10-q4-D" data-book-nav="appd">D. Pass 100000000 (the full invoice in msat) to both Mints and let Mint A and Mint B coordinate the 60/40 split directly over /v1/ws.</a></p>
 </li>
 </ul>
 </div>
@@ -1923,10 +1923,10 @@ In <code>ts-wallet-poc</code>, we add zero-dependency <code>src/payment_request.
 </div>
 </div>
 <div class="sect2">
-<h3 id="_looking_ahead">Looking Ahead</h3>
+<h3 id="_looking_ahead_3">10.10. Looking Ahead</h3>
 <div class="paragraph">
 <p>We have now built the core transport primitives—<code>creqA</code>/<code>creqB</code> payment requests, <code>NUT-17</code> WebSocket subscriptions, <code>NUT-19</code> cached retries, and <code>NUT-15</code> multi-mint payments.
-In <a href="/book/ch11#ch11_authentication_and_ops" data-book-nav="ch11">[ch11_authentication_and_ops]</a>, we step behind a production Mint: protecting endpoints with clear and blind authentication (<code>NUT-21</code>/<code>NUT-22</code>), isolating signing keys behind a <code>Signatory</code> boundary, and designing crash-safe saga recovery.</p>
+In <a href="/book/ch11#ch11_authentication_and_ops" data-book-nav="ch11">Authentication, Signatories, and Production Mint Operations</a>, we step behind a production Mint: protecting endpoints with clear and blind authentication (<code>NUT-21</code>/<code>NUT-22</code>), isolating signing keys behind a <code>Signatory</code> boundary, and designing crash-safe saga recovery.</p>
 </div>
 </div>
 </div>

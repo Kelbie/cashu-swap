@@ -1,14 +1,14 @@
 <div class="sect1">
-<h2 id="ch02_how_cashu_works">How Cashu Works</h2>
+<h2 id="ch02_how_cashu_works">Chapter 2. How Cashu Works</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p><a href="/book/ch01#ch01_intro" data-book-nav="ch01">[ch01_intro]</a> left an open problem: Alice can hand Carol a valid bearer coin (a <code>Proof</code> on the wire), and because a digital file is trivial to copy, Carol can only treat the payment as settled once she swaps Alice&#8217;s coin at the Mint for a brand-new coin whose secret only Carol knows.</p>
+<p><a href="/book/ch01#ch01_intro" data-book-nav="ch01">Introduction</a> left an open problem: Alice can hand Carol a valid bearer coin (a <code>Proof</code> on the wire), and because a digital file is trivial to copy, Carol can only treat the payment as settled once she swaps Alice&#8217;s coin at the Mint for a brand-new coin whose secret only Carol knows.</p>
 </div>
 <div class="paragraph">
 <p>This chapter traces 13 sats through all four stages of a Cashu coin&#8217;s life—<strong>Minting</strong>, <strong>Peer-to-Peer Transfer</strong>, <strong>Swapping</strong>, and <strong>Melting</strong>—explains why Cashu splits balances into power-of-two coins by convention, and implements the four core <code>NUT-00</code> data structures in both Rust and TypeScript.</p>
 </div>
 <div class="sect2">
-<h3 id="_the_four_core_records_at_a_glance">The Four Core Records at a Glance</h3>
+<h3 id="_the_four_core_records_at_a_glance">2.1. The Four Core Records at a Glance</h3>
 <div class="paragraph">
 <p>Four small records carry ecash across the wire (the first three each carry a keyset <code>id</code> identifying which set of Bob&#8217;s denomination keys applies):</p>
 </div>
@@ -30,7 +30,7 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_the_four_stage_lifecycle_of_13_sats">The Four-Stage Lifecycle of 13 Sats</h3>
+<h3 id="_the_four_stage_lifecycle_of_13_sats">2.2. The Four-Stage Lifecycle of 13 Sats</h3>
 <div class="paragraph">
 <p>Follow 13 sats from Alice&#8217;s Lightning wallet to Carol, and finally back out to pay an 11-sat Lightning invoice. Assume Bob&#8217;s Mint charges zero input fees and advertises power-of-two denominations (<code>1, 2, 4, 8, 16, …</code> sats)—so 13 sats splits into three coins <code>[1, 4, 8]</code> (we explain why right after the four stages):</p>
 </div>
@@ -44,7 +44,7 @@
 </div>
 </div>
 <div class="sect3">
-<h4 id="_stage_1_minting_nut_04">Stage 1: Minting (<code>NUT-04</code>)</h4>
+<h4 id="_stage_1_minting_nut_04">2.2.1. Stage 1: Minting (<code>NUT-04</code>)</h4>
 <div class="paragraph">
 <p>Minting turns external bitcoin (typically a Lightning payment via <code>NUT-23</code>) into freshly signed ecash coins:</p>
 </div>
@@ -75,7 +75,7 @@
 </td>
 <td class="content">
 <div class="paragraph">
-<p><strong>Keep <code>quote</code> IDs secret:</strong> Anyone who learns a <code>quote</code> ID can call <code>POST /v1/mint/{method}</code> as soon as mintable value is available and steal the ecash (<code>NUT-04</code>). Mints <strong>SHOULD</strong> generate cryptographically unpredictable <code>quote</code> IDs (UUID v7 with 74 random bits recommended), and <code>quote</code> IDs <strong>MUST</strong> remain secret and non-derivable from the payment request. Optional <code>NUT-20</code> locks a mint quote to a user&#8217;s public key so even a leaked <code>quote</code> ID cannot be stolen (<a href="/book/ch07#ch07_minting_and_melting" data-book-nav="ch07">[ch07_minting_and_melting]</a>).</p>
+<p><strong>Keep <code>quote</code> IDs secret:</strong> Anyone who learns a <code>quote</code> ID can call <code>POST /v1/mint/{method}</code> as soon as mintable value is available and steal the ecash (<code>NUT-04</code>). Mints <strong>SHOULD</strong> generate cryptographically unpredictable <code>quote</code> IDs (UUID v7 with 74 random bits recommended), and <code>quote</code> IDs <strong>MUST</strong> remain secret and non-derivable from the payment request. Optional <code>NUT-20</code> locks a mint quote to a user&#8217;s public key so even a leaked <code>quote</code> ID cannot be stolen (<a href="/book/ch07#ch07_minting_and_melting" data-book-nav="ch07">Minting and Melting: Lightning and Quotes</a>).</p>
 </div>
 </td>
 </tr>
@@ -83,20 +83,20 @@
 </div>
 </div>
 <div class="sect3">
-<h4 id="_stage_2_peer_to_peer_transfer_nut_00">Stage 2: Peer-to-Peer Transfer (<code>NUT-00</code>)</h4>
+<h4 id="_stage_2_peer_to_peer_transfer_nut_00">2.2.2. Stage 2: Peer-to-Peer Transfer (<code>NUT-00</code>)</h4>
 <div class="paragraph">
 <p>Alice packs her three <code>Proof</code>s <code>[1, 4, 8]</code>—along with Bob&#8217;s Mint URL and unit—into a single portable text string called a <strong>Token</strong> (<code>cashuB</code> in V4, or the deprecated <code>cashuA</code> in V3) and sends it to Carol over any channel (chat, email, QR code, or NFC). Bob is never contacted during this step, which means transfer alone does not settle the payment: Alice still holds every <code>(secret, C)</code> she sent.</p>
 </div>
 </div>
 <div class="sect3">
-<h4 id="_stage_3_swapping_nut_03">Stage 3: Swapping (<code>NUT-03</code>)</h4>
+<h4 id="_stage_3_swapping_nut_03">2.2.3. Stage 3: Swapping (<code>NUT-03</code>)</h4>
 <div class="paragraph">
 <p>To settle a received payment—or to split a large coin into exact change—a wallet calls <code>POST /v1/swap</code> with <code>inputs</code> and <code>outputs</code>:</p>
 </div>
 <div class="ulist">
 <ul>
 <li>
-<p><strong>Swap-to-receive (settlement):</strong> Carol persists her fresh secrets, blinding factors, and outgoing swap request locally, then submits Alice&#8217;s <code>[1, 4, 8]</code> <code>Proof</code>s as <code>inputs</code> alongside three fresh <code>BlindedMessage</code> <code>outputs</code>. For each input, Bob selects the private key <code>k</code> matching both the proof&#8217;s keyset <code>id</code> and its claimed <code>amount</code> (so altering <code>amount</code> from <code>8</code> to <code>16</code> selects the wrong key and fails verification), validates <code>C == k · Y</code> (<a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">[ch04_blind_signatures]</a>), checks there are no duplicate inputs or outputs, verifies all outputs target an <strong>active</strong> keyset (inputs may come from inactive keysets until any final expiry, <code>NUT-02</code>), and atomically marks each input&#8217;s <code>Y</code> spent while committing Carol&#8217;s new blind signatures so inputs are never consumed without issuing outputs. Carol then unblinds and persists her new <code>Proof</code>s before anything else (see <a href="#ch02_edge_cases">Edge Cases and Failure Modes</a>).</p>
+<p><strong>Swap-to-receive (settlement):</strong> Carol persists her fresh secrets, blinding factors, and outgoing swap request locally, then submits Alice&#8217;s <code>[1, 4, 8]</code> <code>Proof</code>s as <code>inputs</code> alongside three fresh <code>BlindedMessage</code> <code>outputs</code>. For each input, Bob selects the private key <code>k</code> matching both the proof&#8217;s keyset <code>id</code> and its claimed <code>amount</code> (so altering <code>amount</code> from <code>8</code> to <code>16</code> selects the wrong key and fails verification), validates <code>C == k · Y</code> (<a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">Blind Signatures: BDHKE and DLEQ Proofs</a>), checks there are no duplicate inputs or outputs, verifies all outputs target an <strong>active</strong> keyset (inputs may come from inactive keysets until any final expiry, <code>NUT-02</code>), and atomically marks each input&#8217;s <code>Y</code> spent while committing Carol&#8217;s new blind signatures so inputs are never consumed without issuing outputs. Carol then unblinds and persists her new <code>Proof</code>s before anything else (see <a href="#ch02_edge_cases">Edge Cases and Failure Modes</a>).</p>
 </li>
 <li>
 <p><strong>Swap-to-send (splitting):</strong> If Alice instead held a single <code>16</code>-sat coin and wanted to send Carol <code>13</code> sats, Alice would first call <code>POST /v1/swap</code> with <code>inputs: [16]</code> and <code>outputs</code> totaling <code>13</code> sats for Carol (<code>[1, 4, 8]</code>) plus <code>3</code> sats of change (<code>[1, 2]</code>).</p>
@@ -111,7 +111,7 @@
 </td>
 <td class="content">
 <div class="paragraph">
-<p><strong>Why checking state (<code>NUT-07</code>) is not settlement:</strong> Wallets can query <code>POST /v1/checkstate</code> (an optional extension) with each coin&#8217;s curve point <code>Y = hash_to_curve(secret)</code>, and Mints answer <code>UNSPENT</code> for any <code>Y</code> absent from their spent or pending database. Because Bob never saw <code>Y</code> during minting, he cannot distinguish "issued and unspent" from "never issued at all"—and checking state neither verifies <code>C</code> (unlike a swap or offline <code>NUT-12</code> DLEQ) nor reserves the proof.<sup class="footnote">[<a id="_footnoteref_1" class="footnote" href="#_footnotedef_1" title="View footnote.">1</a>]</sup> Only a successful <code>POST /v1/swap</code> settles the transfer.</p>
+<p><strong>Why checking state (<code>NUT-07</code>) is not settlement:</strong> Wallets can query <code>POST /v1/checkstate</code> (an optional extension) with each coin&#8217;s curve point <code>Y = hash_to_curve(secret)</code>, and Mints answer <code>UNSPENT</code> for any <code>Y</code> absent from their spent or pending database. Because Bob never saw <code>Y</code> during minting, he cannot distinguish "issued and unspent" from "never issued at all"—and checking state neither verifies <code>C</code> (unlike a swap or offline <code>NUT-12</code> DLEQ) nor reserves the proof.<sup class="footnote">[<a id="_footnoteref_7" class="footnote" href="#_footnotedef_7" title="View footnote.">7</a>]</sup> Only a successful <code>POST /v1/swap</code> settles the transfer.</p>
 </div>
 </td>
 </tr>
@@ -164,7 +164,7 @@
 <div class="olist arabic">
 <ol class="arabic">
 <li>
-<p><strong>Value conservation with fees (<code>NUT-02</code>):</strong> Inputs and outputs must share one currency unit, and <code>sum(inputs) - fees == sum(outputs)</code> (our 13-sat walkthrough assumed zero fees). Each keyset advertises an <code>input_fee_ppk</code> (parts per thousand of the keyset&#8217;s unit—thousandths of a sat here), summed across all input proofs and rounded up once using integer division <code>(sum(input_fee_ppk) + 999) // 1000</code> (avoiding floating-point <code>ceil</code> drift; <a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">[ch05_keysets_and_mints]</a>).</p>
+<p><strong>Value conservation with fees (<code>NUT-02</code>):</strong> Inputs and outputs must share one currency unit, and <code>sum(inputs) - fees == sum(outputs)</code> (our 13-sat walkthrough assumed zero fees). Each keyset advertises an <code>input_fee_ppk</code> (parts per thousand of the keyset&#8217;s unit—thousandths of a sat here), summed across all input proofs and rounded up once using integer division <code>(sum(input_fee_ppk) + 999) // 1000</code> (avoiding floating-point <code>ceil</code> drift; <a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">Keysets, Denominations, Fees, and Mint Info</a>).</p>
 </li>
 <li>
 <p><strong>Ascending output ordering (<code>NUT-03</code>):</strong> Clients <strong>SHOULD</strong> sort <code>outputs</code> in ascending amount order. In Alice&#8217;s 16-sat split above, sending <code>[1, 4, 8, 1, 2]</code> (payment first, change second) hints at a 13-sat payment; sorting to <code>[1, 1, 2, 4, 8]</code> removes that ordering clue (though amounts and denomination patterns can still leak information).</p>
@@ -173,7 +173,7 @@
 </div>
 </div>
 <div class="sect3">
-<h4 id="_stage_4_melting_nut_05">Stage 4: Melting (<code>NUT-05</code>)</h4>
+<h4 id="_stage_4_melting_nut_05">2.2.4. Stage 4: Melting (<code>NUT-05</code>)</h4>
 <div class="paragraph">
 <p>Now Carol wants to pay a merchant&#8217;s 11-sat Lightning invoice using her 13 sats of ecash:</p>
 </div>
@@ -186,14 +186,14 @@
 <p><strong>Execute the melt:</strong> Carol&#8217;s <code>[1, 4, 8]</code> inputs sum to <code>13</code>, covering <code>amount (11) + fee_reserve (2) + input_fee (0)</code>. She sends <code>POST /v1/melt/bolt11</code> with <code>quote</code> and <code>inputs</code>. Bob validates the proofs, marks them <code>PENDING</code> while payment is in flight, pays the Lightning invoice, and marks them <code>SPENT</code> on success (returning <code>state: "PAID"</code>). On definitive payment failure, production Mints (<code>cdk</code>, <code>nutshell</code>) release pending proofs back to <code>UNSPENT</code> (per <code>NUT-07</code>) and reset the melt quote to <code>UNPAID</code> (per <code>NUT-05</code>). On a network timeout or lost response, Carol must query <code>GET /v1/melt/quote/bolt11/{quote}</code> (<code>PENDING</code> means keep waiting, <code>PAID</code> means finalize the spend, <code>UNPAID</code> means verify proof states via <code>NUT-07</code> before re-spending).</p>
 </li>
 <li>
-<p><strong>Unused fee reserve and async melts:</strong> In this illustrated request, Carol sent no <code>NUT-08</code> blank change outputs, so any unused part of her 2-sat <code>fee_reserve</code> is forfeited to Bob (if Bob supports <code>NUT-08</code>, the route actually cost 1 sat, and Carol attached valid blank outputs matching the quote&#8217;s unit, Bob would return 1 sat in fresh ecash). By default, melting waits until the Lightning payment finishes (synchronous); wallets may request <code>prefer_async: true</code> (which a Mint may ignore if unsupported) so the Mint returns <code>PENDING</code> immediately while the wallet polls later (<a href="/book/ch07#ch07_minting_and_melting" data-book-nav="ch07">[ch07_minting_and_melting]</a>).</p>
+<p><strong>Unused fee reserve and async melts:</strong> In this illustrated request, Carol sent no <code>NUT-08</code> blank change outputs, so any unused part of her 2-sat <code>fee_reserve</code> is forfeited to Bob (if Bob supports <code>NUT-08</code>, the route actually cost 1 sat, and Carol attached valid blank outputs matching the quote&#8217;s unit, Bob would return 1 sat in fresh ecash). By default, melting waits until the Lightning payment finishes (synchronous); wallets may request <code>prefer_async: true</code> (which a Mint may ignore if unsupported) so the Mint returns <code>PENDING</code> immediately while the wallet polls later (<a href="/book/ch07#ch07_minting_and_melting" data-book-nav="ch07">Minting and Melting: Lightning and Quotes</a>).</p>
 </li>
 </ol>
 </div>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_why_power_of_two_denominations">Why Power-of-Two Denominations?</h3>
+<h3 id="_why_power_of_two_denominations">2.3. Why Power-of-Two Denominations?</h3>
 <div class="paragraph">
 <p>Why did Alice mint 13 sats as three separate coins (<code>1 + 4 + 8</code>) instead of a single 13-sat coin? Compare shared power-of-two buckets against one key per integer amount:</p>
 </div>
@@ -205,7 +205,7 @@
 <div class="ulist">
 <ul>
 <li>
-<p><strong>One key per integer amount:</strong> Every payment needs only one proof—but privacy shrinks fast. If Alice mints a rare <code>1,337</code>-sat coin and Carol redeems a <code>1,337</code>-sat coin minutes later, Bob has a tiny candidate crowd to match against.<sup class="footnote">[<a id="_footnoteref_2" class="footnote" href="#_footnotedef_2" title="View footnote.">2</a>]</sup></p>
+<p><strong>One key per integer amount:</strong> Every payment needs only one proof—but privacy shrinks fast. If Alice mints a rare <code>1,337</code>-sat coin and Carol redeems a <code>1,337</code>-sat coin minutes later, Bob has a tiny candidate crowd to match against.<sup class="footnote">[<a id="_footnoteref_8" class="footnote" href="#_footnotedef_8" title="View footnote.">8</a>]</sup></p>
 </li>
 <li>
 <p><strong>Power-of-two keys (<code>1, 2, 4, 8, 16, 32, 64, …</code>):</strong> Every user shares the same small set of denomination buckets. Thousands of unrelated payments use the <code>8</code>-sat key, giving each individual coin a much larger anonymity set (though timing and full denomination patterns can still leak clues).</p>
@@ -222,7 +222,7 @@
 <img src="/book/images/ch02-denomination-scaling.svg" alt="Denomination Scaling Comparison" width="100%">
 </div>
 </div>
-<table class="tableblock frame-all grid-all stretch">
+<div class="book-table-wrap"><table class="tableblock frame-all grid-all stretch">
 <colgroup>
 <col style="width: 20%;">
 <col style="width: 60%;">
@@ -257,7 +257,7 @@
 <td class="tableblock halign-right valign-top"><p class="tableblock">7</p></td>
 </tr>
 </tbody>
-</table>
+</table></div>
 </div>
 </div>
 <div class="admonitionblock note">
@@ -276,13 +276,13 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_core_nut_00_wire_formats_and_tokens">Core <code>NUT-00</code> Wire Formats and Tokens</h3>
+<h3 id="_core_nut_00_wire_formats_and_tokens">2.4. Core <code>NUT-00</code> Wire Formats and Tokens</h3>
 <div class="openblock">
 <div class="content">
 <div class="paragraph">
 <p>Here are the required wire fields for the three core records and the logical <code>Token</code> container:</p>
 </div>
-<table class="tableblock frame-all grid-all stretch">
+<div class="book-table-wrap"><table class="tableblock frame-all grid-all stretch">
 <colgroup>
 <col style="width: 25%;">
 <col style="width: 37.5%;">
@@ -317,14 +317,14 @@
 <td class="tableblock halign-left valign-top"><p class="tableblock">Peer-to-peer transfer: <code>cashuB</code>, <code>cashuA</code>, or binary <code>crawB</code></p></td>
 </tr>
 </tbody>
-</table>
+</table></div>
 </div>
 </div>
 <div class="paragraph">
-<p>Here <code>B_</code>, <code>C_</code>, and <code>C</code> are compact hex encodings of elliptic-curve points (which <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">[ch03_cryptographic_foundations]</a> introduces from scratch). Later chapters attach optional fields for cryptographic receipts (<code>NUT-12</code> DLEQ) and spending locks (<code>NUT-11</code>, <code>NUT-14</code>, <code>NUT-28</code>).</p>
+<p>Here <code>B_</code>, <code>C_</code>, and <code>C</code> are compact hex encodings of elliptic-curve points (which <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">Cryptographic Foundations</a> introduces from scratch). Later chapters attach optional fields for cryptographic receipts (<code>NUT-12</code> DLEQ) and spending locks (<code>NUT-11</code>, <code>NUT-14</code>, <code>NUT-28</code>).</p>
 </div>
 <div class="sect3">
-<h4 id="_token_formats_v4_cashub_vs_deprecated_v3_cashua">Token Formats: V4 (<code>cashuB</code>) vs. Deprecated V3 (<code>cashuA</code>)</h4>
+<h4 id="_token_formats_v4_cashub_vs_deprecated_v3_cashua">2.4.1. Token Formats: V4 (<code>cashuB</code>) vs. Deprecated V3 (<code>cashuA</code>)</h4>
 <div class="paragraph">
 <p>To send coins over chat, email, or a QR code, a wallet packs the <code>Proof</code>s and Mint URL into a single copy-pasteable string with envelope <code>cashu[version][payload]</code> (optionally prefixed with <code>cashu:</code> as a URI). Both text formats use URL-safe Base64—a text encoding that turns raw bytes into link-safe characters, with or without trailing <code>=</code> padding—and receivers need to accept both padded and unpadded strings:</p>
 </div>
@@ -334,21 +334,21 @@
 <p><strong>V3 (<code>cashuA</code>, deprecated):</strong> Base64url-encoded JSON wrapping a <code>token</code> array of <code>{mint, proofs}</code> entries plus optional <code>unit</code> and <code>memo</code>. Allowed multiple mints in one token and verbose hex strings.</p>
 </li>
 <li>
-<p><strong>V4 (<code>cashuB</code>, current):</strong> Base64url-encoded CBOR (a compact binary encoding) storing a <strong>single Mint</strong> (<code>m</code>), a required unit (<code>u</code>), and raw bytes for keyset IDs (<code>i</code>) and signatures (<code>c</code>)—reducing token size by an estimated 40% compared to V3.<sup class="footnote">[<a id="_footnoteref_3" class="footnote" href="#_footnotedef_3" title="View footnote.">3</a>]</sup> Receivers must ignore unknown fields and accept any CBOR map key order. For 33-byte V2 keyset IDs (<a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">[ch05_keysets_and_mints]</a>), V4 tokens may abbreviate <code>i</code> to its first 8 bytes (unlike the full 8-byte V1 ID <code>009a1f293253e41e</code> in our swap example above), and wallets <strong>MUST</strong> resolve short IDs before processing proofs and fail on ambiguous matches. For binary transports such as NFC, <code>crawB</code> carries the raw V4 CBOR bytes without Base64url.</p>
+<p><strong>V4 (<code>cashuB</code>, current):</strong> Base64url-encoded CBOR (a compact binary encoding) storing a <strong>single Mint</strong> (<code>m</code>), a required unit (<code>u</code>), and raw bytes for keyset IDs (<code>i</code>) and signatures (<code>c</code>)—reducing token size by an estimated 40% compared to V3.<sup class="footnote">[<a id="_footnoteref_9" class="footnote" href="#_footnotedef_9" title="View footnote.">9</a>]</sup> Receivers must ignore unknown fields and accept any CBOR map key order. For 33-byte V2 keyset IDs (<a href="/book/ch05#ch05_keysets_and_mints" data-book-nav="ch05">Keysets, Denominations, Fees, and Mint Info</a>), V4 tokens may abbreviate <code>i</code> to its first 8 bytes (unlike the full 8-byte V1 ID <code>009a1f293253e41e</code> in our swap example above), and wallets <strong>MUST</strong> resolve short IDs before processing proofs and fail on ambiguous matches. For binary transports such as NFC, <code>crawB</code> carries the raw V4 CBOR bytes without Base64url.</p>
 </li>
 </ul>
 </div>
 <div class="paragraph">
-<p>Trailing-slash normalization on Mint URLs follows the rule we already implemented in <a href="/book/ch01#ch01_intro" data-book-nav="ch01">[ch01_intro]</a>. Full V4 CBOR encoding and abbreviated keyset IDs are built in <a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">[ch06_tokens_and_swaps]</a>.</p>
+<p>Trailing-slash normalization on Mint URLs follows the rule we already implemented in <a href="/book/ch01#ch01_intro" data-book-nav="ch01">Introduction</a>. Full V4 CBOR encoding and abbreviated keyset IDs are built in <a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">Proofs, Tokens, Swaps, and Double-Spend Prevention</a>.</p>
 </div>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_contributor_map_where_models_splitting_live">Contributor Map: Where Models &amp; Splitting Live</h3>
+<h3 id="_contributor_map_where_models_splitting_live">2.5. Contributor Map: Where Models &amp; Splitting Live</h3>
 <div class="paragraph">
 <p>To inspect or contribute to amount splitting and token codecs in the upstream repositories, start here:</p>
 </div>
-<table class="tableblock frame-all grid-all stretch">
+<div class="book-table-wrap"><table class="tableblock frame-all grid-all stretch">
 <colgroup>
 <col style="width: 21%;">
 <col style="width: 35%;">
@@ -383,10 +383,10 @@
 <code>cashu/core/base.py</code></p></td>
 </tr>
 </tbody>
-</table>
+</table></div>
 </div>
 <div class="sect2">
-<h3 id="_minimal_poc_milestone_core_data_structures">Minimal PoC Milestone: Core Data Structures</h3>
+<h3 id="_minimal_poc_milestone_core_data_structures">2.6. Minimal PoC Milestone: Core Data Structures</h3>
 <div class="paragraph">
 <p>We now add <code>src/model.rs</code> to our Rust Mint and <code>src/model.ts</code> to our TypeScript Wallet, defining <code>BlindedMessage</code>, <code>BlindSignature</code>, <code>Proof</code>, <code>Token</code>, ascending power-of-two splitting, and duplicate-secret rejection.</p>
 </div>
@@ -394,7 +394,7 @@
 <p>In both languages, the splitting function inspects each binary bit of <code>amount</code> from <code>1</code> upward and emits every power of two whose bit is <code>1</code> (<code>0</code> returns an empty list), producing ascending <code>NUT-03</code> order automatically.</p>
 </div>
 <div class="sect3">
-<h4 id="_rust_mint_models_coderust_mint_pocsrcmodel_rs">Rust Mint Models (<code>code/rust-mint-poc/src/model.rs</code>)</h4>
+<h4 id="_rust_mint_models_coderust_mint_pocsrcmodel_rs">2.6.1. Rust Mint Models (<code>code/rust-mint-poc/src/model.rs</code>)</h4>
 <div class="paragraph">
 <p>First, export <code>pub mod model;</code> from <code>src/lib.rs</code>:</p>
 </div>
@@ -498,9 +498,9 @@
 </div>
 </div>
 <div class="sect3">
-<h4 id="_typescript_wallet_models_codets_wallet_pocsrcmodel_ts">TypeScript Wallet Models (<code>code/ts-wallet-poc/src/model.ts</code>)</h4>
+<h4 id="_typescript_wallet_models_codets_wallet_pocsrcmodel_ts">2.6.2. TypeScript Wallet Models (<code>code/ts-wallet-poc/src/model.ts</code>)</h4>
 <div class="paragraph">
-<p>In TypeScript, <code>Token</code> mirrors <code>cashu-ts</code>'s flat single-mint shape (<code>unit</code> is optional because V3 tokens may omit it).<sup class="footnote">[<a id="_footnoteref_4" class="footnote" href="#_footnotedef_4" title="View footnote.">4</a>]</sup> Notice that <code>splitAmount</code> uses <code>BigInt</code> for the bit loop because JavaScript&#8217;s bitwise operators truncate numbers to 32 bits (which would silently corrupt amounts above ~2.1 billion sats). As a zero-dependency teaching subset before adding CBOR in <a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">[ch06_tokens_and_swaps]</a>, we also include a single-mint <code>cashuA</code> (<code>TokenV3</code>) codec that checks non-empty field types (<code>amount</code>, <code>id</code>, <code>secret</code>, <code>C</code>, <code>mint</code>, non-empty <code>proofs</code>) and uses fixed parser error messages so malformed tokens never echo bearer secrets. Note the trust boundary: the decoded <code>mint</code> URL is sender-supplied (establish Mint trust before submitting bearer proofs), <code>totalProofAmount</code> is only a face-value sum until swapped, and projecting each proof to four fields drops optional <code>dleq</code>/<code>witness</code> fields (production wallets should emit V4 <code>cashuB</code> and preserve extension fields):</p>
+<p>In TypeScript, <code>Token</code> mirrors <code>cashu-ts</code>'s flat single-mint shape (<code>unit</code> is optional because V3 tokens may omit it).<sup class="footnote">[<a id="_footnoteref_10" class="footnote" href="#_footnotedef_10" title="View footnote.">10</a>]</sup> Notice that <code>splitAmount</code> uses <code>BigInt</code> for the bit loop because JavaScript&#8217;s bitwise operators truncate numbers to 32 bits (which would silently corrupt amounts above ~2.1 billion sats). As a zero-dependency teaching subset before adding CBOR in <a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">Proofs, Tokens, Swaps, and Double-Spend Prevention</a>, we also include a single-mint <code>cashuA</code> (<code>TokenV3</code>) codec that checks non-empty field types (<code>amount</code>, <code>id</code>, <code>secret</code>, <code>C</code>, <code>mint</code>, non-empty <code>proofs</code>) and uses fixed parser error messages so malformed tokens never echo bearer secrets. Note the trust boundary: the decoded <code>mint</code> URL is sender-supplied (establish Mint trust before submitting bearer proofs), <code>totalProofAmount</code> is only a face-value sum until swapped, and projecting each proof to four fields drops optional <code>dleq</code>/<code>witness</code> fields (production wallets should emit V4 <code>cashuB</code> and preserve extension fields):</p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -690,20 +690,20 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="ch02_edge_cases">Edge Cases and Failure Modes</h3>
+<h3 id="ch02_edge_cases">2.7. Edge Cases and Failure Modes</h3>
 <div class="ulist">
 <ul>
 <li>
-<p><strong>Lost swap responses:</strong> Before calling <code>POST /v1/swap</code>, a wallet should persist its outgoing secrets <code>x</code>, blinding factors <code>r</code>, blinded points <code>B_</code>, and request payload—because ad-hoc random secrets cannot be reconstructed from scratch if the process crashes before receiving Bob&#8217;s reply. If the swap succeeded, Bob has already consumed the inputs, and two optional recovery paths exist: (1) on a <code>NUT-19</code> Mint that cached the <code>/v1/swap</code> response, replaying the exact original request (same input proofs and ordered outputs) within the cache window returns the original <code>BlindSignature</code>s; (2) on a <code>NUT-09</code> Mint, the wallet can re-fetch signatures via <code>POST /v1/restore</code> using only the persisted <code>B_</code> points (or points regenerated deterministically from a <code>NUT-13</code> seed, <a href="/book/ch08#ch08_wallets_and_recovery" data-book-nav="ch08">[ch08_wallets_and_recovery]</a>), then unblind with <code>x</code> and <code>r</code>.</p>
+<p><strong>Lost swap responses:</strong> Before calling <code>POST /v1/swap</code>, a wallet should persist its outgoing secrets <code>x</code>, blinding factors <code>r</code>, blinded points <code>B_</code>, and request payload—because ad-hoc random secrets cannot be reconstructed from scratch if the process crashes before receiving Bob&#8217;s reply. If the swap succeeded, Bob has already consumed the inputs, and two optional recovery paths exist: (1) on a <code>NUT-19</code> Mint that cached the <code>/v1/swap</code> response, replaying the exact original request (same input proofs and ordered outputs) within the cache window returns the original <code>BlindSignature</code>s; (2) on a <code>NUT-09</code> Mint, the wallet can re-fetch signatures via <code>POST /v1/restore</code> using only the persisted <code>B_</code> points (or points regenerated deterministically from a <code>NUT-13</code> seed, <a href="/book/ch08#ch08_wallets_and_recovery" data-book-nav="ch08">Deterministic Wallets, Counters, and Recovery</a>), then unblind with <code>x</code> and <code>r</code>.</p>
 </li>
 <li>
-<p><strong>Mint-wide uniqueness:</strong> The shared NUT error registry (<code>NUT-03</code>/<code>04</code>/<code>05</code>) defines error <code>11008</code> for duplicate blinded outputs within a single request and error <code>11003</code> for outputs already signed in a prior request. Production Mints (<code>CDK</code> and <code>Nutshell</code>) enforce that every <code>B_</code> is signed at most once and every <code>Y = hash_to_curve(secret)</code> is spent at most once <strong>across the entire Mint</strong> (until any keyset final expiry permits nullifier pruning under <code>NUT-02</code>), preventing replayed outputs or cross-keyset secret reuse.<sup class="footnote">[<a id="_footnoteref_5" class="footnote" href="#_footnotedef_5" title="View footnote.">5</a>]</sup></p>
+<p><strong>Mint-wide uniqueness:</strong> The shared NUT error registry (<code>NUT-03</code>/<code>04</code>/<code>05</code>) defines error <code>11008</code> for duplicate blinded outputs within a single request and error <code>11003</code> for outputs already signed in a prior request. Production Mints (<code>CDK</code> and <code>Nutshell</code>) enforce that every <code>B_</code> is signed at most once and every <code>Y = hash_to_curve(secret)</code> is spent at most once <strong>across the entire Mint</strong> (until any keyset final expiry permits nullifier pruning under <code>NUT-02</code>), preventing replayed outputs or cross-keyset secret reuse.<sup class="footnote">[<a id="_footnoteref_11" class="footnote" href="#_footnotedef_11" title="View footnote.">11</a>]</sup></p>
 </li>
 </ul>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_hands_on_exercises">Hands-On Exercises</h3>
+<h3 id="_hands_on_exercises_2">2.8. Hands-On Exercises</h3>
 <div class="olist arabic">
 <ol class="arabic">
 <li>
@@ -719,7 +719,7 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_review_questions">Review Questions</h3>
+<h3 id="_review_questions_2">2.9. Review Questions</h3>
 <div class="paragraph">
 <p>Check your intuition before moving on (answers appear in <a href="/book/appd#appd_answer_key" data-book-nav="appd">Appendix D</a>).</p>
 </div>
@@ -734,13 +734,13 @@
 <p><a href="/book/appd#ans-ch02-q1-A" data-book-nav="appd">A. NUT-07 verifies Bob&#8217;s blind signature on each proof, but skips querying Bob&#8217;s spent-secrets table.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch02-q1-B">B. NUT-07 only tracks proofs sent in deprecated cashuA tokens, so cashuB proofs always read UNSPENT.</a></p>
+<p><a href="/book/appd#ans-ch02-q1-B" data-book-nav="appd">B. NUT-07 only tracks proofs sent in deprecated cashuA tokens, so cashuB proofs always read UNSPENT.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch02-q1-C">C. UNSPENT only means Y is not pending or spent yet, so Alice can still spend her copy first.</a></p>
+<p><a href="/book/appd#ans-ch02-q1-C" data-book-nav="appd">C. UNSPENT only means Y is not pending or spent yet, so Alice can still spend her copy first.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch02-q1-D">D. Bob keeps every transferred proof UNSPENT until Alice sends a separate release message.</a></p>
+<p><a href="/book/appd#ans-ch02-q1-D" data-book-nav="appd">D. Bob keeps every transferred proof UNSPENT until Alice sends a separate release message.</a></p>
 </li>
 </ul>
 </div>
@@ -757,13 +757,13 @@
 <p><a href="/book/appd#ans-ch02-q2-A" data-book-nav="appd">A. Shared power-of-two buckets enlarge per-coin anonymity sets while keeping proof counts small.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch02-q2-B">B. NUT-00 forbids non-power-of-two keysets and rejects any Mint that advertises other amounts.</a></p>
+<p><a href="/book/appd#ans-ch02-q2-B" data-book-nav="appd">B. NUT-00 forbids non-power-of-two keysets and rejects any Mint that advertises other amounts.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch02-q2-C">C. Sharing an 8-sat key hides the full combination of denominations and timing of every payment.</a></p>
+<p><a href="/book/appd#ans-ch02-q2-C" data-book-nav="appd">C. Sharing an 8-sat key hides the full combination of denominations and timing of every payment.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch02-q2-D">D. Mints would have to broadcast a separate on-chain Bitcoin transaction for every custom coin amount.</a></p>
+<p><a href="/book/appd#ans-ch02-q2-D" data-book-nav="appd">D. Mints would have to broadcast a separate on-chain Bitcoin transaction for every custom coin amount.</a></p>
 </li>
 </ul>
 </div>
@@ -780,13 +780,13 @@
 <p><a href="/book/appd#ans-ch02-q3-A" data-book-nav="appd">A. The Mint rejects any POST /v1/swap request whose outputs are not sorted in ascending order.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch02-q3-B">B. Sorting hides which subset was built for Carol vs. change, even though counts stay visible.</a></p>
+<p><a href="/book/appd#ans-ch02-q3-B" data-book-nav="appd">B. Sorting hides which subset was built for Carol vs. change, even though counts stay visible.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch02-q3-C">C. Ascending order lowers the NUT-02 input fee because smaller outputs are discounted first.</a></p>
+<p><a href="/book/appd#ans-ch02-q3-C" data-book-nav="appd">C. Ascending order lowers the NUT-02 input fee because smaller outputs are discounted first.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch02-q3-D">D. Sorting hides the denomination multiset so Bob cannot tell which coin sizes Alice requested.</a></p>
+<p><a href="/book/appd#ans-ch02-q3-D" data-book-nav="appd">D. Sorting hides the denomination multiset so Bob cannot tell which coin sizes Alice requested.</a></p>
 </li>
 </ul>
 </div>
@@ -803,13 +803,13 @@
 <p><a href="/book/appd#ans-ch02-q4-A" data-book-nav="appd">A. NUT-00 forbids a token from holding two proofs of the same denomination amount.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch02-q4-B">B. A swap with two identical secrets credits double value at the Mint unless the wallet blocks it.</a></p>
+<p><a href="/book/appd#ans-ch02-q4-B" data-book-nav="appd">B. A swap with two identical secrets credits double value at the Mint unless the wallet blocks it.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch02-q4-C">C. Base64url CBOR encoding cannot represent two proofs that share the same secret string.</a></p>
+<p><a href="/book/appd#ans-ch02-q4-C" data-book-nav="appd">C. Base64url CBOR encoding cannot represent two proofs that share the same secret string.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch02-q4-D">D. Repeating one secret lists two copies of the same bearer coin, so summing both overstates value.</a></p>
+<p><a href="/book/appd#ans-ch02-q4-D" data-book-nav="appd">D. Repeating one secret lists two copies of the same bearer coin, so summing both overstates value.</a></p>
 </li>
 </ul>
 </div>
@@ -817,28 +817,27 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_what_comes_next">What Comes Next</h3>
+<h3 id="_what_comes_next_2">2.10. What Comes Next</h3>
 <div class="paragraph">
-<p>You now know how Alice&#8217;s 13 sats move through Cashu—from Mint quote to blind outputs, offline bearer token, online swap settlement, and Lightning melt—and our TypeScript models mirror <code>NUT-00</code> wire field names while Rust defines idiomatic <code>snake_case</code> structs ready for wire serialization in <a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">[ch06_tokens_and_swaps]</a>. Right now, however, <code>B_</code>, <code>C_</code>, and <code>C</code> are still placeholder hex strings with no real cryptography behind them. In <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">[ch03_cryptographic_foundations]</a>, we open the cryptographic black box and build finite fields, modular inverses, <code>secp256k1</code> elliptic-curve arithmetic, point compression, and <code>hash_to_curve</code> from scratch.</p>
+<p>You now know how Alice&#8217;s 13 sats move through Cashu—from Mint quote to blind outputs, offline bearer token, online swap settlement, and Lightning melt—and our TypeScript models mirror <code>NUT-00</code> wire field names while Rust defines idiomatic <code>snake_case</code> structs ready for wire serialization in <a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">Proofs, Tokens, Swaps, and Double-Spend Prevention</a>. Right now, however, <code>B_</code>, <code>C_</code>, and <code>C</code> are still placeholder hex strings with no real cryptography behind them. In <a href="/book/ch03#ch03_cryptographic_foundations" data-book-nav="ch03">Cryptographic Foundations</a>, we open the cryptographic black box and build finite fields, modular inverses, <code>secp256k1</code> elliptic-curve arithmetic, point compression, and <code>hash_to_curve</code> from scratch.</p>
 </div>
 </div>
 </div>
 </div>
 <div id="footnotes">
-<hr>
-<div class="footnote" id="_footnotedef_1">
-<a href="#_footnoteref_1">1</a>. <code>cashubtc/nuts#432</code>.
+<div class="footnote" id="_footnotedef_7">
+<a href="#_footnoteref_7">7</a>. <code>cashubtc/nuts#432</code>.
 </div>
-<div class="footnote" id="_footnotedef_2">
-<a href="#_footnoteref_2">2</a>. <code>cashubtc/nuts#145</code>.
+<div class="footnote" id="_footnotedef_8">
+<a href="#_footnoteref_8">8</a>. <code>cashubtc/nuts#145</code>.
 </div>
-<div class="footnote" id="_footnotedef_3">
-<a href="#_footnoteref_3">3</a>. <code>cashubtc/nuts#109</code>.
+<div class="footnote" id="_footnotedef_9">
+<a href="#_footnoteref_9">9</a>. <code>cashubtc/nuts#109</code>.
 </div>
-<div class="footnote" id="_footnotedef_4">
-<a href="#_footnoteref_4">4</a>. <code>cashubtc/cashu-ts</code> names the JSON wire types <code>SerializedBlindedMessage</code> and <code>SerializedBlindedSignature</code> and wraps amounts in an <code>Amount</code> class; our PoC uses the shorter <code>NUT-00</code> spec names and standard JavaScript safe integers.
+<div class="footnote" id="_footnotedef_10">
+<a href="#_footnoteref_10">10</a>. <code>cashubtc/cashu-ts</code> names the JSON wire types <code>SerializedBlindedMessage</code> and <code>SerializedBlindedSignature</code> and wraps amounts in an <code>Amount</code> class; our PoC uses the shorter <code>NUT-00</code> spec names and standard JavaScript safe integers.
 </div>
-<div class="footnote" id="_footnotedef_5">
-<a href="#_footnoteref_5">5</a>. See <code>cashubtc/nuts#481</code> for implementation context.
+<div class="footnote" id="_footnotedef_11">
+<a href="#_footnoteref_11">11</a>. See <code>cashubtc/nuts#481</code> for implementation context.
 </div>
 </div>

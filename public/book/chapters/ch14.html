@@ -1,5 +1,5 @@
 <div class="sect1">
-<h2 id="ch14_security_and_applications">Security, Threat Models, and Real-World Applications</h2>
+<h2 id="ch14_security_and_applications">Chapter 14. Security, Threat Models, and Real-World Applications</h2>
 <div class="sectionbody">
 <div class="paragraph">
 <p>Correct cryptography is only half of building a safe ecash system. Across earlier chapters we enforced curve checks, duplicate-input rejection, <code>dleq</code> stripping, <code>SIG_ALL</code> output binding, and Nutroot leaf proofs—yet even a spotless implementation still lives inside a real-world trust boundary.</p>
@@ -8,7 +8,7 @@
 <p>In this final chapter, we examine Cashu from an attacker&#8217;s point of view. First, we draw the line between cryptographic privacy (which blind signatures provide) and custodial solvency (which they cannot). Next, we survey the metadata leaks and protocol-edge bug classes that appear across real implementations, run an adversarial test suite against our Rust Mint and TypeScript Wallet PoCs, and close with real-world deployments—including stateless HTTP <code>402</code> paywalls (<code>NUT-24</code> <code>X-Cashu</code>).</p>
 </div>
 <div class="sect2">
-<h3 id="_the_custodial_boundary_and_proof_of_liabilities">The Custodial Boundary and Proof of Liabilities</h3>
+<h3 id="_the_custodial_boundary_and_proof_of_liabilities">14.1. The Custodial Boundary and Proof of Liabilities</h3>
 <div class="paragraph">
 <p>Think of a physical coat-check counter with tamper-proof numbered tickets. Unforgeable tickets stop strangers from claiming someone else&#8217;s coat, and blind signing stops the attendant from knowing which guest holds which ticket. Neither mechanism stops the attendant from walking out the back door with the coats, or handing out twice as many tickets as there are hangers.</p>
 </div>
@@ -19,7 +19,7 @@
 <div class="content">
 <img src="/book/images/ch14-custodial-trust-boundary.svg" alt="Cashu custodial trust boundary diagram" width="98%">
 </div>
-<div class="title">Figure 1. What Cashu cryptography proves versus what remains Mint-enforced or custodial risk</div>
+<div class="title">Figure 28. What Cashu cryptography proves versus what remains Mint-enforced or custodial risk</div>
 </div>
 <div class="paragraph">
 <p>Bob holds the backing Bitcoin and Lightning liquidity. Nothing in <code>NUT-00</code> or <code>NUT-12</code> stops Bob from signing unbacked blinded messages for himself or running a fractional reserve:</p>
@@ -41,12 +41,12 @@
 <p>An unbacked signature from Bob verifies identically to a backed one.</p>
 </div>
 <div class="sect3">
-<h4 id="_why_proof_of_liabilities_is_hard">Why Proof of Liabilities Is Hard</h4>
+<h4 id="_why_proof_of_liabilities_is_hard">14.1.1. Why Proof of Liabilities Is Hard</h4>
 <div class="paragraph">
 <p>Returning to the coat-check counter: how could the attendant prove he has not printed extra tickets? He would have to publish a tamper-evident running total of every ticket issued and redeemed, so any guest can check that their own ticket is included in the public count.</p>
 </div>
 <div class="paragraph">
-<p>In Cashu, that idea is called <strong>Proof of Liabilities (PoL)</strong>. Community proposals explore recording issued <code>B_</code> and spent <code>Y</code> commitments in a <strong>sum-tree</strong> anchored to Bitcoin timestamps.<sup class="footnote">[<a id="_footnoteref_1" class="footnote" href="#_footnotedef_1" title="View footnote.">1</a>]</sup> The tree root commits to the logged set and its total sum, while a separate inclusion proof establishes that Alice&#8217;s coin belongs to that logged set. Neither establishes log completeness or asset backing on its own, and <strong>Proof of Liabilities is not a merged NUT</strong> because building one without eroding privacy faces two hard constraints:</p>
+<p>In Cashu, that idea is called <strong>Proof of Liabilities (PoL)</strong>. Community proposals explore recording issued <code>B_</code> and spent <code>Y</code> commitments in a <strong>sum-tree</strong> anchored to Bitcoin timestamps.<sup class="footnote">[<a id="_footnoteref_53" class="footnote" href="#_footnotedef_53" title="View footnote.">53</a>]</sup> The tree root commits to the logged set and its total sum, while a separate inclusion proof establishes that Alice&#8217;s coin belongs to that logged set. Neither establishes log completeness or asset backing on its own, and <strong>Proof of Liabilities is not a merged NUT</strong> because building one without eroding privacy faces two hard constraints:</p>
 </div>
 <div class="olist arabic">
 <ol class="arabic">
@@ -60,7 +60,7 @@
 </div>
 </div>
 <div class="sect3">
-<h4 id="_practical_custodial_hygiene">Practical Custodial Hygiene</h4>
+<h4 id="_practical_custodial_hygiene">14.1.2. Practical Custodial Hygiene</h4>
 <div class="paragraph">
 <p>Because cryptography alone cannot verify a Mint&#8217;s solvency, users and wallets manage custodial risk operationally—treating Cashu like <strong>physical pocket cash</strong>:</p>
 </div>
@@ -80,12 +80,12 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_privacy_leaks_beyond_the_cryptography">Privacy Leaks Beyond the Cryptography</h3>
+<h3 id="_privacy_leaks_beyond_the_cryptography">14.2. Privacy Leaks Beyond the Cryptography</h3>
 <div class="paragraph">
 <p>Even when Bob is honest about solvency, timing, metadata, and wallet mistakes can quietly weaken the unlinkability that BDHKE provides.</p>
 </div>
 <div class="sect3">
-<h4 id="_anonymity_sets_and_timing_correlation">Anonymity Sets and Timing Correlation</h4>
+<h4 id="_anonymity_sets_and_timing_correlation">14.2.1. Anonymity Sets and Timing Correlation</h4>
 <div class="paragraph">
 <p>Blind signatures only hide Alice inside a crowd—the set of users actively transacting on the same Mint in the same denominations. Blending into a busy festival is easy; being the only customer in a shop at 2 a.m. is not.</p>
 </div>
@@ -94,7 +94,7 @@
 </div>
 </div>
 <div class="sect3">
-<h4 id="_output_order_fingerprinting">Output-Order Fingerprinting</h4>
+<h4 id="_output_order_fingerprinting">14.2.2. Output-Order Fingerprinting</h4>
 <div class="paragraph">
 <p>Imagine handing a cashier two separate descending stacks of bills—payment first, change second—instead of sorting all the bills together. In Cashu, suppose Alice wants to pay Carol <code>26</code> sats (<code>16 + 8 + 2</code>) out of <code>98</code> sats of inputs (ignoring input fees), keeping <code>72</code> sats (<code>64 + 8</code>) as change. If Alice&#8217;s wallet sends <code>POST /v1/swap</code> outputs in creation order—<code>[16, 8, 2, 64, 8]</code>—the list counts <strong>down</strong> (<code>16, 8, 2</code>) and then suddenly jumps <strong>back up</strong> (<code>64, 8</code>). That jump is a strong heuristic fingerprint suggesting a likely boundary between payment and change.</p>
 </div>
@@ -102,7 +102,7 @@
 <div class="content">
 <img src="/book/images/ch14-output-order-fingerprinting.svg" alt="NUT-03 output-order fingerprinting diagram" width="98%">
 </div>
-<div class="title">Figure 2. Creation-order output lists fingerprint the payment/change split; NUT-03 recommends ascending order</div>
+<div class="title">Figure 29. Creation-order output lists fingerprint the payment/change split; NUT-03 recommends ascending order</div>
 </div>
 <div class="paragraph">
 <p><code>NUT-03</code> recommends (<code>SHOULD</code>) that wallets <strong>sort requested output amounts in ascending order</strong>: <code>[2, 8, 8, 16, 64]</code>. Two subtle details matter in practice:</p>
@@ -119,17 +119,17 @@
 </div>
 </div>
 <div class="sect3">
-<h4 id="_metadata_stripping_nut_12_nut_22_nut_28_and_state_polling">Metadata Stripping (<code>NUT-12</code>, <code>NUT-22</code>, <code>NUT-28</code>) and State Polling</h4>
+<h4 id="_metadata_stripping_nut_12_nut_22_nut_28_and_state_polling">14.2.3. Metadata Stripping (<code>NUT-12</code>, <code>NUT-22</code>, <code>NUT-28</code>) and State Polling</h4>
 <div class="paragraph">
 <p>Three wire-hygiene rules routinely determine whether BDHKE privacy survives contact with production wallets:</p>
 </div>
 <div class="ulist">
 <ul>
 <li>
-<p><strong>Strip <code>dleq</code> before Mint requests (<code>NUT-12</code> / <code>NUT-22</code>):</strong> As we enforced in <a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">[ch04_blind_signatures]</a>, <a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">[ch06_tokens_and_swaps]</a>, and <a href="/book/ch11#ch11_authentication_and_ops" data-book-nav="ch11">[ch11_authentication_and_ops]</a>, <code>NUT-12</code> says wallets <strong>SHOULD</strong> remove the <strong>entire</strong> <code>dleq</code> field before sending proofs to Bob in <code>/v1/swap</code> or <code>/v1/melt</code>, and <code>NUT-22</code> says a Blind Authentication Token (<code>authA</code>) <strong>MUST NOT</strong> carry <code>dleq</code>. Leaving <code>r</code> lets Bob recompute <code>B_ = Y + r * G</code>, and even <code>e</code> and <code>s</code> alone can match the issuance transcript.</p>
+<p><strong>Strip <code>dleq</code> before Mint requests (<code>NUT-12</code> / <code>NUT-22</code>):</strong> As we enforced in <a href="/book/ch04#ch04_blind_signatures" data-book-nav="ch04">Blind Signatures: BDHKE and DLEQ Proofs</a>, <a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">Proofs, Tokens, Swaps, and Double-Spend Prevention</a>, and <a href="/book/ch11#ch11_authentication_and_ops" data-book-nav="ch11">Authentication, Signatories, and Production Mint Operations</a>, <code>NUT-12</code> says wallets <strong>SHOULD</strong> remove the <strong>entire</strong> <code>dleq</code> field before sending proofs to Bob in <code>/v1/swap</code> or <code>/v1/melt</code>, and <code>NUT-22</code> says a Blind Authentication Token (<code>authA</code>) <strong>MUST NOT</strong> carry <code>dleq</code>. Leaving <code>r</code> lets Bob recompute <code>B_ = Y + r * G</code>, and even <code>e</code> and <code>s</code> alone can match the issuance transcript.</p>
 </li>
 <li>
-<p><strong>Strip <code>p2pk_e</code> before Mint requests (<code>NUT-28</code>):</strong> Pay-to-Blinded-Key (<code>NUT-28</code>, <a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">[ch13_v3_nutroot_and_blinding]</a>) instructs receivers (<code>28.md:172</code>) to remove the ephemeral blinding pubkey <code>p2pk_e</code> before spending the proof at Bob. Leaving <code>p2pk_e</code> attached lets Bob link blinded P2BK slots back to the sender&#8217;s ephemeral key. Always clear <code>p2pk_e</code> inside the outbound swap and melt request constructors themselves rather than relying solely on a higher-level signing helper.</p>
+<p><strong>Strip <code>p2pk_e</code> before Mint requests (<code>NUT-28</code>):</strong> Pay-to-Blinded-Key (<code>NUT-28</code>, <a href="/book/ch13#ch13_v3_nutroot_and_blinding" data-book-nav="ch13">Nutroot and Key Blinding: Private Spending Trees</a>) instructs receivers (<code>28.md:172</code>) to remove the ephemeral blinding pubkey <code>p2pk_e</code> before spending the proof at Bob. Leaving <code>p2pk_e</code> attached lets Bob link blinded P2BK slots back to the sender&#8217;s ephemeral key. Always clear <code>p2pk_e</code> inside the outbound swap and melt request constructors themselves rather than relying solely on a higher-level signing helper.</p>
 </li>
 <li>
 <p><strong>Limit <code>NUT-07</code> / <code>NUT-17</code> state polling:</strong> Polling <code>POST /v1/checkstate</code> or subscribing via <code>NUT-17</code> WebSockets reveals the exact <code>Y</code> points being watched. Reconcile ambiguous in-flight spends before deleting local proofs, then stop polling spent <code>Y</code> values. Remember that <code>Tor</code> or a VPN hides Alice&#8217;s IP address, not the fact that someone is polling <code>Y</code>.</p>
@@ -138,7 +138,7 @@
 </div>
 </div>
 <div class="sect3">
-<h4 id="_mint_quote_front_running_nut_04_and_nut_20">Mint-Quote Front-Running (<code>NUT-04</code> and <code>NUT-20</code>)</h4>
+<h4 id="_mint_quote_front_running_nut_04_and_nut_20">14.2.4. Mint-Quote Front-Running (<code>NUT-04</code> and <code>NUT-20</code>)</h4>
 <div class="paragraph">
 <p>In <code>NUT-04</code>, an <strong>unlocked</strong> mint quote acts like a coffee-shop order number: whoever overhears the ticket number first can walk up to the counter and grab the drink. Anyone who learns a paid, unlocked <code>quote</code> ID (for example, from reverse-proxy access logs) can <strong>front-run</strong> Alice—calling <code>POST /v1/mint/bolt11</code> first and stealing the freshly minted ecash.</p>
 </div>
@@ -148,21 +148,21 @@
 <div class="olist arabic">
 <ol class="arabic">
 <li>
-<p><strong>Make the order number unguessable and private:</strong> <code>NUT-04</code> (<code>04.md:91</code>) says a quote ID <strong>MUST</strong> remain a secret and <strong>MUST NOT</strong> be derivable from the payment request, and <strong>SHOULD</strong> be a unique random UUIDv7 whose 74 variable bits come from a cryptographically secure random number generator (CSPRNG).<sup class="footnote">[<a id="_footnoteref_2" class="footnote" href="#_footnotedef_2" title="View footnote.">2</a>]</sup></p>
+<p><strong>Make the order number unguessable and private:</strong> <code>NUT-04</code> (<code>04.md:91</code>) says a quote ID <strong>MUST</strong> remain a secret and <strong>MUST NOT</strong> be derivable from the payment request, and <strong>SHOULD</strong> be a unique random UUIDv7 whose 74 variable bits come from a cryptographically secure random number generator (CSPRNG).<sup class="footnote">[<a id="_footnoteref_54" class="footnote" href="#_footnotedef_54" title="View footnote.">54</a>]</sup></p>
 </li>
 <li>
-<p><strong>Require a signature at pickup (<code>NUT-20</code>):</strong> Like asking for your signature at the counter so overhearing the order number is not enough, <code>NUT-20</code> lets Alice attach a fresh one-time <code>pubkey</code> when creating the quote and sign the domain-separated, length-framed SHA-256 transcript from <a href="/book/ch07#ch07_minting_and_melting" data-book-nav="ch07">[ch07_minting_and_melting]</a> (committing <code>quote_id</code> plus every output&#8217;s amount and blinded point) with BIP-340 Schnorr.</p>
+<p><strong>Require a signature at pickup (<code>NUT-20</code>):</strong> Like asking for your signature at the counter so overhearing the order number is not enough, <code>NUT-20</code> lets Alice attach a fresh one-time <code>pubkey</code> when creating the quote and sign the domain-separated, length-framed SHA-256 transcript from <a href="/book/ch07#ch07_minting_and_melting" data-book-nav="ch07">Minting and Melting: Lightning and Quotes</a> (committing <code>quote_id</code> plus every output&#8217;s amount and blinded point) with BIP-340 Schnorr.</p>
 </li>
 </ol>
 </div>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_recurring_implementation_pitfalls">Recurring Implementation Pitfalls</h3>
+<h3 id="_recurring_implementation_pitfalls">14.3. Recurring Implementation Pitfalls</h3>
 <div class="paragraph">
 <p>Across the Cashu specification and the four production codebases (<code>cdk</code>, <code>cashu-ts</code>, <code>nutshell</code>, and <code>coco</code>), five subtle bug classes recur often enough that every Mint and wallet engineer should audit for them explicitly:</p>
 </div>
-<table class="tableblock frame-all grid-all stretch">
+<div class="book-table-wrap"><table class="tableblock frame-all grid-all stretch">
 <colgroup>
 <col style="width: 22.2222%;">
 <col style="width: 44.4444%;">
@@ -188,13 +188,13 @@
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">OIDC expiry (<code>exp</code>) and audience (<code>aud</code>) replay (<code>NUT-21</code>)</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-21</code> checks JWT expiry (<code>exp</code>) to reject stale tokens, while checking the <code>aud</code> ("audience") stamp—like the hotel name on a keycard—prevents Eve from replaying a <code>Clear-auth</code> token issued for Mint A against Mint B sharing the same identity provider.<sup class="footnote">[<a id="_footnoteref_3" class="footnote" href="#_footnotedef_3" title="View footnote.">3</a>]</sup></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>NUT-21</code> checks JWT expiry (<code>exp</code>) to reject stale tokens, while checking the <code>aud</code> ("audience") stamp—like the hotel name on a keycard—prevents Eve from replaying a <code>Clear-auth</code> token issued for Mint A against Mint B sharing the same identity provider.<sup class="footnote">[<a id="_footnoteref_55" class="footnote" href="#_footnotedef_55" title="View footnote.">55</a>]</sup></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Enforce JWT signature, issuer (<code>iss</code>), expiry (<code>exp</code>), and audience (<code>aud</code>) under your OIDC deployment policy.</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Unbound melt parameters (<code>NUT-30</code>)</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Signing a payment while leaving the fee line blank lets a middleman alter first-execution <code>fee_index</code> on an on-chain melt quote before it becomes fixed.</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Commit every economically meaningful field into the signed transcript (a core motivation for draft v3 TLV transcripts in <a href="/book/ch12#ch12_v3_bls_and_transcripts" data-book-nav="ch12">[ch12_v3_bls_and_transcripts]</a>).</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Commit every economically meaningful field into the signed transcript (a core motivation for draft v3 TLV transcripts in <a href="/book/ch12#ch12_v3_bls_and_transcripts" data-book-nav="ch12">Keysets v3: BLS12-381 Pairings and Whole-Transaction Transcripts</a>).</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Hold-invoice melt griefing</p></td>
@@ -202,7 +202,7 @@
 <td class="tableblock halign-left valign-top"><p class="tableblock">Enforce melt timeouts and quote expiry, keep in-flight proofs <code>PENDING</code> until settlement or failure reconciles, and gate endpoints with <code>NUT-21</code>/<code>NUT-22</code> authentication plus per-user rate limits.</p></td>
 </tr>
 </tbody>
-</table>
+</table></div>
 <div class="admonitionblock note">
 <table>
 <tr>
@@ -211,7 +211,7 @@
 </td>
 <td class="content">
 <div class="paragraph">
-<p>Look closely at the catch-all <code>_ =&gt; return Ok(None)</code> fallback arm of <code>parse_nut10_secret</code> in our own <code>rust-mint-poc/src/conditions.rs</code> (from <a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">[ch09_spending_conditions]</a>): when it sees a two-element JSON array whose first element is neither <code>"P2PK"</code> nor <code>"HTLC"</code>, it treats the secret as an unconditioned plain string. That exact fail-open behavior is why a wallet must never assume a Mint enforces a spending condition unless <code>/v1/info</code> explicitly advertises it.</p>
+<p>Look closely at the catch-all <code>_ =&gt; return Ok(None)</code> fallback arm of <code>parse_nut10_secret</code> in our own <code>rust-mint-poc/src/conditions.rs</code> (from <a href="/book/ch09#ch09_spending_conditions" data-book-nav="ch09">Spending Conditions: P2PK, Multisig, Timelocks, and HTLCs</a>): when it sees a two-element JSON array whose first element is neither <code>"P2PK"</code> nor <code>"HTLC"</code>, it treats the secret as an unconditioned plain string. That exact fail-open behavior is why a wallet must never assume a Mint enforces a spending condition unless <code>/v1/info</code> explicitly advertises it.</p>
 </div>
 </td>
 </tr>
@@ -219,7 +219,7 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_adversarial_testing_against_our_pocs">Adversarial Testing Against Our PoCs</h3>
+<h3 id="_adversarial_testing_against_our_pocs">14.4. Adversarial Testing Against Our PoCs</h3>
 <div class="paragraph">
 <p>Security rules only hold if automated tests try to break them. Our Book-as-Source-of-Truth verification harness runs three dedicated adversarial suites for this chapter:</p>
 </div>
@@ -237,9 +237,9 @@
 </ul>
 </div>
 <div class="sect3">
-<h4 id="_attack_1_concurrent_8_thread_double_spend_race">Attack 1: Concurrent 8-Thread Double-Spend Race</h4>
+<h4 id="_attack_1_concurrent_8_thread_double_spend_race">14.4.1. Attack 1: Concurrent 8-Thread Double-Spend Race</h4>
 <div class="paragraph">
-<p>A double-spend race is like trying to cash photocopies of the same check at eight teller windows at the exact same millisecond, hoping two tellers read <code>UNSPENT</code> before either writes <code>PENDING</code>. In <a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">[ch06_tokens_and_swaps]</a>, we closed that window with SQLite <code>BEGIN IMMEDIATE</code> and a <code>PRIMARY KEY</code> on <code>Y</code>.</p>
+<p>A double-spend race is like trying to cash photocopies of the same check at eight teller windows at the exact same millisecond, hoping two tellers read <code>UNSPENT</code> before either writes <code>PENDING</code>. In <a href="/book/ch06#ch06_tokens_and_swaps" data-book-nav="ch06">Proofs, Tokens, Swaps, and Double-Spend Prevention</a>, we closed that window with SQLite <code>BEGIN IMMEDIATE</code> and a <code>PRIMARY KEY</code> on <code>Y</code>.</p>
 </div>
 <div class="paragraph">
 <p>In <code>code/book-tests/ch14/rust/adversarial.rs</code>, a <code>std::sync::Barrier</code> holds eight OS threads at a starting gate before every thread calls <code>process_swap(&amp;cfg, &amp;cfg.store, &amp;req)</code> concurrently on the same proof. Because <code>MintStore</code> wraps its connection in a <code>Mutex</code>, this test proves our one-winner rule under serialized concurrent callers (and a companion test submits two inputs per thread with only one overlapping proof, proving losing threads leave their non-overlapping proof <code>UNSPENT</code>):</p>
@@ -275,7 +275,7 @@
 </div>
 </div>
 <div class="sect3">
-<h4 id="_attack_2_sig_all_output_substitution">Attack 2: <code>SIG_ALL</code> Output Substitution</h4>
+<h4 id="_attack_2_sig_all_output_substitution">14.4.2. Attack 2: <code>SIG_ALL</code> Output Substitution</h4>
 <div class="paragraph">
 <p>Output substitution is like a middleman using white-out to rewrite the "Pay to" line on an already-signed check. When Carol signs a <code>SIG_ALL</code> swap, her BIP-340 Schnorr signature commits to every input secret, every input <code>C</code>, and every output <code>(amount, B_)</code> in wire order.</p>
 </div>
@@ -313,11 +313,11 @@
 </div>
 </div>
 <div class="sect3">
-<h4 id="_full_adversarial_matrix">Full Adversarial Matrix</h4>
+<h4 id="_full_adversarial_matrix">14.4.3. Full Adversarial Matrix</h4>
 <div class="paragraph">
 <p>Together, the Rust, TypeScript, and live harmony suites verify nine adversarial scenarios end-to-end:</p>
 </div>
-<table class="tableblock frame-all grid-all stretch">
+<div class="book-table-wrap"><table class="tableblock frame-all grid-all stretch">
 <colgroup>
 <col style="width: 44.4444%;">
 <col style="width: 33.3333%;">
@@ -377,16 +377,16 @@
 <td class="tableblock halign-left valign-top"><p class="tableblock">First request returns <code>200 OK</code>; replay fails Mint swap (<code>11001</code>) and returns <code>400</code>.</p></td>
 </tr>
 </tbody>
-</table>
+</table></div>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_real_world_applications_and_nut_24_http_402_x_cashu">Real-World Applications and <code>NUT-24</code> (HTTP 402 <code>X-Cashu</code>)</h3>
+<h3 id="_real_world_applications_and_nut_24_http_402_x_cashu">14.5. Real-World Applications and <code>NUT-24</code> (HTTP 402 <code>X-Cashu</code>)</h3>
 <div class="paragraph">
 <p>Because Cashu tokens are compact bearer strings that settle in a single Mint round-trip—with no Lightning channel management, no on-chain footprint, and no user account—they fit naturally wherever traditional payment rails add too much friction.</p>
 </div>
 <div class="sect3">
-<h4 id="_nut_24_stateless_pay_per_request_apis_over_http_402"><code>NUT-24</code>: Stateless Pay-Per-Request APIs Over HTTP 402</h4>
+<h4 id="_nut_24_stateless_pay_per_request_apis_over_http_402">14.5.1. <code>NUT-24</code>: Stateless Pay-Per-Request APIs Over HTTP 402</h4>
 <div class="paragraph">
 <p>Just as HTTP <code>404 Not Found</code> tells your browser a page is missing, HTTP <code>402 Payment Required</code>—reserved for future use in the original HTTP specification and long associated with digital cash—acts like an <strong>automatic digital tollbooth</strong>. When Alice requests a paid API endpoint, the server replies with the price tag, Alice&#8217;s client retries the exact same request with digital cash attached in the header, and the gate opens—no signup, no API key, no credit card.</p>
 </div>
@@ -397,7 +397,7 @@
 <div class="content">
 <img src="/book/images/ch14-http402-xcashu-flow.svg" alt="NUT-24 HTTP 402 X-Cashu sequence diagram" width="98%">
 </div>
-<div class="title">Figure 3. NUT-24 HTTP 402 X-Cashu exchange separating stateless preflight from online Mint settlement</div>
+<div class="title">Figure 30. NUT-24 HTTP 402 X-Cashu exchange separating stateless preflight from online Mint settlement</div>
 </div>
 <div class="paragraph">
 <p>The <code>NUT-24</code> wire rules are concise:</p>
@@ -417,13 +417,13 @@
 </div>
 </div>
 <div class="sect3">
-<h4 id="_ecosystem_adoption_reality">Ecosystem Adoption Reality</h4>
+<h4 id="_ecosystem_adoption_reality">14.5.2. Ecosystem Adoption Reality</h4>
 <div class="paragraph">
 <p><code>NUT-24</code> is optional and still thinly adopted across the core protocol repositories: <code>cashubtc/nuts/README.md</code> currently lists no reference Mint or wallet entry, <code>cashu-ts/ROADMAP.md</code> lists <code>NUT-24</code> as unplanned / out of scope (<code>[!]</code>), and <code>cdk</code> has no dedicated <code>nut24</code> module. Among the four ecosystem codebases in this book, <strong><code>cashubtc/coco</code></strong> (<code>packages/cocod/src/routes.ts</code>) provides payer-side daemon helpers (<code>/x-cashu/parse</code> and <code>/x-cashu/handle</code>) that inspect challenges and construct <code>X-Cashu</code> payment headers, while third-party pay-per-request API gateways have experimented with <code>X-Cashu</code> paywalls in production.</p>
 </div>
 </div>
 <div class="sect3">
-<h4 id="_implementing_nut_24_preflight_and_wire_metadata_stripping">Implementing <code>NUT-24</code> Preflight and Wire Metadata Stripping</h4>
+<h4 id="_implementing_nut_24_preflight_and_wire_metadata_stripping">14.5.3. Implementing <code>NUT-24</code> Preflight and Wire Metadata Stripping</h4>
 <div class="paragraph">
 <p>Our browser-native, zero-dependency TypeScript PoC module <code>ts-wallet-poc/src/http402.ts</code> starts with the challenge codec (<code>encodeXCashuChallenge</code>, <code>parseXCashuChallenge</code>), <code>stripProofMetadata</code> (removing both <code>dleq</code> and <code>p2pk_e</code> before Mint submission), and the strict <code>NUT-10</code> lock matcher:</p>
 </div>
@@ -713,7 +713,7 @@
 <p><strong>Redemption timing:</strong> Accepting tokens offline using <code>NUT-12</code> DLEQ alone leaves a double-spend window until the server swaps them at Bob.</p>
 </li>
 <li>
-<p><strong>Input fees:</strong> <code>NUT-24</code> compares token face value directly against <code>a</code>, whereas <code>NUT-18</code> defines <code>a</code> net of Mint input fees (for example, if a request asks for <code>8</code> sats and redeeming the token costs <code>1</code> sat in Mint fees, does Alice send <code>8</code> or <code>9</code>?).<sup class="footnote">[<a id="_footnoteref_4" class="footnote" href="#_footnotedef_4" title="View footnote.">4</a>]</sup> Servers either absorb Bob&#8217;s <code>input_fee_ppk</code> inside <code>a</code> or supply <code>feePpkByKeyset</code> to require extra value covering redemption fees.</p>
+<p><strong>Input fees:</strong> <code>NUT-24</code> compares token face value directly against <code>a</code>, whereas <code>NUT-18</code> defines <code>a</code> net of Mint input fees (for example, if a request asks for <code>8</code> sats and redeeming the token costs <code>1</code> sat in Mint fees, does Alice send <code>8</code> or <code>9</code>?).<sup class="footnote">[<a id="_footnoteref_56" class="footnote" href="#_footnotedef_56" title="View footnote.">56</a>]</sup> Servers either absorb Bob&#8217;s <code>input_fee_ppk</code> inside <code>a</code> or supply <code>feePpkByKeyset</code> to require extra value covering redemption fees.</p>
 </li>
 <li>
 <p><strong>Retries and idempotency:</strong> If the HTTP response drops after the server swaps Alice&#8217;s token, <code>NUT-24</code> defines no replay header—services should pair <code>X-Cashu</code> with an <strong>idempotency key</strong> (so retrying after a dropped connection does not charge Alice twice) or a short-lived receipt token.</p>
@@ -726,7 +726,7 @@
 </div>
 </div>
 <div class="sect3">
-<h4 id="_beyond_http_402_three_ecosystem_patterns">Beyond HTTP 402: Three Ecosystem Patterns</h4>
+<h4 id="_beyond_http_402_three_ecosystem_patterns">14.5.4. Beyond HTTP 402: Three Ecosystem Patterns</h4>
 <div class="ulist">
 <ul>
 <li>
@@ -743,9 +743,9 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_contributor_map">Contributor Map</h3>
+<h3 id="_contributor_map">14.6. Contributor Map</h3>
 <table id="tbl_ch14_contributor_map" class="tableblock frame-all grid-all stretch">
-<caption class="title">Table 1. Security, validation, and HTTP 402 entry points across the four Cashu codebases</caption>
+<caption class="title">Table 10. Security, validation, and HTTP 402 entry points across the four Cashu codebases</caption>
 <colgroup>
 <col style="width: 28.5714%;">
 <col style="width: 71.4286%;">
@@ -777,7 +777,7 @@
 </table>
 </div>
 <div class="sect2">
-<h3 id="_review_questions">Review Questions</h3>
+<h3 id="_review_questions_14">14.7. Review Questions</h3>
 <div class="paragraph">
 <p>Check your intuition before moving on (answers appear in <a href="/book/appd#appd_answer_key" data-book-nav="appd">Appendix D</a>).</p>
 </div>
@@ -792,13 +792,13 @@
 <p><a href="/book/appd#ans-ch14-q1-A" data-book-nav="appd">A. Wallets strip DLEQ before swap, allowing the Mint to swap out its denomination public keys after issuance without invalidating the keyset ID.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch14-q1-B">B. DLEQ proves the Mint signed with its advertised denomination key, not that backing Bitcoin liquidity exists behind it.</a></p>
+<p><a href="/book/appd#ans-ch14-q1-B" data-book-nav="appd">B. DLEQ proves the Mint signed with its advertised denomination key, not that backing Bitcoin liquidity exists behind it.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch14-q1-C">C. DLEQ checks only the wallet&#8217;s blinding scalar r and never checks whether the Mint key matches the NUT-02 keyset ID.</a></p>
+<p><a href="/book/appd#ans-ch14-q1-C" data-book-nav="appd">C. DLEQ checks only the wallet&#8217;s blinding scalar r and never checks whether the Mint key matches the NUT-02 keyset ID.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch14-q1-D">D. DLEQ proofs stop verifying once a keyset rotates to inactive status, leaving older proofs unverifiable against the Mint.</a></p>
+<p><a href="/book/appd#ans-ch14-q1-D" data-book-nav="appd">D. DLEQ proofs stop verifying once a keyset rotates to inactive status, leaving older proofs unverifiable against the Mint.</a></p>
 </li>
 </ul>
 </div>
@@ -815,13 +815,13 @@
 <p><a href="/book/appd#ans-ch14-q2-A" data-book-nav="appd">A. Sign the SIG_ALL witness in creation order first, then sort the output list ascending right before HTTP serialization.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch14-q2-B">B. Sort outputs in descending order so the largest change denomination masks the smaller payment denominations at the front.</a></p>
+<p><a href="/book/appd#ans-ch14-q2-B" data-book-nav="appd">B. Sort outputs in descending order so the largest change denomination masks the smaller payment denominations at the front.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch14-q2-C">C. Leave outputs unsorted whenever SIG_ALL is present, because NUT-03 ascending order applies only to unconditioned swaps.</a></p>
+<p><a href="/book/appd#ans-ch14-q2-C" data-book-nav="appd">C. Leave outputs unsorted whenever SIG_ALL is present, because NUT-03 ascending order applies only to unconditioned swaps.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch14-q2-D">D. Sort outputs ascending (shuffling ties if desired) before signing the SIG_ALL witness.</a></p>
+<p><a href="/book/appd#ans-ch14-q2-D" data-book-nav="appd">D. Sort outputs ascending (shuffling ties if desired) before signing the SIG_ALL witness.</a></p>
 </li>
 </ul>
 </div>
@@ -838,13 +838,13 @@
 <p><a href="/book/appd#ans-ch14-q3-A" data-book-nav="appd">A. The entire NUT-12 dleq object and the NUT-28 ephemeral pubkey p2pk_e.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch14-q3-B">B. The proof amount and keyset identifier id, because the Mint derives both from secret.</a></p>
+<p><a href="/book/appd#ans-ch14-q3-B" data-book-nav="appd">B. The proof amount and keyset identifier id, because the Mint derives both from secret.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch14-q3-C">C. The witness field and unblinded signature C, leaving only secret on the wire.</a></p>
+<p><a href="/book/appd#ans-ch14-q3-C" data-book-nav="appd">C. The witness field and unblinded signature C, leaving only secret on the wire.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch14-q3-D">D. Only the blinding scalar r inside dleq, keeping e and s for Mint-side verification.</a></p>
+<p><a href="/book/appd#ans-ch14-q3-D" data-book-nav="appd">D. Only the blinding scalar r inside dleq, keeping e and s for Mint-side verification.</a></p>
 </li>
 </ul>
 </div>
@@ -861,13 +861,13 @@
 <p><a href="/book/appd#ans-ch14-q4-A" data-book-nav="appd">A. To return a second HTTP 402 challenge carrying a transport field t so the client confirms delivery.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch14-q4-B">B. Only to satisfy the HTTP specification, because passing preflight already proves the coins are unspent.</a></p>
+<p><a href="/book/appd#ans-ch14-q4-B" data-book-nav="appd">B. Only to satisfy the HTTP specification, because passing preflight already proves the coins are unspent.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch14-q4-C">C. To close the double-spend window via POST /v1/swap after verifying any supplied DLEQ and stripping metadata.</a></p>
+<p><a href="/book/appd#ans-ch14-q4-C" data-book-nav="appd">C. To close the double-spend window via POST /v1/swap after verifying any supplied DLEQ and stripping metadata.</a></p>
 </li>
 <li>
-<p><a href="#ans-ch14-q4-D">D. To convert the cashuB token into a legacy cashuA string so it can be archived offline without contacting the Mint.</a></p>
+<p><a href="/book/appd#ans-ch14-q4-D" data-book-nav="appd">D. To convert the cashuB token into a legacy cashuA string so it can be archived offline without contacting the Mint.</a></p>
 </li>
 </ul>
 </div>
@@ -875,7 +875,7 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_exercises">Exercises</h3>
+<h3 id="_exercises_7">14.8. Exercises</h3>
 <div class="olist arabic">
 <ol class="arabic">
 <li>
@@ -891,25 +891,24 @@
 </div>
 </div>
 <div class="sect2">
-<h3 id="_bridge_to_the_appendices">Bridge to the Appendices</h3>
+<h3 id="_bridge_to_the_appendices">14.9. Bridge to the Appendices</h3>
 <div class="paragraph">
-<p>You have now traced Cashu from elliptic-curve blinding and SQLite swap atomicity all the way through Lightning quotes, spending conditions, blind authentication, draft BLS12-381 / Nutroot upgrades, and adversarial defense. In <a href="/book/appa#appa_nuts_index" data-book-nav="appa">[appa_nuts_index]</a>, you will find a cross-reference index of every merged NUT (<code>NUT-00</code> through <code>NUT-30</code>) and active draft proposal mapped to the chapters and PoC modules where they live. In <a href="/book/appb#appb_minimal_poc_architecture" data-book-nav="appb">[appb_minimal_poc_architecture]</a>, we lay out the complete Book-as-Source-of-Truth architecture, module map, and build commands for both <code>rust-mint-poc</code> and <code>ts-wallet-poc</code>.</p>
+<p>You have now traced Cashu from elliptic-curve blinding and SQLite swap atomicity all the way through Lightning quotes, spending conditions, blind authentication, draft BLS12-381 / Nutroot upgrades, and adversarial defense. In <a href="/book/appa#appa_nuts_index" data-book-nav="appa">NUTs Specification Index</a>, you will find a cross-reference index of every merged NUT (<code>NUT-00</code> through <code>NUT-30</code>) and active draft proposal mapped to the chapters and PoC modules where they live. In <a href="/book/appb#appb_minimal_poc_architecture" data-book-nav="appb">Minimal Proof-of-Concept Architecture</a>, we lay out the complete Book-as-Source-of-Truth architecture, module map, and build commands for both <code>rust-mint-poc</code> and <code>ts-wallet-poc</code>.</p>
 </div>
 </div>
 </div>
 </div>
 <div id="footnotes">
-<hr>
-<div class="footnote" id="_footnotedef_1">
-<a href="#_footnoteref_1">1</a>. Draft PR <code>cashubtc/nuts#388</code> explores sum-MMRs with BIP-340 epoch manifests and OpenTimestamps; open design issue <code>cashubtc/nuts#451</code> discusses transparency logs and signed position receipts.
+<div class="footnote" id="_footnotedef_53">
+<a href="#_footnoteref_53">53</a>. Draft PR <code>cashubtc/nuts#388</code> explores sum-MMRs with BIP-340 epoch manifests and OpenTimestamps; open design issue <code>cashubtc/nuts#451</code> discusses transparency logs and signed position receipts.
 </div>
-<div class="footnote" id="_footnotedef_2">
-<a href="#_footnoteref_2">2</a>. UUIDv7 embeds a millisecond timestamp, so implementations that want zero timing hints can use UUIDv4; our <a href="/book/ch07#ch07_minting_and_melting" data-book-nav="ch07">[ch07_minting_and_melting]</a> PoC uses a deterministic ID helper strictly for reproducible tests.
+<div class="footnote" id="_footnotedef_54">
+<a href="#_footnoteref_54">54</a>. UUIDv7 embeds a millisecond timestamp, so implementations that want zero timing hints can use UUIDv4; our <a href="#ch07_minting_and_melting">Minting and Melting: Lightning and Quotes</a> PoC uses a deterministic ID helper strictly for reproducible tests.
 </div>
-<div class="footnote" id="_footnotedef_3">
-<a href="#_footnoteref_3">3</a>. Enforcing <code>aud</code> is an OIDC deployment policy; <code>NUT-21</code> separately defines an optional mint-pubkey <code>aud</code> field.
+<div class="footnote" id="_footnotedef_55">
+<a href="#_footnoteref_55">55</a>. Enforcing <code>aud</code> is an OIDC deployment policy; <code>NUT-21</code> separately defines an optional mint-pubkey <code>aud</code> field.
 </div>
-<div class="footnote" id="_footnotedef_4">
-<a href="#_footnoteref_4">4</a>. Aligning <code>NUT-24</code> and <code>NUT-18</code> input-fee semantics is tracked in <code>cashubtc/nuts#498</code>.
+<div class="footnote" id="_footnotedef_56">
+<a href="#_footnoteref_56">56</a>. Aligning <code>NUT-24</code> and <code>NUT-18</code> input-fee semantics is tracked in <code>cashubtc/nuts#498</code>.
 </div>
 </div>

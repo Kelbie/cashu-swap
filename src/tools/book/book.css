@@ -1,5 +1,5 @@
-/* Typography & AsciiDoc HTML styles for the Mastering Cashu reader tab,
-   using cashu.kelbie.dev's warm paper & ink CSS tokens. */
+/* Typography, Rouge syntax highlighting, and AsciiDoc layout styles for the
+   Mastering Cashu reader tab, matching cashu.kelbie.dev's warm paper & ink palette. */
 
 .book-prose {
   font-size: 15.5px;
@@ -19,12 +19,13 @@
   scroll-margin-top: 24px;
 }
 
-.book-prose > h1:first-child,
-.book-prose > h2:first-child,
-.book-prose .sect1:first-child > h2 {
+.book-prose > .sect1 > h2:first-child,
+.book-prose > h2:first-child {
   font-size: 1.75rem;
   margin-top: 0;
   margin-bottom: 1.25rem;
+  padding-bottom: 0.65rem;
+  border-bottom: 1px solid var(--border);
 }
 
 .book-prose h2 {
@@ -36,8 +37,8 @@
 }
 
 .book-prose h3 {
-  font-size: 1.12rem;
-  margin-top: 2rem;
+  font-size: 1.15rem;
+  margin-top: 2.1rem;
   margin-bottom: 0.65rem;
 }
 
@@ -56,6 +57,10 @@
   font-weight: 600;
 }
 
+.book-prose em {
+  font-style: italic;
+}
+
 .book-prose a {
   color: var(--foreground);
   text-decoration: underline;
@@ -67,10 +72,24 @@
   text-decoration-color: var(--foreground);
 }
 
+.book-prose sup.footnote {
+  font-size: 0.72em;
+  margin-left: 1px;
+}
+
+.book-prose sup.footnote a {
+  text-decoration: none;
+  color: var(--muted-foreground);
+}
+
+.book-prose sup.footnote a:hover {
+  color: var(--foreground);
+}
+
 .book-prose ul,
 .book-prose ol {
   margin: 0.85rem 0;
-  padding-left: 1.4rem;
+  padding-left: 1.45rem;
 }
 
 .book-prose ul {
@@ -82,7 +101,7 @@
 }
 
 .book-prose li {
-  margin: 0.35rem 0;
+  margin: 0.4rem 0;
 }
 
 .book-prose li > p {
@@ -94,19 +113,20 @@
   font-size: 0.86em;
   background: var(--muted);
   color: var(--foreground);
-  padding: 0.12em 0.36em;
+  padding: 0.14em 0.38em;
   border-radius: 5px;
 }
 
 .book-prose pre {
   margin: 1.1rem 0;
-  padding: 0.95rem 1.1rem;
+  padding: 1rem 1.15rem;
   border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--card);
   overflow-x: auto;
   font-size: 13px;
-  line-height: 1.55;
+  line-height: 1.58;
+  color: var(--foreground);
 }
 
 .book-prose pre code {
@@ -114,6 +134,13 @@
   padding: 0;
   border-radius: 0;
   font-size: inherit;
+  color: inherit;
+}
+
+.book-prose .listingblock,
+.book-prose .exampleblock,
+.book-prose .openblock {
+  margin: 1.2rem 0;
 }
 
 .book-prose .listingblock > .title,
@@ -147,7 +174,7 @@
 
 .book-prose .admonitionblock {
   margin: 1.35rem 0;
-  padding: 0.95rem 1.15rem;
+  padding: 1rem 1.15rem;
   border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--card);
@@ -163,7 +190,8 @@
   width: 1%;
   white-space: nowrap;
   vertical-align: top;
-  padding-right: 0.85rem;
+  padding-right: 0.9rem;
+  padding-top: 2px;
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.06em;
@@ -194,29 +222,38 @@
   margin-bottom: 0;
 }
 
+.book-prose .book-table-wrap {
+  margin: 1.35rem 0;
+  overflow-x: auto;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--card);
+}
+
 .book-prose table.tableblock {
   width: 100%;
   border-collapse: collapse;
-  margin: 1.35rem 0;
   font-size: 13.5px;
-  line-height: 1.5;
-  display: block;
-  overflow-x: auto;
+  line-height: 1.52;
 }
 
 .book-prose table.tableblock th,
 .book-prose table.tableblock td {
-  padding: 0.6rem 0.75rem;
+  padding: 0.65rem 0.85rem;
   border-bottom: 1px solid var(--border);
   text-align: left;
   vertical-align: top;
+}
+
+.book-prose table.tableblock tbody tr:last-child td {
+  border-bottom: 0;
 }
 
 .book-prose table.tableblock thead th {
   color: var(--muted-foreground);
   font-weight: 600;
   font-size: 12px;
-  border-bottom-width: 1.5px;
+  background: var(--muted);
 }
 
 .book-prose table.tableblock p {
@@ -226,12 +263,12 @@
 .book-prose .dlist dt {
   font-weight: 600;
   color: var(--foreground);
-  margin-top: 0.9rem;
+  margin-top: 1rem;
 }
 
 .book-prose .dlist dd {
   margin-left: 1rem;
-  margin-top: 0.2rem;
+  margin-top: 0.25rem;
 }
 
 .book-prose #footnotes {
@@ -248,4 +285,80 @@
 
 .book-prose #footnotes .footnote {
   margin: 0.35rem 0;
+}
+
+/* Rouge syntax highlighting — light theme */
+.book-prose .rouge .c,
+.book-prose .rouge .c1,
+.book-prose .rouge .cm,
+.book-prose .rouge .cp { color: #6e7269; font-style: italic; }
+.book-prose .rouge .k,
+.book-prose .rouge .kd,
+.book-prose .rouge .kn,
+.book-prose .rouge .kp,
+.book-prose .rouge .kr,
+.book-prose .rouge .kt { color: #9a3412; font-weight: 500; }
+.book-prose .rouge .s,
+.book-prose .rouge .s1,
+.book-prose .rouge .s2,
+.book-prose .rouge .sb,
+.book-prose .rouge .sc,
+.book-prose .rouge .sd,
+.book-prose .rouge .se,
+.book-prose .rouge .sh,
+.book-prose .rouge .si,
+.book-prose .rouge .sr { color: #166534; }
+.book-prose .rouge .m,
+.book-prose .rouge .mf,
+.book-prose .rouge .mh,
+.book-prose .rouge .mi,
+.book-prose .rouge .mo,
+.book-prose .rouge .il { color: #1d4ed8; }
+.book-prose .rouge .nf,
+.book-prose .rouge .fm,
+.book-prose .rouge .nc,
+.book-prose .rouge .nn,
+.book-prose .rouge .nb { color: #6d28d9; }
+.book-prose .rouge .na,
+.book-prose .rouge .nd { color: #b45309; }
+.book-prose .rouge .o,
+.book-prose .rouge .ow { color: #44403c; }
+
+/* Rouge syntax highlighting — dark theme */
+@media (prefers-color-scheme: dark) {
+  .book-prose .rouge .c,
+  .book-prose .rouge .c1,
+  .book-prose .rouge .cm,
+  .book-prose .rouge .cp { color: #8c9186; }
+  .book-prose .rouge .k,
+  .book-prose .rouge .kd,
+  .book-prose .rouge .kn,
+  .book-prose .rouge .kp,
+  .book-prose .rouge .kr,
+  .book-prose .rouge .kt { color: #fb923c; }
+  .book-prose .rouge .s,
+  .book-prose .rouge .s1,
+  .book-prose .rouge .s2,
+  .book-prose .rouge .sb,
+  .book-prose .rouge .sc,
+  .book-prose .rouge .sd,
+  .book-prose .rouge .se,
+  .book-prose .rouge .sh,
+  .book-prose .rouge .si,
+  .book-prose .rouge .sr { color: #86efac; }
+  .book-prose .rouge .m,
+  .book-prose .rouge .mf,
+  .book-prose .rouge .mh,
+  .book-prose .rouge .mi,
+  .book-prose .rouge .mo,
+  .book-prose .rouge .il { color: #93c5fd; }
+  .book-prose .rouge .nf,
+  .book-prose .rouge .fm,
+  .book-prose .rouge .nc,
+  .book-prose .rouge .nn,
+  .book-prose .rouge .nb { color: #c4b5fd; }
+  .book-prose .rouge .na,
+  .book-prose .rouge .nd { color: #fcd34d; }
+  .book-prose .rouge .o,
+  .book-prose .rouge .ow { color: #d6d3d1; }
 }
